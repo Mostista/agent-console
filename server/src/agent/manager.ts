@@ -248,9 +248,10 @@ export class AgentManager {
     await Promise.all([...this.runtimes.values()].map((rt) => (rt.proc?.alive ? rt.proc.stop(this.opts.stopGraceMs) : undefined)));
   }
 
-  transcript(id: string, after: number, limit: number): { items: TranscriptItem[]; lastSeq: number } {
+  transcript(id: string, after: number, limit: number, before: number | null = null): { items: TranscriptItem[]; lastSeq: number } {
     this.mustGet(id);
-    return { items: this.store.listTranscript(id, after, limit), lastSeq: this.store.lastSeq(id) };
+    const items = before === null ? this.store.listTranscript(id, after, limit) : this.store.listTranscriptBefore(id, before, limit);
+    return { items, lastSeq: this.store.lastSeq(id) };
   }
 
   /** For tests and the smoke script: how the current process was launched. */

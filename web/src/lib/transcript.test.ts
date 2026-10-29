@@ -1,0 +1,241 @@
+import { describe, expect, it } from 'vitest';
+import type { TranscriptItem } from '@console/shared';
+import {
+  addPending,
+  applyDeltas,
+  buildTimeline,
+  clipOutput,
+  emptyTranscript,
+  mergeItems,
+  removePending,
+  updatePending,
+  type PendingUser,
+  type TranscriptState,
+} from './transcript';
+
+const T0 = Date.parse('2026-10-30T10:00:00.000Z');
+const ts = (offsetMs = 0) => new Date(T0 + offsetMs).toISOString();
+
+let seq = 0;
+const next = () => ++seq;
+
+function user(text: string, offsetMs = 0, s = next()): TranscriptItem {
+  return { kind: 'user_message', seq: s, ts: ts(offsetMs), text };
+}
+function text(messageId: string, blockIndex: number, body: string, s = next()): TranscriptItem {
+  return { kind: 'assistant_text', seq: s, ts: ts(), messageId, blockIndex, text: body };
+}
+function thinking(messageId: string, blockIndex: number, body: string, durationMs: number | null = null, s = next()): TranscriptItem {
+  return { kind: 'thinking', seq: s, ts: ts(), messageId, blockIndex, text: body, durationMs };
+}
+function call(toolUseId: string, name = 'Bash', input: Record<string, unknown> = { command: 'node -v' }, s = next()): TranscriptItem {
+  return { kind: 'tool_call', seq: s, ts: ts(), toolUseId, name, input, startedAt: ts() };
+}
+function result(toolUseId: string, preview = 'v24.15.0', ok = true, s = next()): TranscriptItem {
+  return { kind: 'tool_result', seq: s, ts: ts(), toolUseId, ok, preview, fullLength: preview.length, durationMs: 120 };
+}
+function turnEnd(s = next(), isError = false): TranscriptItem {
+  return {
+    kind: 'turn_end', seq: s, ts: ts(), usage: { input: 1, cacheCreation: 0, cacheRead: 0, output: 1 },
+    durationMs: 4300, isError, subtype: isError ? 'error_max_turns' : 'success', resultText: '', costUsd: 0,
+  };
+}
+const pendingMsg = (textBody: string, offsetMs = 0, localId = `l-${textBody}`): PendingUser => ({
+  localId, text: textBody, sentAt: T0 + offsetMs, queued: false, failed: null,
+});
+
+function fresh(): TranscriptState {
+  seq = 0;
+  return emptyTranscript();
+}
+
+describe('mergeItems', () => {
+  it('dedupes by seq and keeps ascending order', () => {
+    let s = fresh();
+    s = mergeItems(s, [user('a', 0, 2), text('m1', 0, 'hi', 3)]);
+    s = mergeItems(s, [user('a', 0, 2), user('first', 0, 1)], { older: true });
+    expect(s.items.map((i) => i.seq)).toEqual([1, 2, 3]);
+    const same = mergeItems(s, [user('a', 0, 2)]);
+    expect(same).toBe(s);
+  });
+});
+
+describe('optimistic user message reconciliation', () => {
+  it('removes the pending message when the CLI echoes it, without duplicating', () => {
+    let s = fresh();
+    s = addPending(s, pendingMsg('Run node -v', 0));
+    expect(buildTimeline(s).filter((e) => e.type === 'user')).toHaveLength(1);
+
+    s = mergeItems(s, [user('Run node -v', 800)]);
+    const users = buildTimeline(s).filter((e) => e.type === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]).toMatchObject({ type: 'user', text: 'Run node -v', pending: null });
+    expect(s.pending).toEqual([]);
+  });
+
+  it('matches ignoring surrounding whitespace', () => {
+    let s = addPending(fresh(), pendingMsg('  hello\n', 0));
+    s = mergeItems(s, [user('hello', 100)]);
+    expect(s.pending).toEqual([]);
+  });
+
+  it('consumes one pending message per echoed item, oldest first', () => {
+    let s = fresh();
+    s = addPending(s, pendingMsg('again', 0, 'a'));
+    s = addPending(s, pendingMsg('again', 10, 'b'));
+    s = mergeItems(s, [user('again', 500)]);
+    expect(s.pending.map((p) => p.localId)).toEqual(['b']);
+    s = mergeItems(s, [user('again', 900)]);
+    expect(s.pending).toEqual([]);
+  });
+
+  it('keeps pending messages that were not echoed yet, after confirmed items', () => {
+    let s = fresh();
+    s = mergeItems(s, [user('one', -60_000), text('m1', 0, 'working on it')]);
+    s = addPending(s, pendingMsg('two', 0));
+    const tl = buildTimeline(s);
+    expect(tl.map((e) => e.type)).toEqual(['user', 'agent', 'user']);
+    expect(tl[2]).toMatchObject({ text: 'two', pending: { localId: 'l-two' } });
+  });
+
+  it('does not let an older identical message (from history) consume a pending one', () => {
+    let s = fresh();
+    s = addPending(s, pendingMsg('same', 0));
+    s = mergeItems(s, [user('same', -3_600_000)]); // an hour before the send
+    expect(s.pending).toHaveLength(1);
+    s = mergeItems(s, [user('same', 50_000, 99)], { older: true });
+    expect(s.pending).toHaveLength(1);
+  });
+
+  it('can update (queued/failed) and remove a pending message', () => {
+    let s = addPending(fresh(), pendingMsg('x'));
+    s = updatePending(s, 'l-x', { queued: true });
+    expect(s.pending[0]).toMatchObject({ queued: true, failed: null });
+    s = updatePending(s, 'l-x', { failed: 'boom' });
+    expect(s.pending[0]!.failed).toBe('boom');
+    expect(removePending(s, 'l-x').pending).toEqual([]);
+  });
+});
+
+describe('delta assembly', () => {
+  it('concatenates chunks per block and shows them as a streaming block', () => {
+    let s = fresh();
+    s = applyDeltas(s, [
+      { messageId: 'm1', blockIndex: 0, kind: 'text', text: 'Hel' },
+      { messageId: 'm1', blockIndex: 0, kind: 'text', text: 'lo ' },
+      { messageId: 'm1', blockIndex: 0, kind: 'text', text: 'world' },
+    ]);
+    const [entry] = buildTimeline(s);
+    expect(entry).toMatchObject({ type: 'agent', blocks: [{ type: 'text', text: 'Hello world', streaming: true }] });
+  });
+
+  it('keeps thinking and text blocks of one message apart, in stream order', () => {
+    let s = fresh();
+    s = applyDeltas(s, [
+      { messageId: 'm1', blockIndex: 0, kind: 'thinking', text: 'hmm' },
+      { messageId: 'm1', blockIndex: 1, kind: 'text', text: 'answer' },
+      { messageId: 'm1', blockIndex: 0, kind: 'thinking', text: ' ok' },
+    ]);
+    const entry = buildTimeline(s)[0]!;
+    expect(entry.type === 'agent' && entry.blocks.map((b) => [b.type, b.type === 'tool' || b.type === 'error' ? '' : b.text])).toEqual([
+      ['thinking', 'hmm ok'],
+      ['text', 'answer'],
+    ]);
+  });
+
+  it('replaces the streamed buffer with the final item, without duplicating text', () => {
+    let s = fresh();
+    s = applyDeltas(s, [{ messageId: 'm1', blockIndex: 0, kind: 'text', text: 'Hello' }]);
+    s = mergeItems(s, [text('m1', 0, 'Hello there')]);
+    expect(s.streams).toEqual({});
+    const blocks = (buildTimeline(s)[0] as Extract<ReturnType<typeof buildTimeline>[number], { type: 'agent' }>).blocks;
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({ text: 'Hello there', streaming: false });
+  });
+
+  it('ignores late deltas for a block that already has its final item', () => {
+    let s = fresh();
+    s = mergeItems(s, [text('m1', 0, 'done')]);
+    const after = applyDeltas(s, [{ messageId: 'm1', blockIndex: 0, kind: 'text', text: 'late' }]);
+    expect(after).toBe(s);
+  });
+
+  it('only drops the matching kind and clears everything on turn_end', () => {
+    let s = fresh();
+    s = applyDeltas(s, [
+      { messageId: 'm1', blockIndex: 0, kind: 'thinking', text: 'think' },
+      { messageId: 'm1', blockIndex: 1, kind: 'text', text: 'txt' },
+    ]);
+    s = mergeItems(s, [thinking('m1', 0, 'think', 2100)]);
+    expect(Object.keys(s.streams)).toEqual(['m1:1:text']);
+    s = mergeItems(s, [turnEnd()]);
+    expect(s.streams).toEqual({});
+  });
+
+  it('starts a new agent group after a user message when streaming begins', () => {
+    let s = fresh();
+    s = mergeItems(s, [user('go')]);
+    s = applyDeltas(s, [{ messageId: 'm1', blockIndex: 0, kind: 'text', text: 'ok' }]);
+    expect(buildTimeline(s).map((e) => e.type)).toEqual(['user', 'agent']);
+  });
+});
+
+describe('tool call and result pairing', () => {
+  it('pairs a result with its call, across other items', () => {
+    let s = fresh();
+    s = mergeItems(s, [
+      user('node -v?'),
+      text('m1', 0, "I'll check."),
+      call('t1'),
+      call('t2', 'Read', { file_path: 'a.ts' }),
+      result('t2', 'file contents'),
+      result('t1', 'v24.15.0'),
+      text('m2', 0, 'Node is v24.15.0'),
+      turnEnd(),
+    ]);
+    const tl = buildTimeline(s);
+    expect(tl.map((e) => e.type)).toEqual(['user', 'agent', 'divider']);
+    const agent = tl[1]!;
+    if (agent.type !== 'agent') throw new Error('expected agent entry');
+    expect(agent.blocks.map((b) => b.type)).toEqual(['text', 'tool', 'tool', 'text']);
+    const tools = agent.blocks.filter((b) => b.type === 'tool');
+    expect(tools[0]).toMatchObject({ call: { toolUseId: 't1' }, result: { preview: 'v24.15.0', ok: true } });
+    expect(tools[1]).toMatchObject({ call: { toolUseId: 't2' }, result: { preview: 'file contents' } });
+    expect(tl[2]).toMatchObject({ type: 'divider', label: 'done · 4.3s', tone: 'muted' });
+  });
+
+  it('leaves a call without a result as running, and picks up the result when it arrives', () => {
+    let s = fresh();
+    s = mergeItems(s, [user('go'), call('t1')]);
+    const running = buildTimeline(s)[1];
+    expect(running).toMatchObject({ blocks: [{ type: 'tool', result: null }] });
+    s = mergeItems(s, [result('t1', 'boom', false)]);
+    expect(buildTimeline(s)[1]).toMatchObject({ blocks: [{ type: 'tool', result: { ok: false, preview: 'boom' } }] });
+  });
+
+  it('ignores orphan results and subagent items, and shows error items and failed turns inline', () => {
+    let s = fresh();
+    const sub: TranscriptItem = { ...(text('m9', 0, 'inside subagent') as Extract<TranscriptItem, { kind: 'assistant_text' }>), parentToolUseId: 'tx' };
+    s = mergeItems(s, [result('gone'), sub, { kind: 'error', seq: next(), ts: ts(), message: 'stderr tail' }, turnEnd(next(), true)]);
+    const tl = buildTimeline(s);
+    expect(tl).toHaveLength(2);
+    expect(tl[0]).toMatchObject({ type: 'agent', blocks: [{ type: 'error', message: 'stderr tail' }] });
+    expect(tl[1]).toMatchObject({ type: 'divider', tone: 'danger', label: 'turn failed · error_max_turns' });
+  });
+
+  it('skips empty assistant text and local-command turn ends', () => {
+    let s = fresh();
+    const lc = { ...(turnEnd() as Extract<TranscriptItem, { kind: 'turn_end' }>), localCommand: 'compact' };
+    s = mergeItems(s, [text('m1', 0, '   '), lc]);
+    expect(buildTimeline(s)).toEqual([]);
+  });
+});
+
+describe('clipOutput', () => {
+  it('clips long output until expanded', () => {
+    const long = 'x'.repeat(3000);
+    expect(clipOutput(long, false, 100)).toEqual({ shown: 'x'.repeat(100), clipped: true });
+    expect(clipOutput(long, true, 100)).toEqual({ shown: long, clipped: false });
+    expect(clipOutput('short', false, 100)).toEqual({ shown: 'short', clipped: false });
+  });
+});

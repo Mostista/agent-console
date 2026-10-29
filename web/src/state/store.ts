@@ -1,0 +1,391 @@
+import { create } from 'zustand';
+import type {
+  AgentSummary,
+  CreateAgentRequest,
+  ServerMessage,
+  Settings,
+  TranscriptDelta,
+  UpdateAgentRequest,
+  UpdateAgentResponse,
+  UpdateSettingsRequest,
+  UsageSummary,
+} from '@console/shared';
+import { activityFor, isBusy } from '../lib/agentView';
+import { api, ApiRequestError, LATEST } from '../lib/api';
+import type { ConnectionState } from '../lib/ws';
+import {
+  addPending,
+  applyDeltas,
+  emptyTranscript,
+  mergeItems,
+  removePending,
+  updatePending,
+  type TranscriptState,
+} from '../lib/transcript';
+
+export const GRAPH_TAB = 'graph';
+const FIRST_PAGE = 200;
+const OLDER_PAGE = 100;
+const TABS_KEY = 'console.tabs';
+
+export interface ConsoleState {
+  conn: ConnectionState;
+  /** True after the first agent list arrived. */
+  loaded: boolean;
+  bootError: string | null;
+  agents: Record<string, AgentSummary>;
+  order: string[];
+  /** What each working agent is doing right now, derived from live transcript items. */
+  activity: Record<string, string>;
+  usage: UsageSummary | null;
+  settings: Settings | null;
+  /** Ids of agents open as tabs, in tab order. */
+  tabs: string[];
+  active: string;
+  /** Agent shown in the slide-over on the Graph tab. */
+  panel: string | null;
+  newAgentOpen: boolean;
+  transcripts: Record<string, TranscriptState>;
+  toast: string | null;
+}
+
+interface Actions {
+  boot(): Promise<void>;
+  resync(): Promise<void>;
+  setConn(conn: ConnectionState): void;
+  handleMessage(m: ServerMessage): void;
+
+  setPanel(id: string | null): void;
+  openTab(id: string): void;
+  closeTab(id: string): void;
+  setActive(tab: string): void;
+  activateIndex(n: number): void;
+  setNewAgentOpen(open: boolean): void;
+  showToast(message: string | null): void;
+
+  loadTranscript(id: string): Promise<void>;
+  loadOlder(id: string): Promise<void>;
+  sendMessage(id: string, text: string): Promise<void>;
+  retryPending(id: string, localId: string): Promise<void>;
+  dismissPending(id: string, localId: string): void;
+  stopAgent(id: string): Promise<void>;
+  pauseAll(): Promise<void>;
+  updateAgent(id: string, patch: UpdateAgentRequest): Promise<UpdateAgentResponse | null>;
+  createAgent(req: CreateAgentRequest): Promise<AgentSummary>;
+  updateSettings(patch: UpdateSettingsRequest): Promise<void>;
+}
+
+function loadTabs(): { tabs: string[]; active: string } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null') as { tabs?: unknown; active?: unknown } | null;
+    const tabs = Array.isArray(raw?.tabs) ? raw.tabs.filter((t): t is string => typeof t === 'string') : [];
+    const active = typeof raw?.active === 'string' && (raw.active === GRAPH_TAB || tabs.includes(raw.active)) ? raw.active : GRAPH_TAB;
+    return { tabs, active };
+  } catch {
+    return { tabs: [], active: GRAPH_TAB };
+  }
+}
+
+function saveTabs(tabs: string[], active: string): void {
+  try {
+    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs, active }));
+  } catch {
+    /* storage unavailable: tabs just won't persist */
+  }
+}
+
+const errText = (e: unknown): string => (e instanceof ApiRequestError || e instanceof Error ? e.message : String(e));
+
+const newId = (): string =>
+  typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `l${Date.now()}${Math.random().toString(36).slice(2)}`;
+
+// Streamed chunks arrive many times a second; apply them once per frame.
+let deltaQueue: Array<{ agentId: string; delta: TranscriptDelta }> = [];
+let deltaTimer: ReturnType<typeof setTimeout> | number | null = null;
+
+function scheduleFlush(flush: () => void): void {
+  if (deltaTimer !== null) return;
+  const run = () => {
+    deltaTimer = null;
+    flush();
+  };
+  deltaTimer = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+}
+
+const initialTabs = loadTabs();
+
+export const useStore = create<ConsoleState & Actions>((set, get) => {
+  const patchTranscript = (id: string, fn: (t: TranscriptState) => TranscriptState) =>
+    set((s) => ({ transcripts: { ...s.transcripts, [id]: fn(s.transcripts[id] ?? emptyTranscript()) } }));
+
+  const upsertAgent = (agent: AgentSummary) =>
+    set((s) => ({
+      agents: { ...s.agents, [agent.config.id]: agent },
+      order: s.order.includes(agent.config.id) ? s.order : [...s.order, agent.config.id],
+    }));
+
+  const flushDeltas = () => {
+    const queue = deltaQueue;
+    deltaQueue = [];
+    if (queue.length === 0) return;
+    set((s) => {
+      const transcripts = { ...s.transcripts };
+      const activity = { ...s.activity };
+      const byAgent = new Map<string, TranscriptDelta[]>();
+      for (const q of queue) byAgent.set(q.agentId, [...(byAgent.get(q.agentId) ?? []), q.delta]);
+      for (const [agentId, deltas] of byAgent) {
+        activity[agentId] = deltas[deltas.length - 1]!.kind === 'thinking' ? 'thinking' : 'writing';
+        const t = transcripts[agentId];
+        if (t && t.load !== 'idle') transcripts[agentId] = applyDeltas(t, deltas);
+      }
+      return { transcripts, activity };
+    });
+  };
+
+  return {
+    conn: 'connecting',
+    loaded: false,
+    bootError: null,
+    agents: {},
+    order: [],
+    activity: {},
+    usage: null,
+    settings: null,
+    tabs: initialTabs.tabs,
+    active: initialTabs.active,
+    panel: null,
+    newAgentOpen: false,
+    transcripts: {},
+    toast: null,
+
+    async boot() {
+      set({ bootError: null });
+      const [agents, settings, usage] = await Promise.allSettled([api.listAgents(), api.getSettings(), api.usage()]);
+      if (agents.status === 'fulfilled') {
+        for (const a of agents.value) upsertAgent(a);
+        const known = new Set(agents.value.map((a) => a.config.id));
+        set((s) => {
+          const tabs = s.tabs.filter((id) => known.has(id));
+          const active = s.active === GRAPH_TAB || tabs.includes(s.active) ? s.active : GRAPH_TAB;
+          saveTabs(tabs, active);
+          return { loaded: true, tabs, active };
+        });
+      } else {
+        set({ bootError: errText(agents.reason) });
+      }
+      if (settings.status === 'fulfilled') set({ settings: settings.value });
+      if (usage.status === 'fulfilled') set({ usage: usage.value });
+    },
+
+    /** After a reconnect: refresh snapshots and catch up on transcript items missed while offline. */
+    async resync() {
+      await get().boot();
+      const ready = Object.entries(get().transcripts).filter(([, t]) => t.load === 'ready');
+      await Promise.all(
+        ready.map(async ([id, t]) => {
+          const last = t.items.length > 0 ? t.items[t.items.length - 1]!.seq : 0;
+          try {
+            const page = await api.transcript(id, { after: last, limit: 1000 });
+            patchTranscript(id, (cur) => mergeItems(cur, page.items));
+          } catch {
+            /* the next reconnect tries again */
+          }
+        }),
+      );
+    },
+
+    setConn(conn) {
+      set({ conn });
+    },
+
+    handleMessage(m) {
+      switch (m.type) {
+        case 'agent.updated':
+          upsertAgent(m.agent);
+          break;
+        case 'transcript.appended': {
+          const t = get().transcripts[m.agentId];
+          if (t && t.load !== 'idle') patchTranscript(m.agentId, (cur) => mergeItems(cur, m.items));
+          let next: string | null | undefined;
+          for (const item of m.items) {
+            if (item.parentToolUseId) continue;
+            const a = activityFor(item.kind, item.kind === 'tool_call' ? item.name : undefined);
+            if (a !== undefined) next = a;
+          }
+          if (next !== undefined) {
+            set((s) => {
+              const activity = { ...s.activity };
+              if (next === null) delete activity[m.agentId];
+              else activity[m.agentId] = next;
+              return { activity };
+            });
+          }
+          break;
+        }
+        case 'transcript.delta':
+          deltaQueue.push({ agentId: m.agentId, delta: m.delta });
+          scheduleFlush(flushDeltas);
+          break;
+        case 'usage.updated':
+          set({ usage: m.usage });
+          break;
+        case 'hello':
+          break;
+        case 'error':
+          get().showToast(m.message);
+          break;
+      }
+    },
+
+    setPanel(id) {
+      set({ panel: id });
+    },
+
+    openTab(id) {
+      set((s) => {
+        const tabs = s.tabs.includes(id) ? s.tabs : [...s.tabs, id];
+        saveTabs(tabs, id);
+        return { tabs, active: id, panel: null };
+      });
+    },
+
+    closeTab(id) {
+      set((s) => {
+        const i = s.tabs.indexOf(id);
+        if (i < 0) return s;
+        const tabs = s.tabs.filter((t) => t !== id);
+        const active = s.active === id ? (tabs[i - 1] ?? tabs[i] ?? GRAPH_TAB) : s.active;
+        saveTabs(tabs, active);
+        return { tabs, active };
+      });
+    },
+
+    setActive(tab) {
+      set((s) => {
+        if (tab !== GRAPH_TAB && !s.tabs.includes(tab)) return s;
+        saveTabs(s.tabs, tab);
+        return { active: tab };
+      });
+    },
+
+    activateIndex(n) {
+      const s = get();
+      if (n === 1) s.setActive(GRAPH_TAB);
+      else {
+        const id = s.tabs[n - 2];
+        if (id) s.setActive(id);
+      }
+    },
+
+    setNewAgentOpen(open) {
+      set({ newAgentOpen: open });
+    },
+
+    showToast(message) {
+      set({ toast: message });
+    },
+
+    async loadTranscript(id) {
+      const cur = get().transcripts[id];
+      if (cur && (cur.load === 'loading' || cur.load === 'ready')) return;
+      patchTranscript(id, (t) => ({ ...t, load: 'loading', error: null }));
+      try {
+        const page = await api.transcript(id, { before: LATEST, limit: FIRST_PAGE });
+        patchTranscript(id, (t) => {
+          const merged = mergeItems(t, page.items, { older: true });
+          const first = page.items[0]?.seq ?? 1;
+          return { ...merged, load: 'ready', hasMore: page.items.length > 0 && first > 1 };
+        });
+      } catch (e) {
+        patchTranscript(id, (t) => ({ ...t, load: 'error', error: errText(e) }));
+      }
+    },
+
+    async loadOlder(id) {
+      const t = get().transcripts[id];
+      if (!t || !t.hasMore || t.loadingMore || t.load !== 'ready') return;
+      const oldest = t.items[0]?.seq;
+      if (oldest === undefined) return;
+      patchTranscript(id, (cur) => ({ ...cur, loadingMore: true }));
+      try {
+        const page = await api.transcript(id, { before: oldest, limit: OLDER_PAGE });
+        patchTranscript(id, (cur) => {
+          const merged = mergeItems(cur, page.items, { older: true });
+          const first = page.items[0]?.seq ?? 1;
+          return { ...merged, loadingMore: false, hasMore: page.items.length > 0 && first > 1 };
+        });
+      } catch {
+        patchTranscript(id, (cur) => ({ ...cur, loadingMore: false }));
+      }
+    },
+
+    async sendMessage(id, text) {
+      const agent = get().agents[id];
+      const localId = newId();
+      // The CLI queues a message sent mid-turn, so show it as queued right away.
+      patchTranscript(id, (t) => addPending(t, { localId, text, sentAt: Date.now(), queued: agent ? isBusy(agent.status.state) : false, failed: null }));
+      try {
+        const res = await api.sendMessage(id, text);
+        upsertAgent(res.agent);
+        if (res.queued) patchTranscript(id, (t) => updatePending(t, localId, { queued: true }));
+      } catch (e) {
+        patchTranscript(id, (t) => updatePending(t, localId, { failed: errText(e) }));
+      }
+    },
+
+    async retryPending(id, localId) {
+      const p = get().transcripts[id]?.pending.find((x) => x.localId === localId);
+      if (!p) return;
+      patchTranscript(id, (t) => removePending(t, localId));
+      await get().sendMessage(id, p.text);
+    },
+
+    dismissPending(id, localId) {
+      patchTranscript(id, (t) => removePending(t, localId));
+    },
+
+    async stopAgent(id) {
+      try {
+        upsertAgent(await api.stop(id));
+      } catch (e) {
+        get().showToast(`Could not stop the agent: ${errText(e)}`);
+      }
+    },
+
+    async pauseAll() {
+      const busy = Object.values(get().agents).filter((a) => isBusy(a.status.state));
+      await Promise.all(busy.map((a) => get().stopAgent(a.config.id)));
+    },
+
+    async updateAgent(id, patch) {
+      try {
+        const res = await api.updateAgent(id, patch);
+        upsertAgent(res.agent);
+        return res;
+      } catch (e) {
+        get().showToast(`Could not save: ${errText(e)}`);
+        return null;
+      }
+    },
+
+    /** Throws the server's error message on failure so the form can show it inline. */
+    async createAgent(req) {
+      const agent = await api.createAgent(req);
+      upsertAgent(agent);
+      get().openTab(agent.config.id);
+      set({ newAgentOpen: false });
+      return agent;
+    },
+
+    async updateSettings(patch) {
+      const before = get().settings;
+      if (before) set({ settings: { ...before, ...patch } });
+      try {
+        set({ settings: await api.updateSettings(patch) });
+      } catch (e) {
+        if (before) set({ settings: before });
+        get().showToast(`Could not save settings: ${errText(e)}`);
+      }
+    },
+  };
+});

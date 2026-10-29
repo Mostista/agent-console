@@ -76,8 +76,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
   app.post<{ Params: { id: string } }>('/api/agents/:id/stop', async (req) => manager.stop(req.params.id));
   app.get<{ Params: { id: string } }>('/api/agents/:id/transcript', async (req): Promise<TranscriptResponse> => {
-    const { after, limit } = parseTranscriptQuery(req.query);
-    return manager.transcript(req.params.id, after, limit);
+    const { after, before, limit } = parseTranscriptQuery(req.query);
+    return manager.transcript(req.params.id, after, limit, before);
   });
 
   // ---- settings and usage ----

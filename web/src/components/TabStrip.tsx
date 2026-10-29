@@ -1,0 +1,116 @@
+import type { KeyboardEvent, MouseEvent } from 'react';
+import { isBusy, present } from '../lib/agentView';
+import { PERMISSION_OPTIONS } from '../lib/models';
+import { GRAPH_TAB, useStore } from '../state/store';
+import { Icon } from './Icon';
+import { Segmented } from './Segmented';
+import { Sprite } from './Sprite';
+
+const CONN_LABEL = { connecting: 'connecting', open: 'connected', closed: 'reconnecting' } as const;
+
+function AgentTab({ id, index }: { id: string; index: number }) {
+  const agent = useStore((s) => s.agents[id]);
+  const active = useStore((s) => s.active === id);
+  const activity = useStore((s) => s.activity[id]);
+  const setActive = useStore((s) => s.setActive);
+  const closeTab = useStore((s) => s.closeTab);
+  if (!agent) return null;
+  const p = present(agent, activity);
+  const hint = index < 8 ? `Ctrl+${index + 2}` : undefined;
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setActive(id);
+    }
+  };
+  const onMouseDown = (e: MouseEvent) => {
+    if (e.button === 1) e.preventDefault(); // no autoscroll cursor on middle click
+  };
+  const onAux = (e: MouseEvent) => {
+    if (e.button === 1) {
+      e.preventDefault();
+      closeTab(id);
+    }
+  };
+
+  return (
+    <div
+      className={`tab${active ? ' active' : ''}`}
+      role="tab"
+      tabIndex={0}
+      aria-selected={active}
+      data-hint={hint}
+      onClick={() => setActive(id)}
+      onKeyDown={onKey}
+      onMouseDown={onMouseDown}
+      onAuxClick={onAux}
+    >
+      <Sprite sprite={agent.config.sprite} size={16} working={isBusy(agent.status.state)} />
+      <span>{agent.config.name}</span>
+      <span className={`dot ${p.tone}`} title={p.label} />
+      <button
+        type="button"
+        className="x"
+        aria-label={`Close ${agent.config.name}`}
+        title="Close tab"
+        onClick={(e) => {
+          e.stopPropagation();
+          closeTab(id);
+        }}
+      >
+        <Icon name="x" />
+      </button>
+    </div>
+  );
+}
+
+export function TabStrip() {
+  const tabs = useStore((s) => s.tabs);
+  const active = useStore((s) => s.active);
+  const conn = useStore((s) => s.conn);
+  const settings = useStore((s) => s.settings);
+  const setActive = useStore((s) => s.setActive);
+  const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
+  const updateSettings = useStore((s) => s.updateSettings);
+
+  return (
+    <header className="tabbar">
+      <nav className="tabs" role="tablist" aria-label="Open views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={active === GRAPH_TAB}
+          className={`tab fixed${active === GRAPH_TAB ? ' active' : ''}`}
+          data-hint="Ctrl+1"
+          onClick={() => setActive(GRAPH_TAB)}
+        >
+          <Icon name="grid" />
+          <span>Graph</span>
+        </button>
+        {tabs.map((id, i) => (
+          <AgentTab key={id} id={id} index={i} />
+        ))}
+        <button type="button" className="tab-add" title="New agent" aria-label="New agent" onClick={() => setNewAgentOpen(true)}>
+          <Icon name="plus" />
+        </button>
+      </nav>
+      <div className="tabbar-right">
+        <span className="conn" data-state={conn} title={`Server connection: ${CONN_LABEL[conn]}`} role="status">
+          <i className="dot" />
+          {conn !== 'open' && CONN_LABEL[conn]}
+        </span>
+        <span className="lbl">Permissions</span>
+        <Segmented
+          label="Permission mode"
+          value={PERMISSION_OPTIONS.find((o) => o.mode === settings?.permissionMode)?.mode ?? null}
+          options={PERMISSION_OPTIONS.map((o) => ({ value: o.mode, label: o.label }))}
+          onChange={(mode) => void updateSettings({ permissionMode: mode })}
+        />
+        <button type="button" className="icon-btn" title="Settings" aria-label="Settings">
+          <Icon name="sliders" />
+        </button>
+      </div>
+    </header>
+  );
+}
