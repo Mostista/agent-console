@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+// Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
+// (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
+// (tool_use + tool_result), "garbage" (a non-JSON stdout line first), "hang" (never answers).
+import readline from 'node:readline';
+
+const argv = process.argv.slice(2);
+const flag = (name) => {
+  const i = argv.indexOf(name);
+  return i === -1 ? undefined : argv[i + 1];
+};
+const sessionId = flag('--resume') ?? flag('--session-id') ?? 'no-session';
+const model = flag('--model') ?? 'claude-fake';
+const resumed = argv.includes('--resume');
+const partial = argv.includes('--include-partial-messages');
+
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const uid = () => Math.random().toString(16).slice(2);
+
+let turn = resumed ? 10 : 0;
+let tokens = 0;
+let cost = 0;
+let chain = Promise.resolve();
+let closed = false;
+
+process.stderr.write('[claude-code:unrecognized_model] {"model":"' + model + '"}\n');
+
+async function handle(text) {
+  turn++;
+  if (text === 'crash') {
+    process.stderr.write('fatal: simulated crash\n');
+    process.exit(3);
+  }
+  if (text === 'hang') return new Promise(() => {});
+  if (text === 'garbage') process.stdout.write('this is not json\n');
+  out({ type: 'system', subtype: 'init', session_id: sessionId, model, cwd: process.cwd(), tools: [] });
+  out({ type: 'user', message: { role: 'user', content: text }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
+  if (text === 'slow') await sleep(400);
+
+  const ctxBase = 1000 + turn * 100;
+  const mid = `msg_${sessionId.slice(0, 6)}_${turn}`;
+  const usage = (extra = 0) => ({ input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: ctxBase + extra, output_tokens: 1 });
+
+  if (text === 'bash') {
+    const toolId = `toolu_${uid()}`;
+    out({ type: 'assistant', message: { id: mid + 'a', model, role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'node -v' } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    await sleep(20);
+    out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'v24.0.0', is_error: false }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+  }
+
+  const reply = `echo: ${text}`;
+  if (partial) {
+    out({ type: 'stream_event', event: { type: 'message_start', message: { id: mid, usage: usage() } }, parent_tool_use_id: null });
+    out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, parent_tool_use_id: null });
+    out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } }, parent_tool_use_id: null });
+  }
+  out({ type: 'assistant', message: { id: mid, model, role: 'assistant', content: [{ type: 'text', text: reply }], usage: usage(text === 'bash' ? 50 : 0) }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+  out({
+    type: 'rate_limit_event',
+    rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.05, resetsAt: 1793302200 }, seven_day: { utilization: 0.4, resetsAt: 1793793600 } } },
+    session_id: sessionId,
+  });
+  tokens += 1104 + ctxBase;
+  cost += 0.01;
+  out({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: reply,
+    num_turns: 1,
+    duration_ms: 50,
+    session_id: sessionId,
+    total_cost_usd: cost,
+    usage: { input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: ctxBase, output_tokens: 1 },
+    modelUsage: { [model]: { inputTokens: 3 * turn, outputTokens: turn, cacheReadInputTokens: tokens, cacheCreationInputTokens: 100 * turn, costUSD: cost, contextWindow: 200000 } },
+  });
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let text = '';
+  try {
+    text = JSON.parse(line).message.content;
+  } catch {
+    return;
+  }
+  chain = chain.then(() => handle(text));
+});
+rl.on('close', () => {
+  closed = true;
+  chain.then(() => process.exit(0));
+});
+void closed;

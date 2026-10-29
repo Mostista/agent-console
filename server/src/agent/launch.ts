@@ -1,0 +1,138 @@
+import type { AgentMode, EffortLevel, PermissionMode } from '@console/shared';
+
+/**
+ * ALL mode and flag knowledge for launching `claude` lives in this file, so research results can
+ * tweak it in one place. buildLaunch is pure: same input, same output, no I/O.
+ *
+ * Flags checked against `claude --help` (CLI 2.1.285):
+ * - `--effort <level>` EXISTS (low, medium, high, xhigh, max): passed when the agent has an effort.
+ * - `--include-partial-messages` EXISTS: emits `stream_event` lines (text/thinking deltas), used so the
+ *   UI can stream token by token. On by default; `globals.partialMessages = false` turns it off.
+ * - `--append-system-prompt <prompt>` EXISTS: carries the role prompt in off/lean.
+ * - `--settings <file-or-json>` EXISTS: carries the per-agent hooks file (read guard).
+ * - `--disable-slash-commands` is deliberately NOT used: it saves 0 tokens and breaks `/compact`,
+ *   which the handoff fallback needs (research: opus-context REPORT, section 4).
+ *
+ * `--permission-mode` non-bypass values need a permission prompt tool (phase 3); until then a tool call
+ * that would prompt is denied by the CLI.
+ */
+
+export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep';
+
+/** The A/B-tested short system prompt used by ultra mode. Placeholder until the real prompt is settled. */
+export const ULTRA_SYSTEM_PROMPT =
+  'You are a coding agent working in the current directory with Read, Write, Edit, Bash, Glob and Grep tools. ' +
+  'Read the relevant files before editing. Make minimal, correct changes that satisfy the task, its spec and its tests. ' +
+  'Always run the tests to verify before finishing and fix any failure. Do not edit tests unless asked. ' +
+  'When done, reply with a brief summary of what changed.';
+
+/** Late backstop for the CLI's own auto-compact; the server's handoff threshold (default 100K) fires first. */
+export const AUTO_COMPACT_WINDOW = 300_000;
+
+/** Env vars removed from the inherited environment (every CLAUDE* / ANTHROPIC* variable, any case). */
+const STRIPPED_ENV = /^(CLAUDE|ANTHROPIC)/i;
+
+const LEAN_ENV: Readonly<Record<string, string>> = {
+  ENABLE_TOOL_SEARCH: 'false',
+  CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1',
+};
+
+export interface LaunchConfig {
+  /** Explicit model id (never an alias). */
+  model: string;
+  effort: EffortLevel | null;
+  mode: AgentMode;
+  /** Role prompt (+ console protocol later). Empty string means none. */
+  rolePrompt: string;
+  /** Session to create (`--session-id`) or continue (`--resume`). */
+  sessionId: string;
+  resume: boolean;
+  /** Per-agent settings file with the read-guard hook. Used in lean and ultra only. */
+  hookSettingsPath: string | null;
+  /** Directory for the hook's state and logs (FILTER_LOG_DIR). Used with hookSettingsPath. */
+  hookLogDir: string | null;
+}
+
+export interface LaunchGlobals {
+  /** Path of claude.exe. */
+  claudeExe: string;
+  /** Arguments placed before the CLI flags (tests use this to run a fake CLI through node). */
+  exePrefixArgs?: readonly string[];
+  permissionMode: PermissionMode;
+  workspaceDir: string;
+  /** Default true. */
+  partialMessages?: boolean;
+  /** Default AUTO_COMPACT_WINDOW. */
+  autoCompactWindow?: number;
+  /** Environment to start from. Default process.env. */
+  baseEnv?: NodeJS.ProcessEnv;
+}
+
+export interface Launch {
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd: string;
+}
+
+/** Copy of `base` without the CLAUDE* and ANTHROPIC* keys and without undefined values. */
+export function cleanEnv(base: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (value === undefined || STRIPPED_ENV.test(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launch {
+  const lean = config.mode !== 'off';
+  const args: string[] = [
+    ...(globals.exePrefixArgs ?? []),
+    '-p',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--replay-user-messages',
+  ];
+  if (globals.partialMessages ?? true) args.push('--include-partial-messages');
+  args.push('--strict-mcp-config', '--model', config.model);
+  if (config.effort) args.push('--effort', config.effort);
+  args.push('--permission-mode', globals.permissionMode);
+  args.push(config.resume ? '--resume' : '--session-id', config.sessionId);
+
+  if (lean) {
+    args.push('--tools', LEAN_TOOLS, '--exclude-dynamic-system-prompt-sections');
+    if (config.hookSettingsPath) args.push('--settings', config.hookSettingsPath);
+  }
+
+  if (config.mode === 'ultra') {
+    // Ultra replaces the default system prompt, so the role prompt joins the short prompt.
+    const prompt = config.rolePrompt ? `${ULTRA_SYSTEM_PROMPT}\n\n${config.rolePrompt}` : ULTRA_SYSTEM_PROMPT;
+    // The empty string argument is why the CLI must be spawned without a shell.
+    args.push('--system-prompt', prompt, '--setting-sources', '');
+  } else if (config.rolePrompt) {
+    args.push('--append-system-prompt', config.rolePrompt);
+  }
+
+  const env = cleanEnv(globals.baseEnv ?? process.env);
+  if (lean) {
+    Object.assign(env, LEAN_ENV);
+    if (config.hookSettingsPath && config.hookLogDir) env.FILTER_LOG_DIR = config.hookLogDir;
+  }
+  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(globals.autoCompactWindow ?? AUTO_COMPACT_WINDOW);
+
+  return { file: globals.claudeExe, args, env, cwd: globals.workspaceDir };
+}
+
+/** The --settings JSON that wires the read guard as a PreToolUse hook on the Read tool. */
+export function buildHookSettings(hookScriptPath: string): { hooks: { PreToolUse: unknown[] } } {
+  const script = hookScriptPath.split('\\').join('/');
+  return {
+    hooks: {
+      PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: `node "${script}"` }] }],
+    },
+  };
+}

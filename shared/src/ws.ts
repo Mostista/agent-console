@@ -1,19 +1,15 @@
-import type { AgentStatus } from './agent.js';
-import type { CliRawEvent } from './cli-events.js';
+import type { AgentSummary } from './agent.js';
+import type { TranscriptDelta, TranscriptItem } from './transcript.js';
+import type { UsageSummary } from './usage.js';
 
-/** Messages the server pushes to the browser over /ws. */
+/** Messages the server pushes to the browser over /ws. On connect: hello, then one agent.updated per agent, then usage.updated. */
 export type ServerMessage =
   | { type: 'hello'; serverTime: string; version: string }
-  | { type: 'agent_status'; status: AgentStatus }
-  | { type: 'agent_event'; agentId: string; generation: number; event: CliRawEvent }
-  | {
-      type: 'usage';
-      /** 0..1, from rate_limit_event unifiedWindows */
-      fiveHour: number | null;
-      sevenDay: number | null;
-      sevenDayResetsAt: string | null;
-      pastHourTokens: number;
-    }
+  /** Status, context, windows, thresholds, totals, gen and queued all live in `agent.status`. */
+  | { type: 'agent.updated'; agent: AgentSummary }
+  | { type: 'transcript.appended'; agentId: string; items: TranscriptItem[] }
+  | { type: 'transcript.delta'; agentId: string; delta: TranscriptDelta }
+  | { type: 'usage.updated'; usage: UsageSummary }
   | { type: 'error'; message: string };
 
 export type ServerMessageType = ServerMessage['type'];

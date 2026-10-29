@@ -1,6 +1,16 @@
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import type {
+  AgentConfig,
+  AgentMode,
+  AgentRole,
+  AgentState,
+  EffortLevel,
+  NewTranscriptItem,
+  TranscriptItem,
+} from '@console/shared';
+import type { TokenRecord } from './agent/parser.js';
 
 /** Ordered, append-only list of migrations. Later phases add entries; never edit old ones. */
 export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }> = [
@@ -9,7 +19,117 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
     name: 'init',
     sql: `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
   },
+  {
+    id: 2,
+    name: 'agent-runtime',
+    sql: `
+      CREATE TABLE agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL,
+        model TEXT NOT NULL,
+        effort TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        handoff_threshold INTEGER NOT NULL,
+        sprite TEXT NOT NULL,
+        system_prompt TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'idle',
+        error TEXT,
+        created_at TEXT NOT NULL
+      );
+      -- One row per generation. ended_at/reason describe the latest process exit (cleared on resume);
+      -- a handoff (phase 6) will end a generation for good with reason 'handoff'.
+      CREATE TABLE sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        gen INTEGER NOT NULL,
+        session_id TEXT NOT NULL UNIQUE,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        reason TEXT,
+        model TEXT,
+        confirmed INTEGER NOT NULL DEFAULT 0,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        cum_tokens INTEGER NOT NULL DEFAULT 0,
+        cum_cost REAL NOT NULL DEFAULT 0,
+        context_tokens INTEGER NOT NULL DEFAULT 0,
+        context_window INTEGER,
+        UNIQUE (agent_id, gen)
+      );
+      CREATE TABLE transcript_items (
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        session_id TEXT NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (agent_id, seq)
+      );
+      CREATE TABLE token_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        ts INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        cache_creation_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        input_side INTEGER NOT NULL,
+        main_loop INTEGER NOT NULL,
+        UNIQUE (session_id, message_id)
+      );
+      CREATE INDEX token_records_ts ON token_records (ts);
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE usage_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        agent_id TEXT,
+        five_hour_utilization REAL,
+        five_hour_resets_at TEXT,
+        seven_day_utilization REAL,
+        seven_day_resets_at TEXT
+      );
+    `,
+  },
 ];
+
+export interface AgentRow {
+  config: AgentConfig;
+  state: AgentState;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface SessionRow {
+  agentId: string;
+  gen: number;
+  sessionId: string;
+  startedAt: string;
+  endedAt: string | null;
+  reason: string | null;
+  model: string | null;
+  /** True once the CLI has emitted `system/init` for this session id, i.e. it can be resumed. */
+  confirmed: boolean;
+  tokensUsed: number;
+  costUsd: number;
+  /** Cumulative totals as last reported by the process (baseline for the next resume). */
+  cumTokens: number;
+  cumCost: number;
+  contextTokens: number;
+  contextWindow: number | null;
+}
+
+export interface UsageSnapshotRow {
+  ts: string;
+  agentId: string | null;
+  fiveHourUtilization: number | null;
+  fiveHourResetsAt: string | null;
+  sevenDayUtilization: number | null;
+  sevenDayResetsAt: string | null;
+}
+
+type Row = Record<string, unknown>;
 
 export class Store {
   readonly db: DatabaseSync;
@@ -56,7 +176,252 @@ export class Store {
     }>;
   }
 
+  private all(sql: string, ...params: SQLInputValue[]): Row[] {
+    return this.db.prepare(sql).all(...params) as Row[];
+  }
+  private get(sql: string, ...params: SQLInputValue[]): Row | undefined {
+    return this.db.prepare(sql).get(...params) as Row | undefined;
+  }
+  private run(sql: string, ...params: SQLInputValue[]): void {
+    this.db.prepare(sql).run(...params);
+  }
+
+  /** Runs `fn` in one transaction. */
+  transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ---- agents ----
+
+  insertAgent(config: AgentConfig, createdAt: string): void {
+    this.run(
+      `INSERT INTO agents (id, name, role, model, effort, mode, handoff_threshold, sprite, system_prompt, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      config.id, config.name, config.role, config.model, config.effort, config.mode,
+      config.handoffThreshold, config.sprite, config.systemPrompt, createdAt,
+    );
+  }
+
+  listAgents(): AgentRow[] {
+    return this.all('SELECT * FROM agents ORDER BY rowid').map(toAgentRow);
+  }
+
+  getAgent(id: string): AgentRow | undefined {
+    const row = this.get('SELECT * FROM agents WHERE id = ?', id);
+    return row ? toAgentRow(row) : undefined;
+  }
+
+  updateAgentConfig(config: AgentConfig): void {
+    this.run(
+      `UPDATE agents SET name = ?, model = ?, effort = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ? WHERE id = ?`,
+      config.name, config.model, config.effort, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.id,
+    );
+  }
+
+  setAgentState(id: string, state: AgentState, error: string | null): void {
+    this.run('UPDATE agents SET state = ?, error = ? WHERE id = ?', state, error, id);
+  }
+
+  /**
+   * Crash recovery: agents recorded as starting/working/waiting had a process that died with the server.
+   * Marks them stopped and closes their open sessions. Returns the affected agent ids.
+   */
+  recoverAfterCrash(nowIso: string): string[] {
+    return this.transaction(() => {
+      const ids = this.all(`SELECT id FROM agents WHERE state IN ('starting', 'working', 'waiting')`).map((r) => String(r.id));
+      this.run(`UPDATE agents SET state = 'stopped', error = NULL WHERE state IN ('starting', 'working', 'waiting')`);
+      this.run(`UPDATE sessions SET ended_at = ?, reason = 'server_restart' WHERE ended_at IS NULL`, nowIso);
+      return ids;
+    });
+  }
+
+  // ---- sessions ----
+
+  createSession(s: { agentId: string; gen: number; sessionId: string; startedAt: string; model: string | null }): void {
+    this.run(
+      'INSERT INTO sessions (agent_id, gen, session_id, started_at, model) VALUES (?, ?, ?, ?, ?)',
+      s.agentId, s.gen, s.sessionId, s.startedAt, s.model,
+    );
+  }
+
+  latestSession(agentId: string): SessionRow | undefined {
+    const row = this.get('SELECT * FROM sessions WHERE agent_id = ? ORDER BY gen DESC LIMIT 1', agentId);
+    return row ? toSessionRow(row) : undefined;
+  }
+
+  listSessions(agentId: string): SessionRow[] {
+    return this.all('SELECT * FROM sessions WHERE agent_id = ? ORDER BY gen', agentId).map(toSessionRow);
+  }
+
+  confirmSession(sessionId: string): void {
+    this.run('UPDATE sessions SET confirmed = 1 WHERE session_id = ?', sessionId);
+  }
+
+  endSession(sessionId: string, reason: string, endedAt: string): void {
+    this.run('UPDATE sessions SET ended_at = ?, reason = ? WHERE session_id = ?', endedAt, reason, sessionId);
+  }
+
+  reopenSession(sessionId: string): void {
+    this.run('UPDATE sessions SET ended_at = NULL, reason = NULL WHERE session_id = ?', sessionId);
+  }
+
+  addSessionUsage(sessionId: string, u: { tokensDelta: number; costDelta: number; cumTokens: number; cumCost: number }): void {
+    this.run(
+      `UPDATE sessions SET tokens_used = tokens_used + ?, cost_usd = cost_usd + ?, cum_tokens = ?, cum_cost = ? WHERE session_id = ?`,
+      u.tokensDelta, u.costDelta, u.cumTokens, u.cumCost, sessionId,
+    );
+  }
+
+  setSessionContext(sessionId: string, contextTokens: number, contextWindow: number | null): void {
+    this.run(
+      'UPDATE sessions SET context_tokens = ?, context_window = COALESCE(?, context_window) WHERE session_id = ?',
+      contextTokens, contextWindow, sessionId,
+    );
+  }
+
+  /** Sums over all generations of an agent. */
+  agentTotals(agentId: string): { tokensUsed: number; costUsd: number } {
+    const row = this.get(
+      'SELECT COALESCE(SUM(tokens_used), 0) AS t, COALESCE(SUM(cost_usd), 0) AS c FROM sessions WHERE agent_id = ?',
+      agentId,
+    );
+    return { tokensUsed: Number(row?.t ?? 0), costUsd: Number(row?.c ?? 0) };
+  }
+
+  // ---- transcript ----
+
+  lastSeq(agentId: string): number {
+    const row = this.get('SELECT COALESCE(MAX(seq), 0) AS s FROM transcript_items WHERE agent_id = ?', agentId);
+    return Number(row?.s ?? 0);
+  }
+
+  /** Stores items and returns them with their assigned seq. */
+  appendItems(agentId: string, sessionId: string, items: NewTranscriptItem[]): TranscriptItem[] {
+    if (items.length === 0) return [];
+    return this.transaction(() => {
+      let seq = this.lastSeq(agentId);
+      const stmt = this.db.prepare('INSERT INTO transcript_items (agent_id, seq, session_id, json) VALUES (?, ?, ?, ?)');
+      return items.map((item) => {
+        seq++;
+        const stored = { ...item, seq } as TranscriptItem;
+        stmt.run(agentId, seq, sessionId, JSON.stringify(stored));
+        return stored;
+      });
+    });
+  }
+
+  listTranscript(agentId: string, after: number, limit: number): TranscriptItem[] {
+    return this.all(
+      'SELECT json FROM transcript_items WHERE agent_id = ? AND seq > ? ORDER BY seq LIMIT ?',
+      agentId, after, limit,
+    ).map((r) => JSON.parse(String(r.json)) as TranscriptItem);
+  }
+
+  // ---- token records ----
+
+  upsertTokenRecord(agentId: string, sessionId: string, r: TokenRecord): void {
+    this.run(
+      `INSERT INTO token_records (agent_id, session_id, message_id, ts, model, input_tokens, cache_creation_tokens,
+                                  cache_read_tokens, output_tokens, input_side, main_loop)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (session_id, message_id) DO UPDATE SET output_tokens = excluded.output_tokens`,
+      agentId, sessionId, r.messageId, r.ts, r.model, r.input, r.cacheCreation, r.cacheRead, r.output, r.inputSide, r.mainLoop ? 1 : 0,
+    );
+  }
+
+  tokenRecordCount(agentId: string): number {
+    return Number(this.get('SELECT COUNT(*) AS n FROM token_records WHERE agent_id = ?', agentId)?.n ?? 0);
+  }
+
+  /** Per-request input-side + output tokens since `sinceMs`, for one agent or all of them. */
+  tokensSince(sinceMs: number, agentId?: string): number {
+    const row = agentId
+      ? this.get('SELECT COALESCE(SUM(input_side + output_tokens), 0) AS t FROM token_records WHERE ts >= ? AND agent_id = ?', sinceMs, agentId)
+      : this.get('SELECT COALESCE(SUM(input_side + output_tokens), 0) AS t FROM token_records WHERE ts >= ?', sinceMs);
+    return Number(row?.t ?? 0);
+  }
+
+  // ---- settings ----
+
+  getSetting(key: string): string | undefined {
+    const row = this.get('SELECT value FROM settings WHERE key = ?', key);
+    return row ? String(row.value) : undefined;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, value);
+  }
+
+  // ---- usage snapshots ----
+
+  insertUsageSnapshot(s: UsageSnapshotRow): void {
+    this.run(
+      `INSERT INTO usage_snapshots (ts, agent_id, five_hour_utilization, five_hour_resets_at, seven_day_utilization, seven_day_resets_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      s.ts, s.agentId, s.fiveHourUtilization, s.fiveHourResetsAt, s.sevenDayUtilization, s.sevenDayResetsAt,
+    );
+  }
+
+  latestUsageSnapshot(): UsageSnapshotRow | undefined {
+    const r = this.get('SELECT * FROM usage_snapshots ORDER BY id DESC LIMIT 1');
+    if (!r) return undefined;
+    return {
+      ts: String(r.ts),
+      agentId: r.agent_id === null ? null : String(r.agent_id),
+      fiveHourUtilization: r.five_hour_utilization === null ? null : Number(r.five_hour_utilization),
+      fiveHourResetsAt: r.five_hour_resets_at === null ? null : String(r.five_hour_resets_at),
+      sevenDayUtilization: r.seven_day_utilization === null ? null : Number(r.seven_day_utilization),
+      sevenDayResetsAt: r.seven_day_resets_at === null ? null : String(r.seven_day_resets_at),
+    };
+  }
+
   close(): void {
     this.db.close();
   }
+}
+
+function toAgentRow(r: Row): AgentRow {
+  return {
+    config: {
+      id: String(r.id),
+      name: String(r.name),
+      role: String(r.role) as AgentRole,
+      model: String(r.model),
+      effort: String(r.effort) as EffortLevel,
+      mode: String(r.mode) as AgentMode,
+      handoffThreshold: Number(r.handoff_threshold),
+      sprite: String(r.sprite),
+      systemPrompt: String(r.system_prompt),
+    },
+    state: String(r.state) as AgentState,
+    error: r.error === null ? null : String(r.error),
+    createdAt: String(r.created_at),
+  };
+}
+
+function toSessionRow(r: Row): SessionRow {
+  return {
+    agentId: String(r.agent_id),
+    gen: Number(r.gen),
+    sessionId: String(r.session_id),
+    startedAt: String(r.started_at),
+    endedAt: r.ended_at === null ? null : String(r.ended_at),
+    reason: r.reason === null ? null : String(r.reason),
+    model: r.model === null ? null : String(r.model),
+    confirmed: Number(r.confirmed) === 1,
+    tokensUsed: Number(r.tokens_used),
+    costUsd: Number(r.cost_usd),
+    cumTokens: Number(r.cum_tokens),
+    cumCost: Number(r.cum_cost),
+    contextTokens: Number(r.context_tokens),
+    contextWindow: r.context_window === null ? null : Number(r.context_window),
+  };
 }
