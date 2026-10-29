@@ -1,0 +1,29 @@
+{
+  "name": "agent-console",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local web console that runs a team of Claude agents through the Claude Code CLI",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "console-mcp",
+    "web"
+  ],
+  "scripts": {
+    "dev": "npm run build -w shared && concurrently -k -n shared,server,web -c gray,yellow,cyan \"npm run dev -w shared\" \"npm run dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present",
+    "test": "npm run build -w shared && npm run test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "concurrently": "^9.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^5.0.5"
+  }
+}
