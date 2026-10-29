@@ -1,0 +1,33 @@
+{
+ "byTool": {
+  "Glob": {
+   "calls": 1,
+   "chars": 405
+  },
+  "Read": {
+   "calls": 6,
+   "chars": 51440
+  },
+  "Edit": {
+   "calls": 7,
+   "chars": 1475
+  },
+  "Bash": {
+   "calls": 7,
+   "chars": 19099
+  },
+  "Grep": {
+   "calls": 1,
+   "chars": 432
+  },
+  "Write": {
+   "calls": 1,
+   "chars": 247
+  }
+ },
+ "reads": 6,
+ "rangedReads": 2,
+ "rereads": 0,
+ "testRuns": 4,
+ "selfFilteredTestRuns": 4
+}

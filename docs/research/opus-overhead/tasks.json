@@ -1,0 +1,38 @@
+{
+  "t1-ledger": {
+    "prompt": "Users report that this ledger library gives wrong results. README.md is the specification; the tests in test/ cover only part of it. Find and fix the bugs in src/ so the code behaves exactly as README.md describes and `node --test` passes. Do not modify the existing tests. Reply with a short summary of the bugs you fixed.",
+    "visible": [
+      "test/ledger.test.js"
+    ]
+  },
+  "t2-filterql": {
+    "prompt": "Implement the filter language described in SPEC.md in src/ (you may split it into several files) so that it follows the spec exactly. The tests in test/ cover only part of the spec. Do not modify the existing tests; `node --test` must pass. Reply with a short summary.",
+    "visible": [
+      "test/basic.test.js"
+    ]
+  },
+  "t3-jobqueue": {
+    "prompt": "Implement the \"v1.3: to implement\" section of README.md in this job queue (src/). Keep the existing behaviour working. The tests in test/ cover only part of the README. Do not modify the existing tests; `node --test` must pass. Reply with a short summary.",
+    "visible": [
+      "test/queue.test.js"
+    ]
+  },
+  "t4-confkit": {
+    "prompt": "Implement the configuration parser described in SPEC.md in src/ (you may split it into several files) so that it follows the spec exactly. The tests in test/ cover only part of the spec. Do not modify the existing tests; `node --test` must pass. Reply with a short summary.",
+    "visible": [
+      "test/basic.test.js"
+    ]
+  },
+  "c1-inventory": {
+    "prompt": "Users report that this inventory library gives wrong results. README.md is the specification; the tests in test/ cover only part of it. Find and fix the bugs in src/ so the code behaves exactly as README.md describes and `node --test` passes. Do not modify the existing tests. Reply with a short summary of the bugs you fixed.",
+    "visible": [
+      "test/inventory.test.js"
+    ]
+  },
+  "c2-router": {
+    "prompt": "Implement the router described in SPEC.md in src/ (you may split it into several files) so that it follows the spec exactly. The tests in test/ cover only part of the spec. Do not modify the existing tests; `node --test` must pass. Reply with a short summary.",
+    "visible": [
+      "test/basic.test.js"
+    ]
+  }
+}
