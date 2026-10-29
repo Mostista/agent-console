@@ -1,0 +1,62 @@
+/* New agent form: a modal built from the mockup's popover/panel patterns (see docs/DESIGN-QUESTIONS.md). */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 11, 13, 0.6);
+}
+.modal {
+  width: 520px;
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.m-head {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--sp-4) 0 var(--sp-9);
+  border-bottom: 1px solid var(--border);
+}
+.m-head h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.m-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.m-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+  padding: var(--sp-6) var(--sp-9);
+  border-top: 1px solid var(--border);
+}
+.m-note,
+.m-err {
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}
+.m-err {
+  color: var(--danger);
+}
+.m-actions {
+  display: flex;
+  gap: var(--sp-3);
+  flex: none;
+}

@@ -1,0 +1,253 @@
+/**
+ * Pure transcript logic: merging server items, optimistic user messages, streamed deltas, and turning the
+ * result into a flat timeline for the chat view. No React, no I/O, so it is easy to test.
+ */
+import type {
+  AssistantTextItem,
+  ThinkingItem,
+  ToolCallItem,
+  ToolResultItem,
+  TranscriptDelta,
+  TranscriptItem,
+} from '@console/shared';
+import { formatDuration, formatTokens } from './format';
+
+/** A user message that was sent from this browser and has not been echoed back by the CLI yet. */
+export interface PendingUser {
+  localId: string;
+  text: string;
+  /** Epoch ms when the user pressed send. */
+  sentAt: number;
+  /** The server (or a busy agent) will deliver it later. */
+  queued: boolean;
+  /** Set when the POST failed. */
+  failed: string | null;
+}
+
+export interface StreamBuffer {
+  messageId: string;
+  blockIndex: number;
+  kind: 'text' | 'thinking';
+  text: string;
+}
+
+export interface TranscriptState {
+  /** Confirmed items from the server: ascending seq, unique. */
+  items: TranscriptItem[];
+  pending: PendingUser[];
+  /** In-flight streamed blocks, keyed by `messageId:blockIndex:kind`. Insertion order is stream order. */
+  streams: Record<string, StreamBuffer>;
+  /** Initial load state. */
+  load: 'idle' | 'loading' | 'ready' | 'error';
+  error: string | null;
+  /** True while older items may exist below the oldest loaded seq. */
+  hasMore: boolean;
+  loadingMore: boolean;
+}
+
+export function emptyTranscript(): TranscriptState {
+  return { items: [], pending: [], streams: {}, load: 'idle', error: null, hasMore: false, loadingMore: false };
+}
+
+/** Clock skew allowed between the browser and the CLI's timestamp on the echoed message. */
+const SKEW_MS = 5000;
+
+function sameText(a: string, b: string): boolean {
+  return a.trim() === b.trim();
+}
+
+const streamKey = (messageId: string, blockIndex: number, kind: StreamBuffer['kind']) => `${messageId}:${blockIndex}:${kind}`;
+
+/**
+ * Merges server items (by seq, deduped). Newer merges also reconcile optimistic user messages: each replayed
+ * user_message consumes the oldest pending message with the same text, and a final text/thinking item drops the
+ * streamed buffer it replaces. A turn_end clears all buffers. `older` merges (paging upward) skip reconciliation.
+ */
+export function mergeItems(state: TranscriptState, incoming: readonly TranscriptItem[], opts: { older?: boolean } = {}): TranscriptState {
+  if (incoming.length === 0) return state;
+  const known = new Set(state.items.map((i) => i.seq));
+  const fresh = incoming.filter((i) => !known.has(i.seq));
+  if (fresh.length === 0) return state;
+
+  const items = [...state.items, ...fresh].sort((a, b) => a.seq - b.seq);
+  let pending = state.pending;
+  let streams = state.streams;
+
+  if (!opts.older) {
+    for (const item of fresh) {
+      if (item.parentToolUseId) continue;
+      if (item.kind === 'user_message') {
+        const at = Date.parse(item.ts);
+        const idx = pending.findIndex((p) => sameText(p.text, item.text) && (Number.isNaN(at) || at >= p.sentAt - SKEW_MS));
+        if (idx >= 0) pending = pending.filter((_, i) => i !== idx);
+      } else if (item.kind === 'assistant_text' || item.kind === 'thinking') {
+        const key = streamKey(item.messageId, item.blockIndex, item.kind === 'thinking' ? 'thinking' : 'text');
+        if (key in streams) {
+          streams = { ...streams };
+          delete streams[key];
+        }
+      } else if (item.kind === 'turn_end' && Object.keys(streams).length > 0) {
+        streams = {};
+      }
+    }
+  }
+  return { ...state, items, pending, streams };
+}
+
+/** Appends streamed chunks, ignoring chunks for blocks whose final item already arrived (late deltas). */
+export function applyDeltas(state: TranscriptState, deltas: readonly TranscriptDelta[]): TranscriptState {
+  if (deltas.length === 0) return state;
+  const finals = new Set<string>();
+  for (const i of state.items) {
+    if (i.kind === 'assistant_text') finals.add(streamKey(i.messageId, i.blockIndex, 'text'));
+    else if (i.kind === 'thinking') finals.add(streamKey(i.messageId, i.blockIndex, 'thinking'));
+  }
+  let streams = state.streams;
+  for (const d of deltas) {
+    const key = streamKey(d.messageId, d.blockIndex, d.kind);
+    if (finals.has(key)) continue;
+    const prev = streams[key];
+    streams = {
+      ...streams,
+      [key]: prev ? { ...prev, text: prev.text + d.text } : { messageId: d.messageId, blockIndex: d.blockIndex, kind: d.kind, text: d.text },
+    };
+  }
+  return streams === state.streams ? state : { ...state, streams };
+}
+
+export function addPending(state: TranscriptState, p: PendingUser): TranscriptState {
+  return { ...state, pending: [...state.pending, p] };
+}
+
+export function updatePending(state: TranscriptState, localId: string, patch: Partial<Pick<PendingUser, 'queued' | 'failed'>>): TranscriptState {
+  return { ...state, pending: state.pending.map((p) => (p.localId === localId ? { ...p, ...patch } : p)) };
+}
+
+export function removePending(state: TranscriptState, localId: string): TranscriptState {
+  return { ...state, pending: state.pending.filter((p) => p.localId !== localId) };
+}
+
+// ---- timeline ----
+
+export type Block =
+  | { type: 'text'; key: string; item: AssistantTextItem | null; text: string; streaming: boolean }
+  | { type: 'thinking'; key: string; item: ThinkingItem | null; text: string; streaming: boolean }
+  | { type: 'tool'; key: string; call: ToolCallItem; result: ToolResultItem | null }
+  | { type: 'error'; key: string; message: string };
+
+export type AgentEntry = { type: 'agent'; key: string; ts: string | null; blocks: Block[] };
+
+export type TimelineEntry =
+  | { type: 'user'; key: string; text: string; ts: string | null; pending: PendingUser | null }
+  | AgentEntry
+  | { type: 'divider'; key: string; label: string; tone: 'muted' | 'danger' };
+
+/** Flattens confirmed items, streamed buffers and optimistic messages into what the chat view renders. */
+export function buildTimeline(state: TranscriptState): TimelineEntry[] {
+  const entries: TimelineEntry[] = [];
+  const results = new Map<string, ToolResultItem>();
+  for (const i of state.items) if (i.kind === 'tool_result' && !i.parentToolUseId) results.set(i.toolUseId, i);
+
+  let cur: AgentEntry | null = null;
+  const group = (key: string, ts: string | null): AgentEntry => {
+    if (cur === null) {
+      cur = { type: 'agent', key, ts, blocks: [] };
+      entries.push(cur);
+    }
+    return cur;
+  };
+
+  for (const item of state.items) {
+    if (item.parentToolUseId) continue; // subagent output is not shown
+    const key = `i${item.seq}`;
+    switch (item.kind) {
+      case 'user_message':
+        cur = null;
+        entries.push({ type: 'user', key, text: item.text, ts: item.ts, pending: null });
+        break;
+      case 'assistant_text':
+        if (item.text.trim() === '') break;
+        group(key, item.ts).blocks.push({ type: 'text', key, item, text: item.text, streaming: false });
+        break;
+      case 'thinking':
+        group(key, item.ts).blocks.push({ type: 'thinking', key, item, text: item.text, streaming: false });
+        break;
+      case 'tool_call':
+        group(key, item.ts).blocks.push({ type: 'tool', key, call: item, result: results.get(item.toolUseId) ?? null });
+        break;
+      case 'error':
+        group(key, item.ts).blocks.push({ type: 'error', key, message: item.message });
+        break;
+      case 'tool_result':
+        break; // shown inside its tool_call card
+      case 'turn_end': {
+        cur = null;
+        if (item.localCommand) break;
+        const dur = formatDuration(item.durationMs);
+        entries.push({
+          type: 'divider',
+          key,
+          label: item.isError ? `turn failed · ${item.subtype}` : dur ? `done · ${dur}` : 'done',
+          tone: item.isError ? 'danger' : 'muted',
+        });
+        break;
+      }
+      case 'status': {
+        cur = null;
+        const label = statusLabel(item.status, item.detail);
+        if (label) entries.push({ type: 'divider', key, label, tone: 'muted' });
+        break;
+      }
+      case 'compaction':
+        cur = null;
+        entries.push({
+          type: 'divider',
+          key,
+          label: `compacted · ${formatTokens(item.preTokens)} to ${formatTokens(item.postTokens)} tok`,
+          tone: 'muted',
+        });
+        break;
+    }
+  }
+
+  for (const buf of Object.values(state.streams)) {
+    if (buf.text === '') continue;
+    const key = `s:${buf.messageId}:${buf.blockIndex}:${buf.kind}`;
+    group(key, null).blocks.push(
+      buf.kind === 'thinking'
+        ? { type: 'thinking', key, item: null, text: buf.text, streaming: true }
+        : { type: 'text', key, item: null, text: buf.text, streaming: true },
+    );
+  }
+
+  for (const p of state.pending) {
+    entries.push({ type: 'user', key: `p:${p.localId}`, text: p.text, ts: new Date(p.sentAt).toISOString(), pending: p });
+  }
+  return entries;
+}
+
+function statusLabel(status: string, detail: string | undefined): string {
+  switch (status) {
+    case 'started':
+      return detail ? `session started · ${detail}` : 'session started';
+    case 'resumed':
+      return detail ? `session resumed · ${detail}` : 'session resumed';
+    case 'stopped':
+      return 'stopped';
+    case 'compacting':
+      return 'compacting context';
+    case 'compacted':
+      return 'context compacted';
+    default:
+      return status;
+  }
+}
+
+/** Characters of tool output shown before "show all". */
+export const OUTPUT_COLLAPSED_CHARS = 1200;
+
+/** Splits tool output into the part shown by default and whether more can be revealed. */
+export function clipOutput(text: string, expanded: boolean, limit = OUTPUT_COLLAPSED_CHARS): { shown: string; clipped: boolean } {
+  if (expanded || text.length <= limit) return { shown: text, clipped: false };
+  return { shown: text.slice(0, limit), clipped: true };
+}

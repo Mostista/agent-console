@@ -325,6 +325,14 @@ export class Store {
     ).map((r) => JSON.parse(String(r.json)) as TranscriptItem);
   }
 
+  /** The last `limit` items with seq below `before`, in ascending order. */
+  listTranscriptBefore(agentId: string, before: number, limit: number): TranscriptItem[] {
+    return this.all(
+      'SELECT json FROM (SELECT seq, json FROM transcript_items WHERE agent_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?) ORDER BY seq',
+      agentId, before, limit,
+    ).map((r) => JSON.parse(String(r.json)) as TranscriptItem);
+  }
+
   // ---- token records ----
 
   upsertTokenRecord(agentId: string, sessionId: string, r: TokenRecord): void {

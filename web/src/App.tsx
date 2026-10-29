@@ -1,50 +1,101 @@
-import { useServerSocket } from './lib/useServerSocket';
+import { useEffect, useRef } from 'react';
+import { AgentPanel } from './components/AgentPanel';
+import { GraphView } from './components/GraphView';
+import { NewAgentModal } from './components/NewAgentModal';
+import { TabStrip } from './components/TabStrip';
+import { Toast } from './components/Toast';
+import { UsageBar } from './components/UsageBar';
+import { ConsoleSocket } from './lib/socket';
+import { GRAPH_TAB, useStore } from './state/store';
 
-const CONN_LABEL = { connecting: 'connecting', open: 'connected', closed: 'disconnected' } as const;
+const HASH_PREFIX = '#agent=';
+
+function panelFromHash(): string | null {
+  const h = window.location.hash;
+  return h.startsWith(HASH_PREFIX) ? decodeURIComponent(h.slice(HASH_PREFIX.length)) || null : null;
+}
+
+/** Connects the socket, loads the first snapshot, and wires the keyboard and #agent=<id> hash. */
+function useAppWiring() {
+  const panel = useStore((s) => s.panel);
+  const loaded = useStore((s) => s.loaded);
+  const agents = useStore((s) => s.agents);
+  const synced = useRef(false);
+
+  useEffect(() => {
+    const socket = new ConsoleSocket();
+    socket.start();
+    void useStore.getState().boot();
+    return () => socket.stop();
+  }, []);
+
+  // hash -> panel
+  useEffect(() => {
+    useStore.getState().setPanel(panelFromHash());
+    const onHash = () => useStore.getState().setPanel(panelFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // panel -> hash (replaceState: the panel is a view of the Graph, not a history entry)
+  useEffect(() => {
+    if (!synced.current) {
+      synced.current = true;
+      if (panel === null) return;
+    }
+    const want = panel ? `${HASH_PREFIX}${encodeURIComponent(panel)}` : '';
+    if (window.location.hash !== want) {
+      history.replaceState(null, '', want === '' ? window.location.pathname + window.location.search : want);
+    }
+  }, [panel]);
+
+  // a #agent=<id> that names no agent closes the panel once agents are known
+  useEffect(() => {
+    if (loaded && panel && !agents[panel]) useStore.getState().setPanel(null);
+  }, [loaded, panel, agents]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const s = useStore.getState();
+      if (e.key === 'Escape') {
+        if (s.newAgentOpen) s.setNewAgentOpen(false);
+        else if (s.panel && s.active === GRAPH_TAB) s.setPanel(null);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+        e.preventDefault();
+        s.activateIndex(Number(e.key));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+}
+
+function ActiveView() {
+  const active = useStore((s) => s.active);
+  const agent = useStore((s) => s.agents[s.active]);
+  const loaded = useStore((s) => s.loaded);
+  if (active === GRAPH_TAB) return <GraphView />;
+  if (!agent) {
+    return <main className="main">{loaded ? <div className="empty">This agent no longer exists.</div> : <div className="empty dim">Loading…</div>}</main>;
+  }
+  return (
+    <main className="main tab-view">
+      <AgentPanel key={agent.config.id} agent={agent} variant="tab" />
+    </main>
+  );
+}
 
 export function App() {
-  const conn = useServerSocket();
-
+  useAppWiring();
   return (
     <div className="app">
-      <header className="tabbar">
-        <nav className="tabs">
-          <button className="tab fixed active" type="button">
-            <svg className="ico" viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-              <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
-              <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
-              <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
-            </svg>
-            <span>Graph</span>
-          </button>
-        </nav>
-        <div className="tabbar-right">
-          <span className="conn" data-state={conn} title="WebSocket connection to the server">
-            <i className="dot" />
-            {CONN_LABEL[conn]}
-          </span>
-        </div>
-      </header>
-
-      <main className="main">
-        <div className="canvas" />
-      </main>
-
-      <footer className="usage">
-        <span className="u-l">Week</span>
-        <div className="u-track">
-          <div className="u-fill" />
-        </div>
-        <span className="u-v">
-          <span>--</span>
-        </span>
-        <span className="u-div" />
-        <span className="u-l">Past hour</span>
-        <span className="u-v">
-          <span>--</span>
-        </span>
-      </footer>
+      <TabStrip />
+      <ActiveView />
+      <UsageBar />
+      <NewAgentModal />
+      <Toast />
     </div>
   );
 }

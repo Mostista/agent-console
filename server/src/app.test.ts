@@ -130,6 +130,12 @@ describe('app', () => {
     const tail = await get<TranscriptResponse>(`/api/agents/${id}/transcript?after=${all.lastSeq - 2}`);
     expect(tail.items.map((i) => i.kind)).toEqual(['assistant_text', 'turn_end']);
     expect((await get<TranscriptResponse>(`/api/agents/${id}/transcript?after=${all.lastSeq}`)).items).toEqual([]);
+    // ?before pages upward: the newest `limit` items below `before`, ascending
+    const newest = await get<TranscriptResponse>(`/api/agents/${id}/transcript?before=${Number.MAX_SAFE_INTEGER}&limit=2`);
+    expect(newest.items.map((i) => i.kind)).toEqual(['assistant_text', 'turn_end']);
+    const older = await get<TranscriptResponse>(`/api/agents/${id}/transcript?before=${newest.items[0]!.seq}&limit=2`);
+    expect(older.items.map((i) => i.kind)).toEqual(['tool_call', 'tool_result']);
+    expect((await app.inject({ method: 'GET', url: `/api/agents/${id}/transcript?before=0` })).statusCode).toBe(400);
 
     const usage = await get<UsageSummary>('/api/usage');
     expect(usage.pastHourTokens).toBeGreaterThan(0);

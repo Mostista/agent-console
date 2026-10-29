@@ -121,7 +121,8 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   return out;
 }
 
-export function parseTranscriptQuery(query: unknown): { after: number; limit: number } {
+/** `before` (exclusive upper bound on seq) switches to "the last `limit` items below `before`", for loading the newest page and paging upward. */
+export function parseTranscriptQuery(query: unknown): { after: number; before: number | null; limit: number } {
   const q = (typeof query === 'object' && query !== null ? query : {}) as Record<string, unknown>;
   const num = (field: string, raw: unknown, fallback: number, min: number, max: number): number => {
     if (raw === undefined || raw === '') return fallback;
@@ -129,5 +130,6 @@ export function parseTranscriptQuery(query: unknown): { after: number; limit: nu
     if (!Number.isInteger(n) || n < min || n > max) throw badRequest(`${field} must be an integer between ${min} and ${max}`);
     return n;
   };
-  return { after: num('after', q.after, 0, 0, Number.MAX_SAFE_INTEGER), limit: num('limit', q.limit, 1000, 1, 5000) };
+  const before = q.before === undefined || q.before === '' ? null : num('before', q.before, 0, 1, Number.MAX_SAFE_INTEGER);
+  return { after: num('after', q.after, 0, 0, Number.MAX_SAFE_INTEGER), before, limit: num('limit', q.limit, 1000, 1, 5000) };
 }
