@@ -1,5 +1,8 @@
 export * from './agent.js';
+export * from './api.js';
 export * from './cli-events.js';
+export * from './transcript.js';
+export * from './usage.js';
 export * from './ws.js';
 
 export const SERVER_HOST = '127.0.0.1';

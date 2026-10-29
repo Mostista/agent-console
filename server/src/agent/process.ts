@@ -1,0 +1,221 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import type { Launch } from './launch.js';
+import { EventParser, type Cumulative, type ParseOutput } from './parser.js';
+
+/** Process-level status. The manager maps it to the agent-level AgentState. */
+export type ProcessStatus = 'starting' | 'working' | 'waiting' | 'stopped' | 'error';
+
+export interface ProcessExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** True when stop() was called before the exit. */
+  requested: boolean;
+  stderrTail: string;
+}
+
+export interface AgentProcessHandlers {
+  /** Called for every stdout line with what the parser made of it (also for skipped lines). */
+  onOutput(output: ParseOutput, line: string): void;
+  onStatus(status: ProcessStatus, detail: string | null): void;
+  onExit(exit: ProcessExit): void;
+}
+
+export interface AgentProcessOptions {
+  launch: Launch;
+  /** Raw stdout lines are appended here (data/logs/<agentId>/<sessionId>.jsonl). Stderr goes next to it as .stderr.log. */
+  logFile: string;
+  baseline?: Cumulative | null;
+  handlers: AgentProcessHandlers;
+  /** Injected clock for tests. */
+  now?: () => number;
+  log?: (message: string) => void;
+}
+
+/** The CLI prints this on stderr for models newer than the CLI itself. Harmless (CLAUDE.md). */
+const HARMLESS_STDERR = /\[claude-code:unrecognized_model\]/;
+const STDERR_TAIL_LINES = 30;
+
+/** Splits a byte stream into lines. Holds back a trailing partial line until its newline arrives. */
+export class LineBuffer {
+  private readonly decoder = new StringDecoder('utf8');
+  private pending = '';
+
+  push(chunk: Buffer): string[] {
+    this.pending += this.decoder.write(chunk);
+    return this.drain();
+  }
+
+  /** Remaining partial line at end of stream, if any. */
+  end(): string[] {
+    this.pending += this.decoder.end();
+    const rest = this.pending;
+    this.pending = '';
+    return rest.trim() ? [rest] : [];
+  }
+
+  private drain(): string[] {
+    const lines: string[] = [];
+    let i: number;
+    while ((i = this.pending.indexOf('\n')) !== -1) {
+      lines.push(this.pending.slice(0, i).replace(/\r$/, ''));
+      this.pending = this.pending.slice(i + 1);
+    }
+    return lines;
+  }
+}
+
+/**
+ * One `claude -p` process in stream-json mode. Lines go through an EventParser; the owner gets parsed
+ * output and status changes via handlers.
+ *
+ * Status: starting (spawned) -> working (from `send` until the matching `result`) -> waiting (between turns)
+ * -> stopped | error. Every `send` is answered by exactly one `result` (the CLI queues messages sent
+ * mid-turn), so `working` is a counter of unanswered sends.
+ */
+export class AgentProcess {
+  readonly parser: EventParser;
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly handlers: AgentProcessHandlers;
+  private readonly now: () => number;
+  private readonly log: (message: string) => void;
+  private readonly stdoutLog: fs.WriteStream;
+  private readonly stderrLog: fs.WriteStream;
+  private readonly stderrTail: string[] = [];
+  private currentStatus: ProcessStatus = 'starting';
+  private unanswered = 0;
+  private stopRequested = false;
+  private exited = false;
+  private exitPromise: Promise<ProcessExit>;
+
+  constructor(options: AgentProcessOptions) {
+    this.handlers = options.handlers;
+    this.now = options.now ?? Date.now;
+    this.log = options.log ?? (() => undefined);
+    this.parser = new EventParser({ baseline: options.baseline ?? null, log: this.log });
+
+    fs.mkdirSync(path.dirname(options.logFile), { recursive: true });
+    this.stdoutLog = fs.createWriteStream(options.logFile, { flags: 'a' });
+    this.stderrLog = fs.createWriteStream(options.logFile.replace(/\.jsonl$/, '') + '.stderr.log', { flags: 'a' });
+
+    const { file, args, env, cwd } = options.launch;
+    // No shell: a shell would drop empty-string arguments such as `--setting-sources ""`.
+    this.child = spawn(file, args, { env, cwd, shell: false, windowsHide: true, stdio: 'pipe' });
+
+    const stdout = new LineBuffer();
+    this.child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk).forEach((l) => this.handleLine(l)));
+    this.child.stdout.on('end', () => stdout.end().forEach((l) => this.handleLine(l)));
+
+    const stderr = new LineBuffer();
+    this.child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk).forEach((l) => this.handleStderr(l)));
+    this.child.stderr.on('end', () => stderr.end().forEach((l) => this.handleStderr(l)));
+
+    // Writing to a dead child raises EPIPE on stdin; the exit handler reports the real cause.
+    this.child.stdin.on('error', (err) => this.log(`stdin error: ${err.message}`));
+
+    this.exitPromise = new Promise<ProcessExit>((resolve) => {
+      let spawnFailed = false;
+      this.child.on('error', (err) => {
+        // spawn failure (ENOENT ...): 'exit' may never fire.
+        spawnFailed = true;
+        this.stderrTail.push(`spawn failed: ${err.message}`);
+        this.finish(resolve, null, null);
+      });
+      this.child.on('close', (code, signal) => {
+        if (!spawnFailed) this.finish(resolve, code, signal);
+      });
+    });
+    this.exitPromise.catch(() => undefined);
+  }
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+  get status(): ProcessStatus {
+    return this.currentStatus;
+  }
+  get alive(): boolean {
+    return !this.exited;
+  }
+
+  /** Writes one user message. Fine to call mid-turn: the CLI queues it. */
+  send(text: string): void {
+    if (this.exited || this.stopRequested) throw new Error('process is not running');
+    const line = JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
+    this.child.stdin.write(line);
+    this.unanswered++;
+    this.setStatus('working');
+  }
+
+  /** Closes stdin so the CLI exits by itself; kills the process tree if it has not exited after `graceMs`. */
+  async stop(graceMs = 3000): Promise<ProcessExit> {
+    if (this.exited) return this.exitPromise;
+    this.stopRequested = true;
+    this.child.stdin.end();
+    const timer = setTimeout(() => this.kill(), graceMs);
+    try {
+      return await this.exitPromise;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Kills the process and its children (taskkill /T on Windows: Bash tool children would otherwise linger). */
+  kill(): void {
+    if (this.exited) return;
+    this.stopRequested = true;
+    const pid = this.child.pid;
+    if (process.platform === 'win32' && pid !== undefined) {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+      killer.on('error', () => this.child.kill());
+    } else {
+      this.child.kill('SIGKILL');
+    }
+  }
+
+  private handleLine(line: string): void {
+    if (!line.trim()) return;
+    this.stdoutLog.write(line + '\n');
+    const output = this.parser.feed(line, this.now());
+    // Output first, status second: the turn_end item is stored before listeners see "waiting".
+    this.handlers.onOutput(output, line);
+    if (this.currentStatus === 'starting' && this.unanswered === 0) this.setStatus('waiting');
+    if (output.turnEnded) {
+      this.unanswered = Math.max(0, this.unanswered - 1);
+      if (this.unanswered === 0) this.setStatus('waiting');
+    }
+  }
+
+  private handleStderr(line: string): void {
+    if (!line.trim() || HARMLESS_STDERR.test(line)) return;
+    this.stderrLog.write(line + '\n');
+    this.stderrTail.push(line);
+    if (this.stderrTail.length > STDERR_TAIL_LINES) this.stderrTail.shift();
+  }
+
+  private setStatus(status: ProcessStatus, detail: string | null = null): void {
+    if (this.currentStatus === status && detail === null) return;
+    this.currentStatus = status;
+    this.handlers.onStatus(status, detail);
+  }
+
+  private finish(resolve: (exit: ProcessExit) => void, code: number | null, signal: NodeJS.Signals | null): void {
+    if (this.exited) return;
+    this.exited = true;
+    const exit: ProcessExit = {
+      code,
+      signal,
+      requested: this.stopRequested,
+      stderrTail: this.stderrTail.join('\n'),
+    };
+    // A crash is any exit we did not ask for with a failure code, or while a turn was still unanswered.
+    const crashed = !exit.requested && (code !== 0 || this.unanswered > 0);
+    this.stdoutLog.end();
+    this.stderrLog.end();
+    this.setStatus(crashed ? 'error' : 'stopped', crashed ? exit.stderrTail || `exited with code ${code ?? signal}` : null);
+    this.handlers.onExit(exit);
+    resolve(exit);
+  }
+}

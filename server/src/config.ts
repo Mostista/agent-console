@@ -1,9 +1,10 @@
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { SERVER_HOST, SERVER_PORT } from '@console/shared';
 
 /** Repo root: server/src (tsx) and server/dist (built) are both two levels below it. */
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 export const config = {
   /** Loopback only. Never bind to 0.0.0.0. */
@@ -11,4 +12,29 @@ export const config = {
   port: SERVER_PORT,
   version: '0.0.0',
   dataDir: process.env.CONSOLE_DATA_DIR ?? path.join(repoRoot, 'data'),
+  /** Read-guard hook script, referenced by every lean/ultra agent's settings file. */
+  readGuardHook: path.join(repoRoot, 'server', 'hooks', 'read-guard-hook.mjs'),
+  spritesFile: path.join(repoRoot, 'assets', 'sprites.json'),
 } as const;
+
+/**
+ * Finds the claude executable: `CLAUDE_EXE` wins, then the first `claude.exe` (Windows) or `claude` on PATH.
+ * Must be called with the server's own environment, before CLAUDE* variables are stripped for children.
+ */
+export function resolveClaudeExe(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (p: string) => boolean = fs.existsSync,
+): string {
+  if (env.CLAUDE_EXE) return env.CLAUDE_EXE;
+  const names = platform === 'win32' ? ['claude.exe'] : ['claude'];
+  const pathVar = env.PATH ?? env.Path ?? '';
+  for (const dir of pathVar.split(platform === 'win32' ? ';' : ':')) {
+    if (!dir) continue;
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  throw new Error('claude executable not found on PATH. Install Claude Code or set CLAUDE_EXE.');
+}

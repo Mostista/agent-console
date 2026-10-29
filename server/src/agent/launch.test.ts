@@ -1,0 +1,183 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AUTO_COMPACT_WINDOW,
+  LEAN_TOOLS,
+  ULTRA_SYSTEM_PROMPT,
+  buildHookSettings,
+  buildLaunch,
+  cleanEnv,
+  type LaunchConfig,
+  type LaunchGlobals,
+} from './launch.js';
+
+const SESSION = '11111111-2222-4333-8444-555555555555';
+
+const globals: LaunchGlobals = {
+  claudeExe: 'C:/bin/claude.exe',
+  permissionMode: 'bypassPermissions',
+  workspaceDir: 'C:/ws',
+  baseEnv: {
+    PATH: 'C:/bin',
+    CLAUDECODE: '1',
+    claude_code_entrypoint: 'x',
+    ANTHROPIC_API_KEY: 'sk-should-not-leak',
+    ANTHROPIC_BASE_URL: 'http://x',
+    CLAUDE_EXE: 'C:/bin/claude.exe',
+    HOME: 'C:/Users/me',
+  },
+};
+
+const base: LaunchConfig = {
+  model: 'claude-haiku-5-5',
+  effort: 'low',
+  mode: 'off',
+  rolePrompt: '',
+  sessionId: SESSION,
+  resume: false,
+  hookSettingsPath: 'C:/data/agents/a1/settings.json',
+  hookLogDir: 'C:/data/logs/a1/hooks',
+};
+
+const COMMON = [
+  '-p',
+  '--input-format', 'stream-json',
+  '--output-format', 'stream-json',
+  '--verbose',
+  '--replay-user-messages',
+  '--include-partial-messages',
+  '--strict-mcp-config',
+  '--model', 'claude-haiku-5-5',
+  '--effort', 'low',
+  '--permission-mode', 'bypassPermissions',
+  '--session-id', SESSION,
+];
+
+describe('buildLaunch', () => {
+  it('off: common args only, no lean env, no hook', () => {
+    const l = buildLaunch(base, globals);
+    expect(l.file).toBe('C:/bin/claude.exe');
+    expect(l.args).toEqual(COMMON);
+    expect(l.cwd).toBe('C:/ws');
+    expect(l.env.ENABLE_TOOL_SEARCH).toBeUndefined();
+    expect(l.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBeUndefined();
+    expect(l.env.FILTER_LOG_DIR).toBeUndefined();
+    expect(l.args).not.toContain('--settings');
+  });
+
+  it('lean: restricted tools, dynamic sections excluded, read guard, lean env; slash commands stay enabled', () => {
+    const l = buildLaunch({ ...base, mode: 'lean' }, globals);
+    expect(l.args).toEqual([
+      ...COMMON,
+      '--tools', LEAN_TOOLS,
+      '--exclude-dynamic-system-prompt-sections',
+      '--settings', 'C:/data/agents/a1/settings.json',
+    ]);
+    expect(l.args).not.toContain('--disable-slash-commands');
+    expect(l.args).not.toContain('--system-prompt');
+    expect(l.args).not.toContain('--setting-sources');
+    expect(l.env).toMatchObject({
+      ENABLE_TOOL_SEARCH: 'false',
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1',
+      FILTER_LOG_DIR: 'C:/data/logs/a1/hooks',
+    });
+  });
+
+  it('lean: role prompt goes to --append-system-prompt', () => {
+    const l = buildLaunch({ ...base, mode: 'lean', rolePrompt: 'You are the orchestrator.' }, globals);
+    const i = l.args.indexOf('--append-system-prompt');
+    expect(l.args[i + 1]).toBe('You are the orchestrator.');
+  });
+
+  it('ultra: lean + short system prompt (role prompt joins it) + empty --setting-sources, no append', () => {
+    const l = buildLaunch({ ...base, mode: 'ultra', rolePrompt: 'Role X' }, globals);
+    expect(l.args).toEqual([
+      ...COMMON,
+      '--tools', LEAN_TOOLS,
+      '--exclude-dynamic-system-prompt-sections',
+      '--settings', 'C:/data/agents/a1/settings.json',
+      '--system-prompt', `${ULTRA_SYSTEM_PROMPT}\n\nRole X`,
+      '--setting-sources', '',
+    ]);
+    expect(l.args).not.toContain('--append-system-prompt');
+    expect(l.args).not.toContain('--disable-slash-commands');
+    expect(l.env.ENABLE_TOOL_SEARCH).toBe('false');
+    expect(l.env.FILTER_LOG_DIR).toBe('C:/data/logs/a1/hooks');
+  });
+
+  it('ultra without a role prompt uses the short prompt alone', () => {
+    const l = buildLaunch({ ...base, mode: 'ultra' }, globals);
+    expect(l.args[l.args.indexOf('--system-prompt') + 1]).toBe(ULTRA_SYSTEM_PROMPT);
+  });
+
+  it('resume uses --resume <id> instead of --session-id', () => {
+    const l = buildLaunch({ ...base, resume: true }, globals);
+    expect(l.args).toContain('--resume');
+    expect(l.args).not.toContain('--session-id');
+    expect(l.args[l.args.indexOf('--resume') + 1]).toBe(SESSION);
+  });
+
+  it('omits --effort when null, and partial messages when disabled', () => {
+    const l = buildLaunch({ ...base, effort: null }, { ...globals, partialMessages: false });
+    expect(l.args).not.toContain('--effort');
+    expect(l.args).not.toContain('--include-partial-messages');
+  });
+
+  it('lean without hook settings skips --settings and FILTER_LOG_DIR', () => {
+    const l = buildLaunch({ ...base, mode: 'lean', hookSettingsPath: null, hookLogDir: null }, globals);
+    expect(l.args).not.toContain('--settings');
+    expect(l.env.FILTER_LOG_DIR).toBeUndefined();
+  });
+
+  it('uses the permission mode switch and prefix args', () => {
+    const l = buildLaunch(base, { ...globals, permissionMode: 'plan', exePrefixArgs: ['fake.mjs'] });
+    expect(l.args[0]).toBe('fake.mjs');
+    expect(l.args[l.args.indexOf('--permission-mode') + 1]).toBe('plan');
+  });
+
+  it('strips every CLAUDE*/ANTHROPIC* var in every mode and sets the compact backstop', () => {
+    for (const mode of ['off', 'lean', 'ultra'] as const) {
+      const env = buildLaunch({ ...base, mode }, globals).env;
+      const kept = Object.keys(env).filter((k) => /^(CLAUDE|ANTHROPIC)/i.test(k)).sort();
+      const expected = ['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
+      if (mode !== 'off') {
+        expected.push('CLAUDE_CODE_DISABLE_CLAUDE_MDS', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS');
+      }
+      expect(kept).toEqual(expected.sort());
+      expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('300000');
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(env.PATH).toBe('C:/bin');
+      expect(env.HOME).toBe('C:/Users/me');
+    }
+    expect(AUTO_COMPACT_WINDOW).toBe(300_000);
+  });
+
+  it('does not mutate the base environment', () => {
+    const baseEnv = { PATH: 'x', CLAUDECODE: '1' };
+    buildLaunch(base, { ...globals, baseEnv });
+    expect(baseEnv).toEqual({ PATH: 'x', CLAUDECODE: '1' });
+  });
+});
+
+describe('cleanEnv', () => {
+  it('drops undefined values and prefixed keys case-insensitively', () => {
+    expect(cleanEnv({ A: '1', B: undefined, Claude_x: '2', anthropic_y: '3' })).toEqual({ A: '1' });
+  });
+});
+
+describe('buildHookSettings', () => {
+  it('wires the read guard as a PreToolUse hook on Read, with forward slashes', () => {
+    const s = buildHookSettings('C:\\agent-console\\server\\hooks\\read-guard-hook.mjs');
+    expect(s).toEqual({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Read',
+            hooks: [{ type: 'command', command: 'node "C:/agent-console/server/hooks/read-guard-hook.mjs"' }],
+          },
+        ],
+      },
+    });
+  });
+});

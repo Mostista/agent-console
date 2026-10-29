@@ -1,18 +1,18 @@
-import path from 'node:path';
 import { buildApp } from './app.js';
 import { config } from './config.js';
-import { Store } from './store.js';
+import { createRuntime, seedDefaultAgent } from './runtime.js';
 
-const store = new Store(path.join(config.dataDir, 'console.db'));
-const app = await buildApp();
+const runtime = createRuntime({ dataDir: config.dataDir, log: (m) => console.log(`[agent] ${m}`) });
+if (seedDefaultAgent(runtime.manager)) console.log('[agent] seeded default orchestrator');
+
+const app = await buildApp({ manager: runtime.manager, hub: runtime.hub, sprites: runtime.sprites });
 
 const shutdown = async () => {
-  await app.close();
-  store.close();
+  await app.close(); // stops every agent process via the onClose hook
+  runtime.store.close();
   process.exit(0);
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
 await app.listen({ host: config.host, port: config.port });
-app.log.info(`database: ${path.join(config.dataDir, 'console.db')}`);

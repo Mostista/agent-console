@@ -175,6 +175,20 @@ export interface CliSystemOther extends CliEventBase {
   [key: string]: unknown;
 }
 
+/** Only emitted with --include-partial-messages. Wraps raw API streaming events (message_start, content_block_delta, ...). */
+export interface CliStreamEvent extends CliEventBase {
+  type: 'stream_event';
+  event: {
+    type: string;
+    index?: number;
+    message?: { id?: string; usage?: Partial<CliUsage> };
+    content_block?: { type: string; [key: string]: unknown };
+    delta?: { type: string; text?: string; thinking?: string; partial_json?: string; [key: string]: unknown };
+    /** On message_delta: the final usage of the message (output_tokens is final here). */
+    usage?: Partial<CliUsage>;
+  };
+}
+
 export type CliEvent =
   | CliSystemInit
   | CliSystemStatus
@@ -182,7 +196,8 @@ export type CliEvent =
   | CliAssistantEvent
   | CliUserEvent
   | CliResultEvent
-  | CliRateLimitEvent;
+  | CliRateLimitEvent
+  | CliStreamEvent;
 
 /** What a parser may see: the known union plus unknown system subtypes. */
 export type CliRawEvent = CliEvent | CliSystemOther;
