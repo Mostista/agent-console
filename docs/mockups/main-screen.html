@@ -1,0 +1,1087 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#16171a; --panel:#1e2024; --raised:#24262b; --border:#2c2f35; --border-hi:#3b3e45;
+  --text:#e8e6e1; --muted:#8a8d93; --amber:#e0a84a; --amber-hi:#ecb85f; --ok:#6cc49a; --danger:#e06c5f;
+  --amber-bg:rgba(224,168,74,.10); --amber-line:rgba(224,168,74,.38);
+  --sans:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'JetBrains Mono',ui-monospace,'Cascadia Mono',Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.4 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden;min-width:1280px}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+input,textarea,select{font:inherit;color:inherit}
+:focus-visible{outline:1px solid var(--amber);outline-offset:1px}
+.mono{font-family:var(--mono)}
+.ico{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.ico.sm{width:14px;height:14px}
+[hidden]{display:none!important}
+
+/* ---------- sprites ---------- */
+.sw{--s:32px;position:relative;display:block;width:var(--s);height:var(--s);flex:none}
+.sw.s16{--s:16px}.sw.s32{--s:32px}.sw.s48{--s:48px}
+.spr{display:block;width:var(--s);height:var(--s)}
+.sw.working .spr{animation:bob 1.2s steps(1,end) infinite}
+.sw.idle .spr{opacity:.55}
+.sw .bang{display:none;position:absolute;left:calc(50% - var(--s) / 16);top:calc(var(--s) * -.25);width:calc(var(--s) / 8);height:calc(var(--s) * 5 / 16)}
+.sw.req.s48 .bang{display:block;animation:blink 2s steps(1,end) infinite}
+@keyframes bob{0%{transform:translateY(0)}50%{transform:translateY(calc(var(--s) / -16))}}
+@keyframes blink{0%,60%{opacity:1}61%,100%{opacity:0}}
+@keyframes seg{50%{opacity:.18}}
+
+/* ---------- app frame ---------- */
+.app{display:grid;grid-template-rows:40px minmax(0,1fr) 32px;height:100vh}
+
+/* ---------- tab strip ---------- */
+.tabbar{display:flex;align-items:flex-end;justify-content:space-between;padding:6px 10px 0 8px;background:var(--panel);border-bottom:1px solid var(--border);position:relative;z-index:20}
+.tabs{display:flex;align-items:flex-end;gap:2px;height:34px}
+.tab{position:relative;height:34px;display:flex;align-items:center;gap:8px;padding:0 6px 0 11px;border-radius:7px 7px 0 0;color:var(--muted);font-size:13px;white-space:nowrap;border:1px solid transparent;border-bottom:0;transition:background .12s,color .12s}
+.tab:hover{background:var(--raised);color:var(--text)}
+.tab.active{height:35px;margin-bottom:-1px;background:var(--bg);color:var(--text);border-color:var(--border)}
+.tab.fixed{padding-right:12px}
+.tab .sw{--s:16px}
+.tab .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+.tab .dot.wait{background:var(--amber)}
+.tab .x{width:18px;height:18px;border-radius:4px;display:grid;place-items:center;color:var(--muted);margin-left:2px}
+.tab .x:hover{background:var(--border);color:var(--text)}
+.tab .x .ico{width:12px;height:12px}
+.tab[data-hint]:hover::after{content:attr(data-hint);position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%);padding:3px 7px;background:var(--raised);border:1px solid var(--border-hi);border-radius:5px;color:var(--text);font:11px var(--mono);z-index:50;pointer-events:none}
+.tab-add{width:28px;height:28px;margin:0 0 3px 4px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
+.tab-add:hover{background:var(--raised);color:var(--text)}
+.tabbar-right{display:flex;align-items:center;gap:10px;height:34px}
+.tabbar-right .lbl{font-size:12px;color:var(--muted)}
+.seg{display:inline-flex;padding:2px;border:1px solid var(--border);border-radius:7px;background:var(--bg);gap:1px}
+.seg button{height:22px;padding:0 9px;border-radius:5px;font-size:12px;color:var(--muted);white-space:nowrap;text-align:center;transition:background .12s,color .12s}
+.seg button:hover{color:var(--text);background:var(--raised)}
+.seg button.on{background:var(--raised);color:var(--text);box-shadow:inset 0 0 0 1px var(--border-hi)}
+.seg.full{display:flex}.seg.full button{flex:1}
+.icon-btn{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--muted);flex:none;transition:background .12s,color .12s}
+.icon-btn:hover{background:var(--raised);color:var(--text)}
+
+/* ---------- main ---------- */
+.main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:0;overflow:hidden}
+
+/* canvas */
+.canvas{position:relative;overflow:hidden;background-color:var(--bg);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Crect x='9' y='9' width='2' height='2' fill='%2323262b'/%3E%3C/svg%3E");background-size:20px 20px;background-position:center}
+.c-top{position:absolute;top:12px;left:12px;display:flex;align-items:center;gap:12px;z-index:5}
+.btn{height:26px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--border);border-radius:6px;font-size:12px;font-weight:500;color:var(--text);background:transparent;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+.btn:hover{background:var(--raised);border-color:var(--border-hi)}
+.btn.primary{background:var(--amber);border-color:var(--amber);color:#1a1405}
+.btn.primary:hover{background:var(--amber-hi);border-color:var(--amber-hi)}
+.btn.ghost{border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{background:var(--raised);color:var(--text)}
+.btn.lg{height:28px;background:var(--panel)}
+.btn.lg:hover{background:var(--raised)}
+.c-stats{font:11.5px var(--mono);color:var(--muted)}
+.c-stats b{font-weight:500;color:var(--text)}
+.c-stats .amb{color:var(--amber)}
+
+.stage{position:absolute;left:50%;top:calc(50% - 190px);width:764px;height:342px;margin-left:-382px;transform:translateX(var(--tx,0px)) scale(var(--z,1));transform-origin:50% 50%;transition:transform .22s cubic-bezier(.2,.8,.2,1)}
+.app.has-panel .stage{--tx:-90px}
+@media (max-width:1359px){.app.has-panel .stage{--tx:-90px;transform:translateX(var(--tx)) scale(calc(var(--z,1) * .92))}}
+.edges{position:absolute;inset:0;width:764px;height:342px;overflow:visible;pointer-events:none}
+.edges .solid{fill:none;stroke:var(--muted);stroke-width:1;opacity:.5}
+.edges .end{fill:var(--bg);stroke:var(--muted);stroke-width:1;opacity:.8}
+.edges text{font:10.5px var(--mono);fill:var(--muted);letter-spacing:.02em}
+
+.node{position:absolute;width:176px;height:106px;padding:14px 12px 0;display:grid;grid-template-columns:48px minmax(0,1fr);column-gap:12px;grid-template-rows:58px auto;align-content:start;background:var(--panel);border:1px solid var(--border);border-radius:8px;cursor:pointer;transition:background .12s,border-color .12s}
+.node:hover{background:var(--raised);border-color:var(--border-hi)}
+.node.selected{border-color:var(--amber);box-shadow:0 0 0 1px var(--amber)}
+.n-left{display:flex;flex-direction:column}
+.n-text{min-width:0;padding-top:1px}
+.n-name{font-size:13px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n-meta{font:11px/16px var(--mono);color:var(--muted);white-space:nowrap}
+.n-meta.model{color:var(--text);opacity:.8}
+.n-status{grid-column:1/-1;margin-top:8px;display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.n-status .st{color:var(--text);font-weight:500}
+.n-status .st.amb{color:var(--amber)}
+.sdot{width:6px;height:6px;border-radius:50%;background:var(--muted);flex:none}
+.sdot.work{background:var(--ok)}
+.sdot.wait{background:var(--amber)}
+.n-status .ico{width:12px;height:12px;color:var(--ok);stroke-width:2}
+.mbar{display:flex;gap:2px;height:4px;margin-top:6px}
+.mbar i{flex:1;background:var(--border-hi);border-radius:1px}
+.mbar i.d{background:var(--ok)}
+.mbar i.c{background:var(--ok);opacity:.55;animation:seg 1.8s ease-in-out infinite}
+.mbar i.c.still{animation:none;opacity:1;background:transparent;box-shadow:inset 0 0 0 1px var(--ok)}
+
+.zoom{display:flex;align-items:center;gap:14px;padding:0 12px 12px}
+.zgroup{display:flex;border:1px solid var(--border);border-radius:7px;background:var(--panel);overflow:hidden}
+.zgroup button{height:28px;min-width:28px;display:grid;place-items:center;color:var(--muted);transition:background .12s,color .12s}
+.zgroup button:hover{background:var(--raised);color:var(--text)}
+.zgroup button + button{border-left:1px solid var(--border)}
+.zgroup .pct{font:11.5px var(--mono);color:var(--text);min-width:52px}
+.legend{display:flex;gap:14px;font-size:11.5px;color:var(--muted);align-items:center}
+.legend span{display:flex;align-items:center;gap:6px}
+.legend svg{width:24px;height:8px}
+
+/* inbox */
+.inbox{display:flex;flex-direction:column;min-height:0;background:var(--panel);border-left:1px solid var(--border)}
+.in-head{height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--border)}
+.in-head h2{margin:0;font-size:13px;font-weight:600}
+.badge{min-width:18px;height:18px;padding:0 6px;border-radius:9px;background:var(--amber);color:#1a1405;font:500 11px/18px var(--mono);text-align:center}
+.in-head .sub{margin-left:auto;font-size:11.5px;color:var(--muted)}
+.in-list{flex:1;min-height:0;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.card{flex:none;background:var(--raised);border:1px solid var(--border);border-radius:8px;padding:6px 12px 10px;transition:border-color .12s}
+.card:hover{border-color:var(--border-hi)}
+.card.pending{box-shadow:inset 2px 0 0 var(--amber)}
+.card.quiet{background:var(--bg)}
+.c-head{display:flex;align-items:center;gap:8px;height:32px}
+.c-who{font-size:12.5px;font-weight:600}
+.c-verb{font-size:12px;color:var(--muted)}
+.c-verb.amb{color:var(--amber)}
+.c-time{margin-left:auto;font-size:11.5px;color:var(--muted);white-space:nowrap}
+.c-title{margin-top:6px;font-size:13px;font-weight:500;line-height:1.38}
+.c-why{margin:4px 0 0;font-size:12px;line-height:1.45;color:var(--muted)}
+.cost{margin-top:6px;display:block;line-height:20px;height:22px;padding:0 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);font:11.5px var(--mono);color:var(--muted);white-space:nowrap}
+.cost b{font-weight:500;color:var(--text)}
+.c-actions{display:flex;gap:6px;margin-top:4px}
+.c-actions .btn{padding:0 9px}
+.c-comment{margin-top:4px}
+.c-comment textarea{width:100%;height:56px;resize:none;padding:7px 9px;background:var(--bg);border:1px solid var(--border-hi);border-radius:6px;font-size:12px;line-height:1.45;outline:0}
+.c-comment textarea:focus{border-color:var(--amber-line)}
+.c-comment .row{display:flex;gap:6px;margin-top:6px}
+.tool-pill{display:inline-flex;align-items:center;height:18px;padding:0 6px;border:1px solid var(--border-hi);border-radius:4px;font:500 11px var(--mono);margin-right:6px;vertical-align:1px}
+.cmd{margin:8px 0 0;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font:12px/1.5 var(--mono);color:var(--text);white-space:pre-wrap;word-break:break-all}
+.cmd i{font-style:normal;color:var(--muted);user-select:none}
+.c-meta{margin-top:6px;font-size:11.5px;color:var(--muted)}
+.c-meta .dng{color:var(--danger)}
+.card.quiet .c-title{font-weight:400;color:#c9c7c2}
+.q-foot{display:flex;align-items:center;justify-content:space-between;margin-top:6px}
+.link-btn{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;margin-left:-6px;border-radius:4px;font-size:12px;color:var(--muted)}
+.link-btn:hover{background:var(--raised);color:var(--text)}
+.link-btn.r{margin:0 -6px 0 0}
+.link-btn .ico{width:12px;height:12px;transition:transform .15s}
+.open > .q-foot .link-btn .ico.chev,.link-btn.open .ico.chev{transform:rotate(90deg)}
+.q-why{margin:6px 0 0;padding:8px 10px;border-left:1px solid var(--border-hi);font-size:12px;line-height:1.5;color:var(--muted)}
+.q-why .mono{display:block;margin-top:4px;font-size:11.5px;color:var(--text);opacity:.8}
+.c-done{display:flex;align-items:center;gap:10px;padding:5px 0 3px;font-size:12px;color:var(--muted)}
+
+.hist{flex:none;margin-top:2px}
+.hist-t{display:flex;align-items:center;gap:6px;width:100%;height:30px;padding:0 8px;border-radius:6px;font-size:12px;color:var(--muted)}
+.hist-t:hover{background:var(--raised);color:var(--text)}
+.hist-t .ico{width:12px;height:12px;transition:transform .15s}
+.hist.open .hist-t .ico{transform:rotate(90deg)}
+.hist-l{margin-top:4px;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.hrow{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:10px;align-items:center;padding:8px 10px;transition:background .12s}
+.hrow + .hrow{border-top:1px solid var(--border)}
+.hrow:hover{background:var(--raised)}
+.h-t{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h-s{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{height:18px;padding:0 6px;border:1px solid var(--border-hi);border-radius:4px;font-size:11px;line-height:16px;color:var(--text)}
+.tag.no{color:var(--danger);border-color:rgba(224,108,95,.4)}
+
+/* ---------- slide-over ---------- */
+.panel{position:absolute;top:0;right:0;bottom:0;width:520px;display:flex;flex-direction:column;background:var(--panel);border-left:1px solid var(--border-hi);transform:translateX(100%);visibility:hidden;transition:transform .22s cubic-bezier(.2,.8,.2,1),visibility 0s .22s;z-index:10}
+.app.has-panel .panel{transform:none;visibility:visible;transition:transform .22s cubic-bezier(.2,.8,.2,1),visibility 0s 0s}
+.p-head{flex:none;display:flex;align-items:center;gap:12px;padding:16px 12px 12px 20px}
+.p-head .sw{margin-top:8px}
+.p-title{position:relative;flex:1;min-width:0}
+.p-name{font-size:15px;font-weight:600;line-height:20px}
+.p-sub{display:flex;align-items:center;gap:8px;margin-top:2px;font-size:12px;color:var(--muted);white-space:nowrap}
+.p-sub .mono{color:var(--text);opacity:.85;font-size:11.5px}
+.p-sub .sep{width:2px;height:2px;background:var(--muted);border-radius:50%}
+.p-act{display:flex;align-items:center;gap:4px}
+.ctx{flex:none;padding:0 20px 14px}
+.ctx-row{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--muted)}
+.ctx-row b{font-weight:500;color:var(--text)}
+.ctx-bar{position:relative;height:3px;margin-top:6px;background:var(--border);border-radius:2px}
+.ctx-bar i{position:absolute;left:0;top:0;bottom:0;width:21%;background:var(--text);opacity:.75;border-radius:2px}
+.p-tabs{flex:none;display:flex;gap:18px;padding:0 20px;border-bottom:1px solid var(--border)}
+.p-tab{position:relative;height:36px;font-size:13px;color:var(--muted);transition:color .12s}
+.p-tab:hover{color:var(--text)}
+.p-tab.on{color:var(--text);font-weight:500}
+.p-tab.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--text)}
+.p-panes{position:relative;flex:1;min-height:0}
+.pane{position:absolute;inset:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.pane.chat{display:flex;flex-direction:column;overflow:hidden}
+.transcript{flex:1;min-height:0;overflow-y:auto;padding:2px 0 14px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.msg{display:grid;grid-template-columns:32px minmax(0,1fr);column-gap:12px;padding:0 20px;margin-top:18px}
+.u-av{width:32px;height:32px;display:grid;place-items:center;border:1px solid var(--border-hi);border-radius:6px;color:var(--muted)}
+.msg-name{display:flex;align-items:baseline;gap:8px;font-size:12.5px;font-weight:600;line-height:18px}
+.msg-name .mono{font-size:11px;font-weight:400;color:var(--muted)}
+.msg-text{margin:2px 0 0;font-size:13px;line-height:1.55}
+.msg-text code{font:12px var(--mono);background:var(--raised);padding:1px 5px;border-radius:4px}
+.caret{display:inline-block;width:6px;height:13px;margin-left:2px;vertical-align:-2px;background:var(--text);opacity:.8;animation:blink 1.1s steps(1,end) infinite}
+.think{display:flex;align-items:center;gap:4px;margin:3px 0 0 -2px;padding:0 2px;height:20px;font-size:12px;color:var(--muted);font-style:italic}
+.think:hover{color:var(--text)}
+.think .ico{width:12px;height:12px;transition:transform .15s}
+.think.open .ico{transform:rotate(90deg)}
+.think-body{margin:4px 0 0;padding:2px 0 2px 10px;border-left:1px solid var(--border-hi);font-size:12px;line-height:1.5;color:var(--muted);font-style:italic}
+.tool{margin-top:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);overflow:hidden}
+.tool-head{display:flex;align-items:center;gap:8px;width:100%;height:28px;padding:0 10px 0 8px;transition:background .12s}
+.tool-head:hover{background:var(--raised)}
+.tool-head .ico{width:12px;height:12px;color:var(--muted);transition:transform .15s}
+.tool.open .tool-head .ico{transform:rotate(90deg)}
+.t-name{font:500 12px var(--mono)}
+.t-arg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px var(--mono);color:var(--muted)}
+.t-dur{font:11px var(--mono);color:var(--muted)}
+.t-ok{font:11px var(--mono);color:var(--text);padding:0 5px;border:1px solid var(--border-hi);border-radius:3px;line-height:16px}
+.tool-body{display:none;padding:8px 10px 2px;border-top:1px solid var(--border)}
+.tool.open .tool-body{display:block}
+.io-l{margin:0 0 4px;font:10.5px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.tool pre{margin:0 0 8px;font:11.5px/1.5 var(--mono);color:var(--text);white-space:pre-wrap;word-break:break-all;max-height:112px;overflow:auto}
+.composer{flex:none;padding:12px 20px 16px;border-top:1px solid var(--border)}
+.cbox{border:1px solid var(--border);border-radius:8px;background:var(--bg);transition:border-color .12s}
+.cbox:hover{border-color:var(--border-hi)}
+.cbox:focus-within{border-color:var(--border-hi)}
+.cbox textarea{display:block;width:100%;height:46px;resize:none;padding:10px 12px 0;background:none;border:0;outline:0;font-size:13px;line-height:1.5}
+.cbox textarea::placeholder{color:var(--muted)}
+.cbar{display:flex;align-items:center;justify-content:space-between;padding:4px 6px 6px 12px;font:11px var(--mono);color:var(--muted)}
+.send{width:26px;height:26px;display:grid;place-items:center;border-radius:6px;background:var(--text);color:var(--bg);transition:opacity .12s}
+.send:hover{opacity:.85}
+
+.set-sec{padding:16px 20px;border-bottom:1px solid var(--border)}
+.set-l{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:8px;font-size:12px;font-weight:500}
+.set-l .mono{font-weight:500;font-size:12px}
+.set-l .h{font-weight:400;color:var(--muted);font-size:11.5px}
+select{appearance:none;-webkit-appearance:none;width:100%;height:30px;padding:0 28px 0 10px;background-color:var(--bg);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%238a8d93' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center;border:1px solid var(--border);border-radius:6px;font-size:13px;cursor:pointer;transition:border-color .12s}
+select:hover{border-color:var(--border-hi)}
+input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;height:18px;margin:0;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:2px;background:var(--border-hi);border-radius:1px}
+input[type=range]::-moz-range-track{height:2px;background:var(--border-hi);border-radius:1px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;margin-top:-5px;border-radius:50%;background:var(--text);border:0}
+input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--text);border:0}
+.ticks{display:flex;justify-content:space-between;margin-top:2px;font:10.5px var(--mono);color:var(--muted)}
+.hints{margin-top:10px;display:grid;gap:2px}
+.hint{display:grid;grid-template-columns:68px minmax(0,1fr);column-gap:8px;align-items:baseline;padding:5px 8px;border-radius:5px;font-size:12px;color:var(--muted);cursor:pointer;transition:background .12s}
+.hint:hover{background:var(--raised)}
+.hint code{font:11px/1.45 var(--mono)}
+.hint.on{background:var(--raised);color:var(--text)}
+.hint.on .n{font-weight:500}
+.group{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.mcp{display:flex;align-items:center;gap:12px;padding:8px 12px;transition:background .12s}
+.mcp + .mcp{border-top:1px solid var(--border)}
+.mcp:hover{background:var(--raised)}
+.mcp > div{flex:1;min-width:0}
+.mcp .n{font:500 12px var(--mono)}
+.mcp .d{font-size:11.5px;color:var(--muted)}
+.tg{position:relative;flex:none;width:28px;height:16px;border-radius:8px;background:var(--border-hi);transition:background .15s}
+.tg::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--muted);transition:transform .15s,background .15s}
+.tg.on{background:var(--text)}
+.tg.on::after{transform:translateX(12px);background:var(--bg)}
+.sp{display:block;width:100%;min-height:104px;resize:vertical;padding:9px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12.5px;line-height:1.55;outline:0}
+.sp:hover{border-color:var(--border-hi)}
+.sp:focus{border-color:var(--border-hi)}
+.sp-n{margin-top:6px;font:11px var(--mono);color:var(--muted);text-align:right}
+
+.tl{padding:16px 20px;margin:0;list-style:none}
+.tl li{position:relative;display:grid;grid-template-columns:44px minmax(0,1fr);column-gap:12px;padding:0 0 14px 14px;font-size:12.5px}
+.tl li::before{content:"";position:absolute;left:0;top:7px;width:5px;height:5px;border-radius:50%;background:var(--border-hi)}
+.tl li::after{content:"";position:absolute;left:2px;top:15px;bottom:-2px;width:1px;background:var(--border)}
+.tl li:last-child::after{display:none}
+.tl .mono{font-size:11.5px;color:var(--muted);padding-top:1px}
+.ms{padding:12px 20px;margin:0;list-style:none}
+.ms li{display:flex;align-items:center;gap:10px;height:34px;font-size:13px;border-bottom:1px solid var(--border)}
+.ms .box{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--border-hi);flex:none}
+.ms .box .ico{width:10px;height:10px;stroke-width:2.2}
+.ms li.d .box{background:var(--ok);border-color:var(--ok);color:var(--bg)}
+.ms li.c .box{border-color:var(--ok)}
+.ms li.c .box::after{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok);opacity:.55;animation:seg 1.8s ease-in-out infinite}
+.ms li.e{color:var(--muted)}
+.ms .m{margin-left:auto;font:11px var(--mono);color:var(--muted)}
+
+/* ---------- usage bar ---------- */
+.usage{position:relative;display:flex;align-items:center;gap:14px;padding:0 10px 0 14px;background:var(--panel);border-top:1px solid var(--border);z-index:30}
+.u-l{font-size:12px;color:var(--muted)}
+.u-track{width:240px;height:6px;border-radius:3px;background:var(--border)}
+.u-fill{width:62%;height:100%;border-radius:3px;background:var(--amber)}
+.u-v{font:12px var(--mono)}
+.u-v span{color:var(--muted)}
+.u-div{width:1px;height:14px;background:var(--border)}
+.u-sp{flex:1}
+.usage .btn{height:22px;padding:0 8px;font-size:12px}
+.usage .icon-btn{width:22px;height:22px}
+.usage .icon-btn .ico{transition:transform .15s}
+.usage .icon-btn.open .ico{transform:rotate(180deg)}
+.usage .icon-btn.open{background:var(--raised);color:var(--text)}
+.pop{position:absolute;right:10px;bottom:38px;width:320px;padding:4px 14px 6px;background:var(--panel);border:1px solid var(--border-hi);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.pop h3{margin:10px 0 4px;font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.pr{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px;padding:8px 0}
+.pr + .pr{border-top:1px solid var(--border)}
+.pr .t{font-size:13px}
+.pr .h{margin-top:1px;font-size:11.5px;color:var(--muted)}
+.fld{display:flex;align-items:center;height:26px;border:1px solid var(--border);border-radius:6px;background:var(--bg);padding:0 8px;gap:4px;transition:border-color .12s}
+.fld:hover,.fld:focus-within{border-color:var(--border-hi)}
+.fld input{width:48px;background:none;border:0;outline:0;font:12px var(--mono);text-align:right}
+.fld span{font:11px var(--mono);color:var(--muted)}
+.ctl{display:flex;align-items:center;gap:10px}
+
+/* ---------- revision: requests, live edges, shelf, generations ---------- */
+.edges .talk{fill:none;stroke:var(--amber);stroke-width:1.5;stroke-dasharray:5 4;animation:flow 1s linear infinite}
+.edges .wait{fill:none;stroke:var(--muted);stroke-width:1.5;stroke-dasharray:.1 4.6;stroke-linecap:round;opacity:.9}
+.edges .arr{fill:none;stroke:var(--muted);stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round;opacity:.9}
+.edges .end.amb{fill:var(--amber);stroke:var(--amber);opacity:1}
+.edges text.amb{fill:var(--amber)}
+@keyframes flow{to{stroke-dashoffset:-9}}
+.c-stats .amb b{color:var(--amber)}
+.c-stats .div{display:inline-block;width:1px;height:12px;margin:0 10px;background:var(--border-hi);vertical-align:-2px}
+.n-meta.row{display:flex;align-items:center;justify-content:space-between}
+.gen{height:14px;padding:0 4px;border:1px solid var(--border-hi);border-radius:3px;font:10px/12px var(--mono);color:var(--muted)}
+.rq-chip{position:absolute;top:-9px;right:10px;height:18px;padding:0 7px;border-radius:9px;background:var(--amber);color:#1a1405;font:500 10.5px/18px var(--mono);white-space:nowrap;pointer-events:none}
+.c-bottom{position:absolute;left:0;right:0;bottom:0;z-index:5;pointer-events:none}
+.c-bottom > *{pointer-events:auto}
+.c-bottom > .zoom{pointer-events:none}
+.c-bottom > .zoom > *{pointer-events:auto}
+.shelf{background:var(--panel);border-top:1px solid var(--border)}
+.shelf-h{display:flex;align-items:center;gap:6px;width:100%;height:30px;padding:0 14px 0 10px;font-size:12px;color:var(--muted);transition:color .12s}
+.shelf-h:hover{color:var(--text)}
+.shelf-h .ico{width:12px;height:12px;transition:transform .15s}
+.shelf.open .shelf-h .ico{transform:rotate(90deg)}
+.shelf-l{display:flex;gap:8px;padding:2px 14px 12px}
+.fin{display:grid;grid-template-columns:32px minmax(0,1fr) 14px;column-gap:10px;align-items:center;width:224px;height:48px;padding:0 12px 0 8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;transition:background .12s,border-color .12s}
+.fin:hover{background:var(--raised);border-color:var(--border-hi)}
+.fin.selected{border-color:var(--amber);box-shadow:0 0 0 1px var(--amber)}
+.fin .spr{opacity:.45;filter:grayscale(1)}
+.fin-t{display:block;min-width:0}
+.fin-n{display:block;font-size:12.5px;line-height:17px;color:#b4b2ad;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fin-m{display:block;font:11px/15px var(--mono);color:var(--muted);white-space:nowrap}
+.fin .fin-ok{width:14px;height:14px;color:var(--ok);opacity:.7;stroke-width:2}
+.stack{flex:none;display:flex;flex-direction:column;gap:6px}
+.add-c{margin-top:6px}
+.c-note{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--muted)}
+.c-done .cd-m{min-width:0;flex:1}
+.c-done b{font-weight:500;color:var(--text)}
+.c-done .cd-s{margin-top:1px;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-done .cd-r{font-size:11px;white-space:nowrap}
+.card.leaving{opacity:0;transition:opacity .25s}
+.p-name-row{display:flex;align-items:center;gap:8px}
+.gen-pill{height:18px;padding:0 7px;border:1px solid var(--border-hi);border-radius:9px;font:500 11px/16px var(--mono);color:var(--muted);transition:background .12s,color .12s}
+.gen-pill:hover,.gen-pill[aria-expanded="true"]{background:var(--raised);color:var(--text)}
+.genpop{position:absolute;left:0;top:calc(100% + 10px);width:344px;padding:4px 14px 4px;background:var(--panel);border:1px solid var(--border-hi);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.45);z-index:30}
+.genpop h3{margin:10px 0 2px;font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.gp-row{display:grid;grid-template-columns:42px minmax(0,1fr) auto;column-gap:10px;align-items:center;padding:9px 0}
+.gp-row + .gp-row{border-top:1px solid var(--border)}
+.gp-n{font:500 12px var(--mono);color:var(--muted)}
+.gp-row.cur .gp-n{color:var(--text)}
+.gp-m{font:12px/1.4 var(--mono);color:var(--text)}
+.gp-s{font-size:11.5px;color:var(--muted)}
+.gp-l{height:22px;padding:0 6px;margin-right:-6px;border-radius:4px;font-size:11.5px;color:var(--muted);transition:background .12s,color .12s}
+.gp-l:hover{background:var(--raised);color:var(--text)}
+.ctx-used{margin-top:7px;font:11px var(--mono);color:var(--muted)}
+.p-tab .cnt{display:inline-block;min-width:16px;height:16px;margin-left:6px;padding:0 5px;border-radius:8px;background:var(--amber);color:#1a1405;font:500 10.5px/16px var(--mono);text-align:center;vertical-align:1px}
+.ro-bar{flex:none;display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 14px 0 20px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
+.fin-note{display:flex;align-items:center;gap:10px;margin:22px 20px 0;font:11px var(--mono);color:var(--muted)}
+.fin-note::before,.fin-note::after{content:"";flex:1;height:1px;background:var(--border)}
+.rq{padding:16px 20px 24px}
+.rq-sec + .rq-sec{margin-top:22px}
+.rq-h{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.rq-h .mono{letter-spacing:0;color:var(--text);opacity:.8}
+.rq-empty{padding:10px 12px;border:1px dashed var(--border);border-radius:8px;font-size:12px;color:var(--muted)}
+.rq-past{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.rp{padding:10px 12px}
+.rp + .rp{border-top:1px solid var(--border)}
+.rp-top{display:flex;align-items:flex-start;gap:10px}
+.rp-t{flex:1;min-width:0;font-size:12.5px;line-height:18px}
+.rp-s{margin-top:1px;font-size:11px;color:var(--muted)}
+.rp-c{margin-top:6px;padding:2px 0 2px 10px;border-left:1px solid var(--border-hi);font-size:12px;line-height:1.5;color:var(--muted)}
+.rp-c b{font-weight:500;color:var(--text);opacity:.85}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="spr-wizard" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="0" width="2" height="1" fill="#0c0d0f"/><rect x="6" y="1" width="1" height="1" fill="#0c0d0f"/><rect x="7" y="1" width="2" height="1" fill="#3f7f7a"/><rect x="9" y="1" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="6" y="2" width="4" height="1" fill="#3f7f7a"/><rect x="10" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="6" y="3" width="1" height="1" fill="#3f7f7a"/><rect x="7" y="3" width="1" height="1" fill="#2c5a56"/><rect x="8" y="3" width="2" height="1" fill="#3f7f7a"/><rect x="10" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="4" width="6" height="1" fill="#3f7f7a"/><rect x="11" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="5" width="12" height="1" fill="#0c0d0f"/><rect x="2" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="6" width="10" height="1" fill="#3f7f7a"/><rect x="13" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="7" width="10" height="1" fill="#0c0d0f"/><rect x="4" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="8" width="6" height="1" fill="#d9a982"/><rect x="11" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="9" width="1" height="1" fill="#d9a982"/><rect x="6" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="7" y="9" width="2" height="1" fill="#d9a982"/><rect x="9" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="10" y="9" width="1" height="1" fill="#d9a982"/><rect x="11" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="10" width="1" height="1" fill="#e8e6e1"/><rect x="6" y="10" width="4" height="1" fill="#d9a982"/><rect x="10" y="10" width="1" height="1" fill="#e8e6e1"/><rect x="11" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="11" width="8" height="1" fill="#e8e6e1"/><rect x="12" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="12" width="1" height="1" fill="#3f7f7a"/><rect x="5" y="12" width="6" height="1" fill="#e8e6e1"/><rect x="11" y="12" width="1" height="1" fill="#3f7f7a"/><rect x="12" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="13" width="3" height="1" fill="#3f7f7a"/><rect x="6" y="13" width="4" height="1" fill="#e8e6e1"/><rect x="10" y="13" width="3" height="1" fill="#3f7f7a"/><rect x="13" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="14" width="1" height="1" fill="#3f7f7a"/><rect x="4" y="14" width="1" height="1" fill="#2c5a56"/><rect x="5" y="14" width="6" height="1" fill="#3f7f7a"/><rect x="11" y="14" width="1" height="1" fill="#2c5a56"/><rect x="12" y="14" width="1" height="1" fill="#3f7f7a"/><rect x="13" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="15" width="12" height="1" fill="#0c0d0f"/></symbol>
+<symbol id="spr-owl" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="2" y="1" width="2" height="1" fill="#0c0d0f"/><rect x="12" y="1" width="2" height="1" fill="#0c0d0f"/><rect x="2" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="2" width="1" height="1" fill="#9a8467"/><rect x="4" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="11" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="2" width="1" height="1" fill="#9a8467"/><rect x="13" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="3" width="2" height="1" fill="#9a8467"/><rect x="5" y="3" width="6" height="1" fill="#0c0d0f"/><rect x="11" y="3" width="2" height="1" fill="#9a8467"/><rect x="13" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="4" width="10" height="1" fill="#9a8467"/><rect x="13" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="5" width="1" height="1" fill="#9a8467"/><rect x="4" y="5" width="3" height="1" fill="#e8e6e1"/><rect x="7" y="5" width="2" height="1" fill="#9a8467"/><rect x="9" y="5" width="3" height="1" fill="#e8e6e1"/><rect x="12" y="5" width="1" height="1" fill="#9a8467"/><rect x="13" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="6" width="1" height="1" fill="#9a8467"/><rect x="4" y="6" width="1" height="1" fill="#e8e6e1"/><rect x="5" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="6" y="6" width="1" height="1" fill="#e8e6e1"/><rect x="7" y="6" width="2" height="1" fill="#9a8467"/><rect x="9" y="6" width="1" height="1" fill="#e8e6e1"/><rect x="10" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="11" y="6" width="1" height="1" fill="#e8e6e1"/><rect x="12" y="6" width="1" height="1" fill="#9a8467"/><rect x="13" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="7" width="1" height="1" fill="#9a8467"/><rect x="4" y="7" width="3" height="1" fill="#e8e6e1"/><rect x="7" y="7" width="2" height="1" fill="#d9a982"/><rect x="9" y="7" width="3" height="1" fill="#e8e6e1"/><rect x="12" y="7" width="1" height="1" fill="#9a8467"/><rect x="13" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="8" width="4" height="1" fill="#9a8467"/><rect x="7" y="8" width="2" height="1" fill="#d9a982"/><rect x="9" y="8" width="4" height="1" fill="#9a8467"/><rect x="13" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="9" width="1" height="1" fill="#9a8467"/><rect x="4" y="9" width="1" height="1" fill="#6f5d46"/><rect x="5" y="9" width="6" height="1" fill="#9a8467"/><rect x="11" y="9" width="1" height="1" fill="#6f5d46"/><rect x="12" y="9" width="1" height="1" fill="#9a8467"/><rect x="13" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="10" width="1" height="1" fill="#9a8467"/><rect x="4" y="10" width="1" height="1" fill="#6f5d46"/><rect x="5" y="10" width="1" height="1" fill="#e8e6e1"/><rect x="6" y="10" width="4" height="1" fill="#9a8467"/><rect x="10" y="10" width="1" height="1" fill="#e8e6e1"/><rect x="11" y="10" width="1" height="1" fill="#6f5d46"/><rect x="12" y="10" width="1" height="1" fill="#9a8467"/><rect x="13" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="11" width="2" height="1" fill="#9a8467"/><rect x="5" y="11" width="2" height="1" fill="#e8e6e1"/><rect x="7" y="11" width="2" height="1" fill="#9a8467"/><rect x="9" y="11" width="2" height="1" fill="#e8e6e1"/><rect x="11" y="11" width="2" height="1" fill="#9a8467"/><rect x="13" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="12" width="3" height="1" fill="#9a8467"/><rect x="7" y="12" width="2" height="1" fill="#e8e6e1"/><rect x="9" y="12" width="3" height="1" fill="#9a8467"/><rect x="12" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="13" width="8" height="1" fill="#9a8467"/><rect x="12" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="14" width="2" height="1" fill="#0c0d0f"/><rect x="6" y="14" width="4" height="1" fill="#d9a982"/><rect x="10" y="14" width="2" height="1" fill="#0c0d0f"/><rect x="5" y="15" width="2" height="1" fill="#0c0d0f"/><rect x="9" y="15" width="2" height="1" fill="#0c0d0f"/></symbol>
+<symbol id="spr-robot" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="1" fill="#0c0d0f"/><rect x="7" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="8" y="2" width="1" height="1" fill="#6b7078"/><rect x="7" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="8" y="3" width="1" height="1" fill="#6b7078"/><rect x="3" y="4" width="10" height="1" fill="#0c0d0f"/><rect x="3" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="5" width="8" height="1" fill="#9aa0a8"/><rect x="12" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="6" width="1" height="1" fill="#9aa0a8"/><rect x="5" y="6" width="6" height="1" fill="#23262b"/><rect x="11" y="6" width="1" height="1" fill="#9aa0a8"/><rect x="12" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="7" width="1" height="1" fill="#9aa0a8"/><rect x="5" y="7" width="1" height="1" fill="#23262b"/><rect x="6" y="7" width="1" height="1" fill="#e8e6e1"/><rect x="7" y="7" width="2" height="1" fill="#23262b"/><rect x="9" y="7" width="1" height="1" fill="#e8e6e1"/><rect x="10" y="7" width="1" height="1" fill="#23262b"/><rect x="11" y="7" width="1" height="1" fill="#9aa0a8"/><rect x="12" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="8" width="1" height="1" fill="#9aa0a8"/><rect x="5" y="8" width="6" height="1" fill="#23262b"/><rect x="11" y="8" width="1" height="1" fill="#9aa0a8"/><rect x="12" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="9" width="8" height="1" fill="#9aa0a8"/><rect x="12" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="10" width="8" height="1" fill="#0c0d0f"/><rect x="2" y="11" width="2" height="1" fill="#0c0d0f"/><rect x="4" y="11" width="1" height="1" fill="#9aa0a8"/><rect x="5" y="11" width="2" height="1" fill="#6b7078"/><rect x="7" y="11" width="2" height="1" fill="#9aa0a8"/><rect x="9" y="11" width="2" height="1" fill="#6b7078"/><rect x="11" y="11" width="1" height="1" fill="#9aa0a8"/><rect x="12" y="11" width="2" height="1" fill="#0c0d0f"/><rect x="2" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="12" width="1" height="1" fill="#9aa0a8"/><rect x="4" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="12" width="1" height="1" fill="#9aa0a8"/><rect x="6" y="12" width="4" height="1" fill="#6b7078"/><rect x="10" y="12" width="1" height="1" fill="#9aa0a8"/><rect x="11" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="12" width="1" height="1" fill="#9aa0a8"/><rect x="13" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="13" width="3" height="1" fill="#0c0d0f"/><rect x="5" y="13" width="6" height="1" fill="#9aa0a8"/><rect x="11" y="13" width="3" height="1" fill="#0c0d0f"/><rect x="4" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="14" width="2" height="1" fill="#9aa0a8"/><rect x="7" y="14" width="2" height="1" fill="#0c0d0f"/><rect x="9" y="14" width="2" height="1" fill="#9aa0a8"/><rect x="11" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="15" width="3" height="1" fill="#0c0d0f"/><rect x="9" y="15" width="3" height="1" fill="#0c0d0f"/></symbol>
+<symbol id="spr-knight" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="6" y="1" width="1" height="1" fill="#0c0d0f"/><rect x="7" y="1" width="2" height="1" fill="#a4604f"/><rect x="9" y="1" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="6" y="2" width="4" height="1" fill="#a4604f"/><rect x="10" y="2" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="3" width="8" height="1" fill="#0c0d0f"/><rect x="4" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="4" width="6" height="1" fill="#a9aeb6"/><rect x="11" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="5" width="8" height="1" fill="#0c0d0f"/><rect x="4" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="6" width="6" height="1" fill="#a9aeb6"/><rect x="11" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="7" width="6" height="1" fill="#a9aeb6"/><rect x="11" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="8" width="2" height="1" fill="#0c0d0f"/><rect x="7" y="8" width="2" height="1" fill="#a9aeb6"/><rect x="9" y="8" width="2" height="1" fill="#0c0d0f"/><rect x="2" y="9" width="3" height="1" fill="#0c0d0f"/><rect x="5" y="9" width="6" height="1" fill="#a9aeb6"/><rect x="11" y="9" width="3" height="1" fill="#0c0d0f"/><rect x="2" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="10" width="1" height="1" fill="#767b84"/><rect x="4" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="10" width="1" height="1" fill="#a9aeb6"/><rect x="6" y="10" width="4" height="1" fill="#767b84"/><rect x="10" y="10" width="1" height="1" fill="#a9aeb6"/><rect x="11" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="10" width="1" height="1" fill="#767b84"/><rect x="13" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="11" width="1" height="1" fill="#767b84"/><rect x="4" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="11" width="1" height="1" fill="#a9aeb6"/><rect x="6" y="11" width="1" height="1" fill="#767b84"/><rect x="7" y="11" width="2" height="1" fill="#a9aeb6"/><rect x="9" y="11" width="1" height="1" fill="#767b84"/><rect x="10" y="11" width="1" height="1" fill="#a9aeb6"/><rect x="11" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="11" width="1" height="1" fill="#767b84"/><rect x="13" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="12" width="3" height="1" fill="#0c0d0f"/><rect x="5" y="12" width="6" height="1" fill="#a9aeb6"/><rect x="11" y="12" width="3" height="1" fill="#0c0d0f"/><rect x="4" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="13" width="6" height="1" fill="#a9aeb6"/><rect x="11" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="14" width="2" height="1" fill="#a9aeb6"/><rect x="7" y="14" width="2" height="1" fill="#0c0d0f"/><rect x="9" y="14" width="2" height="1" fill="#a9aeb6"/><rect x="11" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="15" width="3" height="1" fill="#0c0d0f"/><rect x="9" y="15" width="3" height="1" fill="#0c0d0f"/></symbol>
+<symbol id="spr-scribe" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="5" y="2" width="6" height="1" fill="#0c0d0f"/><rect x="4" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="3" width="6" height="1" fill="#7d6048"/><rect x="11" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="4" width="8" height="1" fill="#7d6048"/><rect x="12" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="5" width="1" height="1" fill="#b08968"/><rect x="5" y="5" width="1" height="1" fill="#7d6048"/><rect x="6" y="5" width="4" height="1" fill="#d9a982"/><rect x="10" y="5" width="1" height="1" fill="#7d6048"/><rect x="11" y="5" width="1" height="1" fill="#b08968"/><rect x="12" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="6" width="1" height="1" fill="#b08968"/><rect x="5" y="6" width="1" height="1" fill="#d9a982"/><rect x="6" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="7" y="6" width="2" height="1" fill="#d9a982"/><rect x="9" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="10" y="6" width="1" height="1" fill="#d9a982"/><rect x="11" y="6" width="1" height="1" fill="#b08968"/><rect x="12" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="7" width="1" height="1" fill="#b08968"/><rect x="5" y="7" width="6" height="1" fill="#d9a982"/><rect x="11" y="7" width="1" height="1" fill="#b08968"/><rect x="12" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="8" width="6" height="1" fill="#d9a982"/><rect x="11" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="9" width="2" height="1" fill="#0c0d0f"/><rect x="5" y="9" width="6" height="1" fill="#b08968"/><rect x="11" y="9" width="2" height="1" fill="#0c0d0f"/><rect x="2" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="10" width="2" height="1" fill="#b08968"/><rect x="5" y="10" width="6" height="1" fill="#e8e6e1"/><rect x="11" y="10" width="2" height="1" fill="#b08968"/><rect x="13" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="11" width="1" height="1" fill="#b08968"/><rect x="4" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="11" width="1" height="1" fill="#e8e6e1"/><rect x="6" y="11" width="4" height="1" fill="#7d6048"/><rect x="10" y="11" width="1" height="1" fill="#e8e6e1"/><rect x="11" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="11" width="1" height="1" fill="#b08968"/><rect x="13" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="12" width="1" height="1" fill="#b08968"/><rect x="4" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="12" width="6" height="1" fill="#e8e6e1"/><rect x="11" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="12" width="1" height="1" fill="#b08968"/><rect x="13" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="13" width="10" height="1" fill="#b08968"/><rect x="13" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="14" width="8" height="1" fill="#b08968"/><rect x="12" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="15" width="10" height="1" fill="#0c0d0f"/></symbol>
+<symbol id="spr-rogue" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="5" y="2" width="6" height="1" fill="#0c0d0f"/><rect x="4" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="3" width="6" height="1" fill="#7a4a50"/><rect x="11" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="4" width="8" height="1" fill="#7a4a50"/><rect x="12" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="5" width="2" height="1" fill="#7a4a50"/><rect x="6" y="5" width="4" height="1" fill="#55343a"/><rect x="10" y="5" width="2" height="1" fill="#7a4a50"/><rect x="12" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="6" width="1" height="1" fill="#7a4a50"/><rect x="5" y="6" width="1" height="1" fill="#55343a"/><rect x="6" y="6" width="4" height="1" fill="#d9a982"/><rect x="10" y="6" width="1" height="1" fill="#55343a"/><rect x="11" y="6" width="1" height="1" fill="#7a4a50"/><rect x="12" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="7" width="1" height="1" fill="#7a4a50"/><rect x="5" y="7" width="1" height="1" fill="#55343a"/><rect x="6" y="7" width="1" height="1" fill="#e8e6e1"/><rect x="7" y="7" width="2" height="1" fill="#d9a982"/><rect x="9" y="7" width="1" height="1" fill="#e8e6e1"/><rect x="10" y="7" width="1" height="1" fill="#55343a"/><rect x="11" y="7" width="1" height="1" fill="#7a4a50"/><rect x="12" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="8" width="1" height="1" fill="#7a4a50"/><rect x="5" y="8" width="1" height="1" fill="#55343a"/><rect x="6" y="8" width="4" height="1" fill="#d9a982"/><rect x="10" y="8" width="1" height="1" fill="#55343a"/><rect x="11" y="8" width="1" height="1" fill="#7a4a50"/><rect x="12" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="9" width="2" height="1" fill="#7a4a50"/><rect x="6" y="9" width="4" height="1" fill="#55343a"/><rect x="10" y="9" width="2" height="1" fill="#7a4a50"/><rect x="12" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="10" width="4" height="1" fill="#7a4a50"/><rect x="7" y="10" width="2" height="1" fill="#55343a"/><rect x="9" y="10" width="4" height="1" fill="#7a4a50"/><rect x="13" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="11" width="1" height="1" fill="#7a4a50"/><rect x="4" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="11" width="6" height="1" fill="#7a4a50"/><rect x="11" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="11" width="1" height="1" fill="#7a4a50"/><rect x="13" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="12" width="1" height="1" fill="#d9a982"/><rect x="4" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="12" width="2" height="1" fill="#7a4a50"/><rect x="7" y="12" width="2" height="1" fill="#55343a"/><rect x="9" y="12" width="2" height="1" fill="#7a4a50"/><rect x="11" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="12" width="1" height="1" fill="#d9a982"/><rect x="13" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="13" width="3" height="1" fill="#0c0d0f"/><rect x="5" y="13" width="6" height="1" fill="#7a4a50"/><rect x="11" y="13" width="3" height="1" fill="#0c0d0f"/><rect x="4" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="14" width="2" height="1" fill="#7a4a50"/><rect x="7" y="14" width="2" height="1" fill="#0c0d0f"/><rect x="9" y="14" width="2" height="1" fill="#7a4a50"/><rect x="11" y="14" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="15" width="3" height="1" fill="#0c0d0f"/><rect x="9" y="15" width="3" height="1" fill="#0c0d0f"/></symbol><symbol id="spr-slime" viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="5" y="2" width="6" height="1" fill="#0c0d0f"/><rect x="4" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="5" y="3" width="6" height="1" fill="#6a8f78"/><rect x="11" y="3" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="4" y="4" width="8" height="1" fill="#6a8f78"/><rect x="12" y="4" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="5" width="10" height="1" fill="#6a8f78"/><rect x="13" y="5" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="6" width="1" height="1" fill="#6a8f78"/><rect x="4" y="6" width="2" height="1" fill="#e8e6e1"/><rect x="6" y="6" width="4" height="1" fill="#6a8f78"/><rect x="10" y="6" width="2" height="1" fill="#e8e6e1"/><rect x="12" y="6" width="1" height="1" fill="#6a8f78"/><rect x="13" y="6" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="7" width="1" height="1" fill="#6a8f78"/><rect x="4" y="7" width="1" height="1" fill="#e8e6e1"/><rect x="5" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="6" y="7" width="4" height="1" fill="#6a8f78"/><rect x="10" y="7" width="1" height="1" fill="#e8e6e1"/><rect x="11" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="12" y="7" width="1" height="1" fill="#6a8f78"/><rect x="13" y="7" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="8" width="10" height="1" fill="#6a8f78"/><rect x="13" y="8" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="9" width="3" height="1" fill="#6a8f78"/><rect x="6" y="9" width="4" height="1" fill="#4a6b58"/><rect x="10" y="9" width="3" height="1" fill="#6a8f78"/><rect x="13" y="9" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="10" width="10" height="1" fill="#6a8f78"/><rect x="13" y="10" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="11" width="10" height="1" fill="#6a8f78"/><rect x="13" y="11" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="12" width="2" height="1" fill="#4a6b58"/><rect x="5" y="12" width="6" height="1" fill="#6a8f78"/><rect x="11" y="12" width="2" height="1" fill="#4a6b58"/><rect x="13" y="12" width="1" height="1" fill="#0c0d0f"/><rect x="2" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="13" width="10" height="1" fill="#4a6b58"/><rect x="13" y="13" width="1" height="1" fill="#0c0d0f"/><rect x="3" y="14" width="10" height="1" fill="#0c0d0f"/></symbol></defs></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="i-grid" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></symbol><symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol><symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol><symbol id="i-minus" viewBox="0 0 16 16"><path d="M3 8h10"/></symbol><symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.5 5h11M2.5 11h11"/><circle cx="6" cy="5" r="1.6" fill="#1e2024"/><circle cx="10.5" cy="11" r="1.6" fill="#1e2024"/></symbol><symbol id="i-external" viewBox="0 0 16 16"><path d="M7 3H4.5A1.5 1.5 0 0 0 3 4.5v7A1.5 1.5 0 0 0 4.5 13h7a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M9.5 3H13v3.5M13 3L7.5 8.5"/></symbol><symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></symbol><symbol id="i-up" viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></symbol><symbol id="i-up2" viewBox="0 0 16 16"><path d="M4 10l4-4 4 4"/></symbol><symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol><symbol id="i-fit" viewBox="0 0 16 16"><path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/></symbol><symbol id="i-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></symbol><symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.5-3 2.5-4 5-4s4.5 1 5 4"/></symbol><symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3 8h10M9 4l4 4-4 4"/></symbol></defs></svg>
+
+<div class="app" id="app">
+
+  <!-- ===== tab strip ===== -->
+  <header class="tabbar">
+    <nav class="tabs">
+      <button class="tab fixed active" data-hint="Ctrl+1"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-grid"/></svg><span>Graph</span></button>
+      <button class="tab" data-hint="Ctrl+2" data-open="orchestrator">
+        <span class="sw s16 working"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-wizard"/></svg></span><span>orchestrator</span><span class="dot" title="working"></span>
+        <span class="x" title="Close tab"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-x"/></svg></span>
+      </button>
+      <button class="tab" data-hint="Ctrl+3" data-open="tester">
+        <span class="sw s16"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-knight"/></svg></span><span>tester</span><span class="dot" title="working"></span>
+        <span class="x" title="Close tab"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-x"/></svg></span>
+      </button>
+      <button class="tab-add" title="Open agent in new tab"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-plus"/></svg></button>
+    </nav>
+    <div class="tabbar-right">
+      <span class="lbl">Permissions</span>
+      <div class="seg" id="perm">
+        <button class="on">Bypass</button><button>Default</button><button>Accept edits</button><button>Plan</button>
+      </div>
+      <button class="icon-btn" title="Settings"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-sliders"/></svg></button>
+    </div>
+  </header>
+
+  <!-- ===== main ===== -->
+  <main class="main">
+    <section class="canvas" id="canvas">
+      <div class="c-top">
+        <button class="btn lg"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-plus"/></svg>New agent</button>
+        <span class="c-stats"><b>5</b> agents · <b>4</b> working · <b>1</b> idle<span class="div"></span><span class="amb" id="req-count"><b>3</b> requests</span></span>
+      </div>
+
+      <div class="stage" id="stage">
+        <svg class="edges" viewBox="0 0 764 342" aria-hidden="true">
+          <!-- delegates / reports to -->
+          <g class="solid">
+            <path d="M382 106V163a8 8 0 0 1-8 8H96a8 8 0 0 0-8 8V236"/>
+            <path d="M382 106V236"/>
+            <path d="M382 106V163a8 8 0 0 0 8 8H668a8 8 0 0 1 8 8V236"/>
+            <line x1="470" y1="53" x2="588" y2="53"/>
+          </g>
+          <circle class="end" cx="382" cy="106" r="2.5"/>
+          <circle class="end" cx="88" cy="236" r="2.5"/><circle class="end" cx="382" cy="236" r="2.5"/><circle class="end" cx="676" cy="236" r="2.5"/>
+          <circle class="end" cx="470" cy="53" r="2.5"/><circle class="end" cx="588" cy="53" r="2.5"/>
+          <!-- live: tester waiting on scraper -->
+          <line class="wait" x1="184" y1="289" x2="282" y2="289"/>
+          <path class="arr" d="M284 285l5 4-5 4"/>
+          <text x="235" y="278" text-anchor="middle">waiting on</text>
+          <!-- live: scraper and researcher talking now -->
+          <line class="talk" x1="476" y1="289" x2="582" y2="289"/>
+          <circle class="end amb" cx="474" cy="289" r="2.5"/><circle class="end amb" cx="584" cy="289" r="2.5"/>
+          <text class="amb" x="529" y="278" text-anchor="middle">talking now</text>
+        </svg>
+
+        <div class="node" data-agent="orchestrator" style="left:294px;top:0">
+          <span class="rq-chip" hidden></span>
+          <div class="n-left"><span class="sw s48 working"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-wizard"/></svg><svg class="bang" viewBox="0 0 2 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="2" height="3" fill="#e0a84a"/><rect y="4" width="2" height="1" fill="#e0a84a"/></svg></span><div class="mbar" title="4 of 6 milestones"><i class="d"></i><i class="d"></i><i class="d"></i><i class="d"></i><i class="c"></i><i></i></div></div>
+          <div class="n-text"><div class="n-name">orchestrator</div><div class="n-meta model">opus-5.5</div><div class="n-meta row"><span>ctx 42.1k</span><span class="gen" title="generation 3">g3</span></div></div>
+          <div class="n-status"><span class="sdot work"></span><span class="st">Working</span>· delegating</div>
+        </div>
+
+        <div class="node" data-agent="governor" style="left:588px;top:0">
+          <span class="rq-chip" hidden></span>
+          <div class="n-left"><span class="sw s48 idle"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-owl"/></svg><svg class="bang" viewBox="0 0 2 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="2" height="3" fill="#e0a84a"/><rect y="4" width="2" height="1" fill="#e0a84a"/></svg></span><div class="mbar" title="3 of 6 milestones"><i class="d"></i><i class="d"></i><i class="d"></i><i></i><i></i><i></i></div></div>
+          <div class="n-text"><div class="n-name">governor</div><div class="n-meta model">sonnet-5.5</div><div class="n-meta">ctx 18.7k</div></div>
+          <div class="n-status"><span class="sdot"></span><span class="st">Idle</span>· review in 12m</div>
+        </div>
+
+        <div class="node" data-agent="tester" style="left:0;top:236px">
+          <span class="rq-chip" hidden></span>
+          <div class="n-left"><span class="sw s48 working"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-knight"/></svg><svg class="bang" viewBox="0 0 2 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="2" height="3" fill="#e0a84a"/><rect y="4" width="2" height="1" fill="#e0a84a"/></svg></span><div class="mbar" title="3 of 6 milestones"><i class="d"></i><i class="d"></i><i class="d"></i><i class="c"></i><i></i><i></i></div></div>
+          <div class="n-text"><div class="n-name">tester</div><div class="n-meta model">sonnet-5.5</div><div class="n-meta row"><span>ctx 27.9k</span><span class="gen" title="generation 2">g2</span></div></div>
+          <div class="n-status"><span class="sdot work"></span><span class="st">Working</span>· running tests</div>
+        </div>
+
+        <div class="node" data-agent="scraper" style="left:294px;top:236px">
+          <span class="rq-chip" hidden></span>
+          <div class="n-left"><span class="sw s48 working"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-robot"/></svg><svg class="bang" viewBox="0 0 2 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="2" height="3" fill="#e0a84a"/><rect y="4" width="2" height="1" fill="#e0a84a"/></svg></span><div class="mbar" title="2 of 6 milestones"><i class="d"></i><i class="d"></i><i class="c"></i><i></i><i></i><i></i></div></div>
+          <div class="n-text"><div class="n-name">scraper</div><div class="n-meta model">haiku-5.5</div><div class="n-meta">ctx 9.4k</div></div>
+          <div class="n-status"><span class="sdot work"></span><span class="st">Working</span>· fetching docs</div>
+        </div>
+
+        <div class="node" data-agent="researcher" style="left:588px;top:236px">
+          <span class="rq-chip" hidden></span>
+          <div class="n-left"><span class="sw s48 working"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-rogue"/></svg><svg class="bang" viewBox="0 0 2 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="2" height="3" fill="#e0a84a"/><rect y="4" width="2" height="1" fill="#e0a84a"/></svg></span><div class="mbar" title="1 of 6 milestones"><i class="d"></i><i class="c"></i><i></i><i></i><i></i><i></i></div></div>
+          <div class="n-text"><div class="n-name">researcher</div><div class="n-meta model">sonnet-5.5</div><div class="n-meta">ctx 12.6k</div></div>
+          <div class="n-status"><span class="sdot work"></span><span class="st">Working</span>· 12 sources</div>
+        </div>
+      </div>
+
+      <div class="c-bottom">
+        <div class="zoom">
+          <div class="zgroup">
+            <button id="z-out" title="Zoom out"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-minus"/></svg></button>
+            <button class="pct" id="z-pct" title="Reset zoom">100%</button>
+            <button id="z-in" title="Zoom in"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            <button id="z-fit" title="Fit to screen"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-fit"/></svg></button>
+          </div>
+          <div class="legend">
+            <span><svg viewBox="0 0 24 8"><line x1="0" y1="4" x2="24" y2="4" stroke="#8a8d93" stroke-opacity=".6"/></svg>delegates / reports to</span>
+            <span><svg viewBox="0 0 24 8"><line x1="0" y1="4" x2="24" y2="4" stroke="#e0a84a" stroke-width="1.5" stroke-dasharray="5 4"/></svg>talking now</span>
+            <span><svg viewBox="0 0 24 8"><line x1="1" y1="4" x2="18" y2="4" stroke="#8a8d93" stroke-width="1.5" stroke-linecap="round" stroke-dasharray=".1 4.6"/><path d="M18 1l4 3-4 3" fill="none" stroke="#8a8d93" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>waiting on</span>
+          </div>
+        </div>
+
+        <div class="shelf open" id="shelf">
+          <button class="shelf-h" id="shelf-t" aria-expanded="true" aria-controls="shelf-l"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chev"/></svg><span>Completed · 2</span></button>
+          <div class="shelf-l" id="shelf-l">
+            <button class="fin" data-open="docs" title="Open finished transcript">
+              <span class="sw s32"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-scribe"/></svg></span>
+              <span class="fin-t"><span class="fin-n">docs writer</span><span class="fin-m">14:20 · 684k tok</span></span>
+              <svg class="ico fin-ok" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-check"/></svg>
+            </button>
+            <button class="fin" data-open="linter" title="Open finished transcript">
+              <span class="sw s32"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-slime"/></svg></span>
+              <span class="fin-t"><span class="fin-n">linter</span><span class="fin-m">13:48 · 142k tok</span></span>
+              <svg class="ico fin-ok" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-check"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== inbox ===== -->
+    <aside class="inbox">
+      <div class="in-head"><h2>Inbox</h2><span class="badge" id="badge">3</span><span class="sub">Newest first</span></div>
+      <div class="in-list" id="inlist">
+
+        <div class="stack" id="in-reqs"></div>
+
+        <!-- d) autonomous decision -->
+        <article class="card quiet" id="auto1">
+          <div class="c-head"><span class="sw s32 working"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-wizard"/></svg></span><span class="c-who">orchestrator</span><span class="c-verb">decided on its own</span><span class="c-time">26m ago</span></div>
+          <div class="c-title">Created 'researcher' agent</div>
+          <div class="q-foot">
+            <button class="link-btn js-expand"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chev"/></svg>Reasoning</button>
+            <button class="link-btn r" data-open="researcher">View agent<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+          </div>
+          <div class="q-why" hidden>Task 3 needs a literature pass before schema work, and scraper output was too raw to hand to tester. Within the standing rule for agents under 5k tok/turn. <span class="mono">sonnet-5.5 · ~4k tok/turn</span></div>
+        </article>
+
+        <!-- history -->
+        <div class="hist" id="hist">
+          <button class="hist-t" id="hist-t"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chev"/></svg><span>History · <span id="hist-n">7</span> handled</span></button>
+          <div class="hist-l" id="hist-l" hidden></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ===== agent slide-over ===== -->
+    <aside class="panel" id="panel" aria-label="Agent details">
+      <div class="p-head">
+        <span class="sw s48 working" id="ph-sw"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use id="ph-use" href="#spr-wizard"/></svg><svg class="bang" viewBox="0 0 2 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="2" height="3" fill="#e0a84a"/><rect y="4" width="2" height="1" fill="#e0a84a"/></svg></span>
+        <div class="p-title">
+          <div class="p-name-row"><span class="p-name" id="ph-name">orchestrator</span><button class="gen-pill" id="gen-btn" aria-expanded="false" aria-haspopup="true" aria-controls="genpop" title="Handoff chain">gen 3</button></div>
+          <div class="p-sub"><span class="mono" id="ph-model">opus-5.5</span><span class="sep"></span><span class="sdot work" id="ph-dot"></span><svg class="ico" id="ph-check" viewBox="0 0 16 16" aria-hidden="true" hidden style="width:12px;height:12px;color:var(--ok);stroke-width:2"><use href="#i-check"/></svg><span id="ph-status">Working · delegating</span></div>
+          <div class="genpop" id="genpop" hidden role="dialog" aria-label="Handoff chain"><h3>Handoff chain</h3><div id="gp-rows"></div></div>
+        </div>
+        <div class="p-act">
+          <button class="btn" title="Open in tab"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-external"/></svg>Open in tab</button>
+          <button class="icon-btn" id="p-close" title="Close (Esc)"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-x"/></svg></button>
+        </div>
+      </div>
+      <div class="ctx">
+        <div class="ctx-row"><span>context <b id="ph-ctx">42.1k</b> / handoff at <b id="ph-handoff">200k</b></span><span id="ph-pct">21%</span></div>
+        <div class="ctx-bar"><i id="ph-bar"></i></div>
+        <div class="ctx-used" id="ph-used">used so far <span id="ph-total">1.26M</span> tok · this gen <span id="ph-gen">318k</span></div>
+      </div>
+      <div class="p-tabs" id="p-tabs">
+        <button class="p-tab on" data-tab="chat">Chat</button><button class="p-tab" data-tab="requests">Requests<span class="cnt" id="req-cnt">1</span></button><button class="p-tab" data-tab="timeline">Timeline</button><button class="p-tab" data-tab="milestones">Milestones</button><button class="p-tab" data-tab="settings">Settings</button>
+      </div>
+
+      <div class="p-panes">
+        <!-- Chat -->
+        <section class="pane chat" data-pane="chat">
+          <div class="transcript" id="transcript">
+            <div id="chat-orch">
+              <div class="msg">
+                <div class="u-av"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-person"/></svg></div>
+                <div><div class="msg-name">You <span class="mono">14:02</span></div>
+                <p class="msg-text">Split the billing-service migration into workstreams and have the tester run against the staging fixtures. Keep each agent under 9k tokens per turn.</p></div>
+              </div>
+              <div class="msg">
+                <span class="sw s32 working"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-wizard"/></svg></span>
+                <div>
+                  <div class="msg-name">orchestrator <span class="mono">14:02</span></div>
+                  <button class="think js-think"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chev"/></svg>Thinking · 6s</button>
+                  <div class="think-body" hidden>Migration touches db/schema.sql and three adapters. The schema work is the long pole and will need its own context. Check the existing migration files before proposing a split.</div>
+                  <p class="msg-text">I'll split this into four workstreams: schema changes, fixture generation, the API adapter, and test coverage. Checking the current migration layout first.</p>
+
+                  <div class="tool">
+                    <button class="tool-head js-tool"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chev"/></svg><span class="t-name">Glob</span><span class="t-arg">db/migrations/**/*.sql</span><span class="t-dur">0.2s</span><span class="t-ok">ok</span></button>
+                    <div class="tool-body"><div class="io-l">input</div><pre>{"pattern": "db/migrations/**/*.sql"}</pre><div class="io-l">output</div><pre>db/migrations/001_init.sql
+db/migrations/007_billing.sql
+db/migrations/011_invoices.sql</pre></div>
+                  </div>
+                  <div class="tool open">
+                    <button class="tool-head js-tool"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chev"/></svg><span class="t-name">Grep</span><span class="t-arg">CREATE TABLE · db/</span><span class="t-dur">0.4s</span><span class="t-ok">ok</span></button>
+                    <div class="tool-body"><div class="io-l">input</div><pre>{"pattern": "CREATE TABLE", "path": "db/", "output_mode": "count"}</pre><div class="io-l">output</div><pre>db/migrations/001_init.sql:4
+db/migrations/007_billing.sql:5
+db/migrations/011_invoices.sql:2</pre></div>
+                  </div>
+
+                  <p class="msg-text" style="margin-top:10px">11 tables across 3 files, and schema changes will cascade into the adapter. I've handed fixture generation to <code>scraper</code>, test runs to <code>tester</code>, and proposed a <code>migrations</code> agent for the schema work. That one is in your requests; I'll keep going on the other three in the meantime<span class="caret"></span></p>
+                </div>
+              </div>
+            </div>
+            <div id="chat-generic" hidden></div>
+          </div>
+          <div class="composer" id="composer">
+            <div class="cbox">
+              <textarea placeholder="Message orchestrator…" id="composer-ta"></textarea>
+              <div class="cbar"><span id="cb-meta">opus-5.5 · high · lean</span><span style="display:flex;align-items:center;gap:10px">Enter to send <button class="send" title="Send"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-up"/></svg></button></span></div>
+            </div>
+          </div>
+          <div class="ro-bar" id="ro-bar" hidden><span id="ro-text">Finished · transcript is read-only</span><button class="btn ghost" id="ro-back" hidden>Back to current</button></div>
+        </section>
+
+        <!-- Requests -->
+        <section class="pane" data-pane="requests" hidden>
+          <div class="rq">
+            <div class="rq-sec"><h3 class="rq-h">Pending <span class="mono" id="rq-pn">1</span></h3><div class="stack" id="rq-pending"></div></div>
+            <div class="rq-sec"><h3 class="rq-h">Past <span class="mono" id="rq-hn">3</span></h3><div id="rq-past"></div></div>
+          </div>
+        </section>
+
+        <!-- Timeline -->
+        <section class="pane" data-pane="timeline" hidden>
+          <ul class="tl">
+            <li><span class="mono">14:02</span><span>Received task from you</span></li>
+            <li><span class="mono">14:02</span><span>Drafted plan with 6 milestones</span></li>
+            <li><span class="mono">14:03</span><span>Spawned <b style="font-weight:500">scraper</b> (haiku-5.5)</span></li>
+            <li><span class="mono">14:05</span><span>Delegated "fixture crawl" to scraper</span></li>
+            <li><span class="mono">14:05</span><span>Created <b style="font-weight:500">researcher</b> on its own</span></li>
+            <li><span class="mono">14:09</span><span>Delegated "run staging tests" to tester</span></li>
+            <li><span class="mono">14:20</span><span><b style="font-weight:500">docs writer</b> finished, moved to Completed</span></li>
+            <li><span class="mono">14:27</span><span>Suggested a <b style="font-weight:500">migrations</b> agent, still working</span></li>
+          </ul>
+        </section>
+
+        <!-- Milestones -->
+        <section class="pane" data-pane="milestones" hidden>
+          <ul class="ms">
+            <li class="d"><span class="box"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-check"/></svg></span>Scope the billing migration<span class="m">14:02</span></li>
+            <li class="d"><span class="box"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-check"/></svg></span>Draft workstream plan<span class="m">14:02</span></li>
+            <li class="d"><span class="box"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-check"/></svg></span>Spawn scraper and tester<span class="m">14:05</span></li>
+            <li class="d"><span class="box"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-check"/></svg></span>Delegate fixture crawl<span class="m">14:05</span></li>
+            <li class="c"><span class="box"></span>Assign owner for schema workstream<span class="m">in progress</span></li>
+            <li class="e"><span class="box"></span>Merge and verify on staging<span class="m">pending</span></li>
+          </ul>
+        </section>
+
+        <!-- Settings -->
+        <section class="pane" data-pane="settings" hidden>
+          <div class="set-sec">
+            <div class="set-l"><span>Model</span><span class="h mono" id="set-model-id">claude-opus-5-5</span></div>
+            <select id="set-model"><option>Haiku 5.5</option><option>Sonnet 5.5</option><option selected>Opus 5.5</option><option>Fable 5.1</option></select>
+          </div>
+          <div class="set-sec">
+            <div class="set-l"><span>Effort</span><span class="h">thinking budget per turn</span></div>
+            <div class="seg full" data-seg="effort"><button>low</button><button>medium</button><button class="on">high</button></div>
+          </div>
+          <div class="set-sec">
+            <div class="set-l"><span>Handoff threshold</span><span class="mono" id="set-hv">200k</span></div>
+            <input type="range" id="set-handoff" min="50" max="400" step="10" value="200">
+            <div class="ticks"><span>50k</span><span>200k default</span><span>400k</span></div>
+          </div>
+          <div class="set-sec">
+            <div class="set-l"><span>Lean mode</span><span class="h">fixed overhead sent with every request</span></div>
+            <div class="seg full" id="lean-seg"><button data-v="off">Off</button><button data-v="lean" class="on">Lean</button><button data-v="ultra">Ultra-lean</button></div>
+            <div class="hints" id="lean-hints">
+              <div class="hint" data-v="off"><span class="n">Off</span><code>~27k tok/request</code></div>
+              <div class="hint on" data-v="lean"><span class="n">Lean</span><code>~9k · keeps default system prompt</code></div>
+              <div class="hint" data-v="ultra"><span class="n">Ultra-lean</span><code>~6k · short custom system prompt, may reduce coding quality</code></div>
+            </div>
+          </div>
+          <div class="set-sec">
+            <div class="set-l"><span>MCP servers</span><span class="h mono">2 of 4 on</span></div>
+            <div class="group">
+              <div class="mcp"><div><div class="n">filesystem</div><div class="d">Read and write inside the project</div></div><button class="tg on" role="switch" aria-checked="true"></button></div>
+              <div class="mcp"><div><div class="n">github</div><div class="d">Issues, PRs, and review comments</div></div><button class="tg on" role="switch" aria-checked="true"></button></div>
+              <div class="mcp"><div><div class="n">playwright</div><div class="d">Drive a browser for UI checks</div></div><button class="tg" role="switch" aria-checked="false"></button></div>
+              <div class="mcp"><div><div class="n">postgres</div><div class="d">Query the staging database</div></div><button class="tg" role="switch" aria-checked="false"></button></div>
+            </div>
+          </div>
+          <div class="set-sec" style="border-bottom:0">
+            <div class="set-l"><span>System prompt</span></div>
+            <textarea class="sp" id="sp">You are the orchestrator. Break work into milestones, delegate to worker agents, and keep your own context small. Prefer proposing a new agent over doing specialist work yourself, and never exceed the per-turn token budget.</textarea>
+            <div class="sp-n" id="sp-n">219 chars · ~55 tok</div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ===== usage bar ===== -->
+  <footer class="usage" id="usage">
+    <span class="u-l">Week</span>
+    <div class="u-track" title="62% of weekly budget"><div class="u-fill"></div></div>
+    <span class="u-v">62% <span>· resets Mon</span></span>
+    <span class="u-div"></span>
+    <span class="u-l">Past hour</span><span class="u-v">212k tok</span>
+    <span class="u-sp"></span>
+    <button class="btn"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-pause"/></svg>Pause all</button>
+    <button class="icon-btn" id="pop-btn" title="Team controls" aria-expanded="false"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-up2"/></svg></button>
+
+    <div class="pop" id="pop" hidden>
+      <h3>Team limits</h3>
+      <div class="pr"><div><div class="t">Weekly budget limit</div></div><label class="fld"><input value="25M" aria-label="Weekly budget"><span>tok</span></label></div>
+      <div class="pr"><div><div class="t">Auto-pause at</div><div class="h">pauses all agents</div></div><div class="ctl"><label class="fld"><input value="90" aria-label="Auto-pause percent"><span>%</span></label><button class="tg on" role="switch" aria-checked="true"></button></div></div>
+      <div class="pr"><div><div class="t">Tool output filter</div><div class="h">trims long test/log output to failures</div></div><button class="tg" role="switch" aria-checked="false"></button></div>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  var app = $('#app');
+
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function sprite(name, cls) { return '<span class="sw ' + cls + '"><svg class="spr" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-' + name + '"/></svg></span>'; }
+  var CHEV = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-chev"/></svg>';
+
+  /* ---------- transcript helpers (finished agents + older generations) ---------- */
+  function tUser(t, text) {
+    return '<div class="msg"><div class="u-av"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-person"/></svg></div><div><div class="msg-name">You <span class="mono">' + t + '</span></div><p class="msg-text">' + text + '</p></div></div>';
+  }
+  function tAgent(a, t, inner) {
+    return '<div class="msg">' + sprite(a.spr, 's32') + '<div><div class="msg-name">' + a.name + ' <span class="mono">' + t + '</span></div>' + inner + '</div></div>';
+  }
+  function tText(s, mt) { return '<p class="msg-text"' + (mt ? ' style="margin-top:' + mt + 'px"' : '') + '>' + s + '</p>'; }
+  function tTool(name, arg, dur, inp, out) {
+    return '<div class="tool"><button class="tool-head js-tool">' + CHEV + '<span class="t-name">' + name + '</span><span class="t-arg">' + esc(arg) + '</span><span class="t-dur">' + dur + '</span><span class="t-ok">ok</span></button>' +
+      '<div class="tool-body"><div class="io-l">input</div><pre>' + esc(inp) + '</pre><div class="io-l">output</div><pre>' + esc(out) + '</pre></div></div>';
+  }
+  function tFin(s) { return '<div class="fin-note"><span>' + s + '</span></div>'; }
+
+  /* ---------- agent data for the slide-over ---------- */
+  var AGENTS = {
+    orchestrator: { name: 'orchestrator', spr: 'wizard', model: 'opus-5.5', opt: 'Opus 5.5', id: 'claude-opus-5-5', state: 'working', dot: 'work', status: 'Working · delegating', ctx: 42.1, handoff: 200,
+                    gen: 3, total: '1.26M', thisGen: '318k',
+                    chain: [{ n: 1, start: '11:40', end: '12:55', ctx: '201k' }, { n: 2, start: '12:55', end: '14:02', ctx: '198k' }, { n: 3, start: '14:02', cur: '42.1k' }] },
+    governor:     { name: 'governor', spr: 'owl', model: 'sonnet-5.5', opt: 'Sonnet 5.5', id: 'claude-sonnet-5-5', state: 'idle', dot: '', status: 'Idle · next review in 12m', ctx: 18.7, handoff: 200,
+                    gen: 1, total: '238k', thisGen: '238k', chain: [{ n: 1, start: '09:10', cur: '18.7k' }],
+                    msg: 'Last review 48m ago: no changes proposed. Next review in 12m, or earlier if a context handoff is near.' },
+    scraper:      { name: 'scraper', spr: 'robot', model: 'haiku-5.5', opt: 'Haiku 5.5', id: 'claude-haiku-5-5', state: 'working', dot: 'work', status: 'Working · fetching docs', ctx: 9.4, handoff: 200,
+                    gen: 1, total: '96k', thisGen: '96k', chain: [{ n: 1, start: '13:31', cur: '9.4k' }],
+                    msg: 'Fetched 14 of 20 pages from the billing API docs. Saving cleaned markdown to fixtures/docs/.' },
+    tester:       { name: 'tester', spr: 'knight', model: 'sonnet-5.5', opt: 'Sonnet 5.5', id: 'claude-sonnet-5-5', state: 'working', dot: 'work', status: 'Working · running tests', ctx: 27.9, handoff: 200,
+                    gen: 2, total: '904k', thisGen: '301k',
+                    chain: [{ n: 1, start: '13:50', end: '14:19', ctx: '199k' }, { n: 2, start: '14:19', cur: '27.9k' }],
+                    msg: 'Running the unit suite against the current build. I asked to clear <code>dist/</code> and rebuild (<code>rm -rf dist &amp;&amp; npm run build</code>); carrying on with the unit tests while you decide.' },
+    researcher:   { name: 'researcher', spr: 'rogue', model: 'sonnet-5.5', opt: 'Sonnet 5.5', id: 'claude-sonnet-5-5', state: 'working', dot: 'work', status: 'Working · 12 sources', ctx: 12.6, handoff: 200,
+                    gen: 1, total: '112k', thisGen: '112k', chain: [{ n: 1, start: '14:05', cur: '12.6k' }],
+                    msg: 'Read 12 sources on zero-downtime schema migrations. Summarising trade-offs for the orchestrator.' },
+    docs:         { name: 'docs writer', spr: 'scribe', model: 'sonnet-5.5', opt: 'Sonnet 5.5', id: 'claude-sonnet-5-5', state: 'idle', dot: '', status: 'Finished 14:20', finished: '14:20', ctx: 38.4, handoff: 200,
+                    gen: 1, total: '684k', thisGen: '684k', chain: [{ n: 1, start: '13:12', fin: '14:20' }] },
+    linter:       { name: 'linter', spr: 'slime', model: 'haiku-5.5', opt: 'Haiku 5.5', id: 'claude-haiku-5-5', state: 'idle', dot: '', status: 'Finished 13:48', finished: '13:48', ctx: 21.0, handoff: 200,
+                    gen: 1, total: '142k', thisGen: '142k', chain: [{ n: 1, start: '13:05', fin: '13:48' }] }
+  };
+  AGENTS.docs.tx = function () {
+    var a = AGENTS.docs;
+    return tUser('13:12', 'Write the API reference and a migration guide for the billing service, and link both from README.md.') +
+      tAgent(a, '13:12', tText('Starting from the route list so the reference and the guide share one source of truth.') +
+        tTool('Read', 'src/billing/routes.ts', '0.1s', '{"file_path": "src/billing/routes.ts"}', '14 routes: invoices, customers, subscriptions, webhooks') +
+        tTool('Write', 'docs/api-reference.md', '1.4s', '{"file_path": "docs/api-reference.md"}', 'wrote 412 lines') +
+        tTool('Write', 'docs/migration-guide.md', '1.1s', '{"file_path": "docs/migration-guide.md"}', 'wrote 168 lines')) +
+      tAgent(a, '14:20', tText('The API reference covers all 14 endpoints. The migration guide walks through the three schema changes in order, with a rollback note for each. Both are linked from <code>README.md</code>. Nothing queued, so I am finishing here.')) +
+      tFin('Finished 14:20 · 684k tok total');
+  };
+  AGENTS.linter.tx = function () {
+    var a = AGENTS.linter;
+    return tUser('13:05', 'Run eslint and prettier across web/ and fix whatever is auto-fixable. Report the rest.') +
+      tAgent(a, '13:05', tText('Running the auto-fixers first, then a check pass to see what is left.') +
+        tTool('Bash', 'npx eslint web/ --fix', '6.1s', '{"command": "npx eslint web/ --fix"}', '3 problems (2 errors, 1 warning)') +
+        tTool('Bash', 'npx prettier --write web/', '2.3s', '{"command": "npx prettier --write web/"}', '17 files changed')) +
+      tAgent(a, '13:48', tText('Fixed 41 issues across 17 files. Three remain and need a decision: two <code>no-explicit-any</code> in the adapter and one <code>exhaustive-deps</code> in <code>useInvoices</code>.')) +
+      tFin('Finished 13:48 · 142k tok total');
+  };
+  var current = null, viewing = null, tabNow = 'chat';
+
+  /* ---------- requests: one data model drives the inbox, history and the Requests tab ---------- */
+  var seq = 200;
+  var REQS = [
+    { id: 'q1', agent: 'tester', kind: 'request', title: 'Wants to clear dist/ and rebuild', pill: 'Bash', cmd: 'rm -rf dist && npm run build',
+      meta: '<span class="dng">Destructive</span> · deletes ./dist · cwd web/', note: 'tester keeps working while you decide', ago: '1m ago', status: 'pending', ph: 'Add a note for tester' },
+    { id: 'q2', agent: 'orchestrator', kind: 'suggest', title: "Create a 'migrations' agent to handle the DB schema changes",
+      why: 'Schema edits touched 11 tables and keep filling my context. A dedicated agent keeps them separate.', cost: 'est. ~9k tok/turn · <b>sonnet-5.5</b>', ago: '4m ago', status: 'pending', ph: 'Add a note for orchestrator, e.g. use haiku-5.5 instead' },
+    { id: 'q3', agent: 'governor', kind: 'suggest', title: "Retire 'scraper' and give its job to 'researcher'",
+      why: 'Both fetched 9 of the same pages in the last hour. One agent avoids paying the fixed overhead twice.', cost: 'saves ~9k tok/request · <b>transcript kept</b>', ago: '11m ago', status: 'pending', ph: 'Add a note for governor' },
+    { id: 'h1', agent: 'orchestrator', title: "Add 'scraper' agent for docs crawling", ago: '1h ago', status: 'Accepted', seq: 100 },
+    { id: 'h2', agent: 'governor', title: 'Raise tester handoff threshold to 240k', ago: '2h ago', status: 'Accepted', seq: 99 },
+    { id: 'h3', agent: 'tester', title: 'Bash: npm test -- --run', ago: '2h ago', status: 'Accepted', seq: 98 },
+    { id: 'h4', agent: 'orchestrator', title: "Create 'ops' agent for deploy scripts", ago: '3h ago', status: 'Vetoed', comment: 'Deploys stay manual for now.', seq: 97 },
+    { id: 'h5', agent: 'tester', title: 'Bash: git push --force origin main', ago: '3h ago', status: 'Vetoed', comment: 'Never force-push main.', seq: 96 },
+    { id: 'h6', agent: 'governor', title: 'Switch researcher to opus-5.5', ago: '5h ago', status: 'Vetoed', comment: 'Too costly for a literature pass.', seq: 95 },
+    { id: 'h7', agent: 'orchestrator', title: "Create 'linter' agent", ago: '6h ago', status: 'Accepted', comment: 'Fine. Keep it on haiku-5.5.', seq: 94 }
+  ];
+  function reqById(id) { return REQS.filter(function (r) { return r.id === id; })[0]; }
+  function pendCount(agent) { return REQS.filter(function (r) { return r.agent === agent && r.status === 'pending'; }).length; }
+  /* the amber ! on a sprite marks a tool/command request; suggestions only get the count chip */
+  function bangCount(agent) { return REQS.filter(function (r) { return r.agent === agent && r.status === 'pending' && r.kind === 'request'; }).length; }
+  function shown(r) { return r.status === 'pending' || r.flash; }
+  function bySeq(a, b) { return b.seq - a.seq; }
+
+  function cardHTML(r, where) {
+    var a = AGENTS[r.agent];
+    if (r.flash) {
+      return '<article class="card quiet" data-req="' + r.id + '"><div class="c-done"><div class="cd-m"><div><b>' + r.status + '</b>' + (r.comment ? ' · with comment' : '') + '</div>' +
+        '<div class="cd-s">' + a.name + ': ' + esc(r.title) + '</div></div><span class="cd-r">Moving to ' + (where === 'inbox' ? 'History' : 'Past') + '</span></div></article>';
+    }
+    var head = where === 'inbox'
+      ? '<div class="c-head">' + sprite(a.spr, 's32 ' + a.state) + '<span class="c-who">' + a.name + '</span><span class="c-verb">' + (r.kind === 'request' ? 'requests' : 'suggests') + '</span><span class="c-time">' + r.ago + '</span></div>'
+      : '<div class="c-head"><span class="c-who">' + (r.kind === 'request' ? 'Request' : 'Suggestion') + '</span><span class="c-time">' + r.ago + '</span></div>';
+    return '<article class="card pending" data-req="' + r.id + '">' + head +
+      '<div class="c-title">' + (r.pill ? '<span class="tool-pill">' + r.pill + '</span>' : '') + esc(r.title) + '</div>' +
+      (r.cmd ? '<pre class="cmd"><i>$ </i>' + esc(r.cmd) + '</pre>' : '') +
+      (r.meta ? '<div class="c-meta">' + r.meta + '</div>' : '') +
+      (r.why ? '<p class="c-why">' + esc(r.why) + '</p>' : '') +
+      (r.cost ? '<div class="cost">' + r.cost + '</div>' : '') +
+      (r.note ? '<div class="c-note"><span class="sdot work"></span>' + esc(r.note) + '</div>' : '') +
+      '<button class="link-btn add-c js-addc" data-req="' + r.id + '">' + (r.open ? '− remove comment' : '+ add comment') + '</button>' +
+      '<div class="c-comment"' + (r.open ? '' : ' hidden') + '><textarea data-req="' + r.id + '" placeholder="' + esc(r.ph || 'Add a comment') + '">' + esc(r.draft || '') + '</textarea></div>' +
+      '<div class="c-actions"><button class="btn primary js-res" data-res="Accepted">Accept</button><button class="btn ghost js-res" data-res="Vetoed">Veto</button></div>' +
+      '</article>';
+  }
+
+  function renderInbox() {
+    $('#in-reqs').innerHTML = REQS.filter(shown).map(function (r) { return cardHTML(r, 'inbox'); }).join('');
+  }
+  function renderHistory() {
+    $('#hist-l').innerHTML = REQS.filter(function (r) { return r.status !== 'pending' && !r.flash; }).sort(bySeq).map(function (r) {
+      var a = AGENTS[r.agent];
+      return '<div class="hrow">' + sprite(a.spr, 's16') + '<div style="min-width:0"><div class="h-t">' + esc(r.title) + '</div><div class="h-s">' + a.name + ' · ' + r.ago + (r.comment ? ' · with comment' : '') + '</div></div>' +
+        '<span class="tag' + (r.status === 'Vetoed' ? ' no' : '') + '">' + r.status + '</span></div>';
+    }).join('');
+  }
+  function renderPanelReqs() {
+    if (!current) return;
+    var a = AGENTS[current];
+    var pend = REQS.filter(function (r) { return r.agent === current && shown(r); });
+    var past = REQS.filter(function (r) { return r.agent === current && r.status !== 'pending' && !r.flash; }).sort(bySeq);
+    $('#rq-pn').textContent = pendCount(current);
+    $('#rq-hn').textContent = past.length;
+    $('#rq-pending').innerHTML = pend.length ? pend.map(function (r) { return cardHTML(r, 'panel'); }).join('') : '<div class="rq-empty">Nothing pending. ' + esc(a.name) + ' has no open requests.</div>';
+    $('#rq-past').innerHTML = past.length ? '<div class="rq-past">' + past.map(function (r) {
+      return '<div class="rp"><div class="rp-top"><div class="rp-t">' + esc(r.title) + '</div><span class="tag' + (r.status === 'Vetoed' ? ' no' : '') + '">' + r.status + '</span></div>' +
+        '<div class="rp-s">' + r.ago + '</div>' + (r.comment ? '<div class="rp-c"><b>You:</b> ' + esc(r.comment) + '</div>' : '') + '</div>';
+    }).join('') + '</div>' : '<div class="rq-empty">No past requests.</div>';
+  }
+  function updateCounts() {
+    var total = REQS.filter(function (r) { return r.status === 'pending'; }).length;
+    var handled = REQS.filter(function (r) { return r.status !== 'pending'; }).length;
+    var b = $('#badge'); b.textContent = total; b.hidden = total === 0;
+    $('#hist-n').textContent = handled;
+    var rc = $('#req-count'); rc.innerHTML = '<b>' + total + '</b> request' + (total === 1 ? '' : 's'); rc.classList.toggle('amb', total > 0);
+    $$('.node').forEach(function (n) {
+      var c = pendCount(n.dataset.agent), chip = $('.rq-chip', n);
+      chip.hidden = c === 0; chip.textContent = c + ' request' + (c === 1 ? '' : 's');
+      $('.sw', n).classList.toggle('req', bangCount(n.dataset.agent) > 0);
+    });
+    if (current) {
+      var cc = pendCount(current), cnt = $('#req-cnt');
+      cnt.hidden = cc === 0; cnt.textContent = cc;
+      $('#ph-sw').classList.toggle('req', bangCount(current) > 0);
+    }
+  }
+  function renderAll() { renderInbox(); renderHistory(); renderPanelReqs(); updateCounts(); }
+
+  function toggleComment(id, from) {
+    var r = reqById(id); r.open = !r.open; if (!r.open) r.draft = '';
+    renderInbox(); renderPanelReqs();
+    if (r.open) {
+      var scope = from && from.closest('#panel') ? $('#panel') : $('#inlist');
+      var ta = $('textarea[data-req="' + id + '"]', scope); if (ta) ta.focus();
+    }
+  }
+  function resolve(id, res) {
+    var r = reqById(id); if (!r || r.status !== 'pending') return;
+    r.comment = (r.draft || '').trim(); r.status = res; r.flash = true; r.seq = ++seq; r.ago = 'just now'; r.open = false;
+    renderAll();
+    setTimeout(function () { $$('[data-req="' + id + '"].card').forEach(function (c) { c.classList.add('leaving'); }); }, 1300);
+    setTimeout(function () { r.flash = false; renderAll(); }, 1600);
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target, el;
+    if ((el = t.closest('.js-addc'))) { toggleComment(el.dataset.req, el); return; }
+    if ((el = t.closest('.js-res'))) { resolve(el.closest('.card').dataset.req, el.dataset.res); return; }
+    if ((el = t.closest('.js-think'))) { el.classList.toggle('open'); el.nextElementSibling.hidden = !el.classList.contains('open'); return; }
+    if ((el = t.closest('.js-tool'))) { el.parentNode.classList.toggle('open'); return; }
+    if ((el = t.closest('.js-viewgen'))) { setGen(false); viewGen(+el.dataset.n); return; }
+    if (!$('#genpop').hidden && !t.closest('#genpop') && !t.closest('#gen-btn')) setGen(false);
+  });
+  document.addEventListener('input', function (e) {
+    var ta = e.target; if (!ta.matches || !ta.matches('.c-comment textarea')) return;
+    var r = reqById(ta.dataset.req); r.draft = ta.value;
+    $$('textarea[data-req="' + r.id + '"]').forEach(function (o) { if (o !== ta) o.value = ta.value; });
+  });
+
+  /* ---------- slide-over ---------- */
+  function fmtK(n) { return n.toFixed(1) + 'k'; }
+
+  function openAgent(id, tab) {
+    var a = AGENTS[id]; if (!a) return;
+    current = id; viewing = null; setGen(false);
+    var fin = !!a.finished;
+    $('#ph-use').setAttribute('href', '#spr-' + a.spr);
+    $('#ph-sw').className = 'sw s48 ' + a.state;
+    $('#ph-name').textContent = a.name;
+    $('#gen-btn').textContent = 'gen ' + a.gen;
+    $('#ph-model').textContent = a.model;
+    $('#ph-dot').className = 'sdot ' + a.dot; $('#ph-dot').hidden = fin; $('#ph-check').toggleAttribute('hidden', !fin);
+    $('#ph-status').textContent = a.status;
+    $('#ph-ctx').textContent = fmtK(a.ctx);
+    $('#ph-handoff').textContent = a.handoff + 'k';
+    $('#ph-pct').textContent = Math.round(a.ctx / a.handoff * 100) + '%';
+    $('#ph-bar').style.width = (a.ctx / a.handoff * 100) + '%';
+    $('#ph-total').textContent = a.total; $('#ph-gen').textContent = a.thisGen;
+    $('#set-model').value = a.opt;
+    $('#set-model-id').textContent = a.id;
+    $('#set-handoff').value = a.handoff; $('#set-hv').textContent = a.handoff + 'k';
+    $('#composer-ta').placeholder = 'Message ' + a.name + '…';
+    $('#cb-meta').textContent = a.model + ' · high · lean';
+    renderGenPop(a);
+    renderChat();
+    renderPanelReqs(); updateCounts();
+    $$('.node').forEach(function (n) { n.classList.toggle('selected', n.dataset.agent === id); });
+    $$('.fin').forEach(function (n) { n.classList.toggle('selected', n.dataset.open === id); });
+    app.classList.add('has-panel');
+    setTab(tab || tabNow);
+  }
+
+  /* chat body: orchestrator has the full transcript, finished agents a short read-only one, the rest a stub */
+  function renderChat() {
+    var a = AGENTS[current], orch = current === 'orchestrator' && !viewing, gen = $('#chat-generic');
+    $('#chat-orch').hidden = !orch; gen.hidden = orch;
+    if (!orch) {
+      if (viewing) {
+        var g = a.chain[viewing - 1], nxt = viewing + 1;
+        gen.innerHTML = tUser(g.start, 'Continue from the previous handoff summary.') +
+          tAgent(a, g.start, tText('Gen ' + viewing + ' ran ' + g.start + ' → ' + g.end + ' and handed off at ' + g.ctx + ' ctx. The summary it wrote is what gen ' + nxt + ' started from.')) +
+          tFin('Handed off ' + g.end + ' · ' + g.ctx + ' ctx');
+      } else if (a.tx) {
+        gen.innerHTML = a.tx();
+      } else {
+        gen.innerHTML = '<div class="msg">' + sprite(a.spr, 's32 ' + a.state) + '<div><div class="msg-name">' + a.name + ' <span class="mono">now</span></div><p class="msg-text">' + a.msg + '</p></div></div>';
+      }
+    }
+    var ro = !!(a.finished || viewing);
+    $('#composer').hidden = ro; $('#ro-bar').hidden = !ro;
+    $('#ro-text').textContent = viewing ? 'Viewing gen ' + viewing + ' transcript · read-only' : 'Finished · transcript is read-only';
+    $('#ro-back').hidden = !viewing;
+    scrollChat();
+  }
+  function viewGen(n) {
+    var a = AGENTS[current], g = a.chain[n - 1];
+    if (!g.end) { viewing = null; } else { viewing = n; }
+    renderChat(); setTab('chat');
+  }
+  $('#ro-back').addEventListener('click', function () { viewing = null; renderChat(); });
+
+  /* generation badge + handoff chain popover */
+  function renderGenPop(a) {
+    $('#gp-rows').innerHTML = a.chain.map(function (g) {
+      var m, s, cur = !g.end && !g.fin;
+      if (g.end) { m = g.start + ' → ' + g.end; s = 'handed off at ' + g.ctx + ' ctx'; }
+      else if (g.fin) { m = g.start + ' → ' + g.fin; s = 'finished'; }
+      else { m = 'since ' + g.start; s = 'current · ' + g.cur + ' ctx now'; }
+      return '<div class="gp-row' + (cur ? ' cur' : '') + '"><span class="gp-n">gen ' + g.n + '</span><div><div class="gp-m">' + m + '</div><div class="gp-s">' + s + '</div></div>' +
+        '<button class="gp-l js-viewgen" data-n="' + g.n + '">view transcript</button></div>';
+    }).join('');
+  }
+  function setGen(open) { $('#genpop').hidden = !open; $('#gen-btn').setAttribute('aria-expanded', open); }
+  $('#gen-btn').addEventListener('click', function (e) { e.stopPropagation(); setGen($('#genpop').hidden); });
+
+  function scrollChat() { var t = $('#transcript'); t.scrollTop = t.scrollHeight; }
+  function closePanel() {
+    app.classList.remove('has-panel'); setGen(false);
+    $$('.node, .fin').forEach(function (n) { n.classList.remove('selected'); });
+    current = null;
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+
+  /* graph nodes and any element carrying data-open open the panel */
+  $$('.node').forEach(function (n) {
+    n.addEventListener('click', function () { current === n.dataset.agent ? closePanel() : openAgent(n.dataset.agent); });
+  });
+  $$('[data-open]').forEach(function (el) {
+    el.addEventListener('click', function (e) {
+      if (e.target.closest('.x')) return;
+      openAgent(el.dataset.open);
+    });
+  });
+  $('#p-close').addEventListener('click', closePanel);
+
+  /* slide-over tabs */
+  function setTab(name, noHash) {
+    tabNow = name;
+    $$('.p-tab').forEach(function (x) { x.classList.toggle('on', x.dataset.tab === name); });
+    $$('.pane').forEach(function (p) { p.hidden = p.dataset.pane !== name; });
+    if (name === 'chat') scrollChat();
+    if (current) history.replaceState(null, '', '#agent=' + current + (name !== 'chat' ? '&tab=' + name : ''));
+  }
+  $$('.p-tab').forEach(function (t) { t.addEventListener('click', function () { setTab(t.dataset.tab); }); });
+
+  /* generic segmented controls and toggles */
+  $$('.seg').forEach(function (seg) {
+    seg.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      $$('button', seg).forEach(function (x) { x.classList.toggle('on', x === b); });
+    });
+  });
+  $$('.tg').forEach(function (t) {
+    t.addEventListener('click', function () { var on = t.classList.toggle('on'); t.setAttribute('aria-checked', on); });
+  });
+  function countMcp() { $$('.set-sec .set-l .h.mono').forEach(function (el) { if (/of 4 on/.test(el.textContent)) el.textContent = $$('.mcp .tg.on').length + ' of 4 on'; }); }
+  $$('.mcp .tg').forEach(function (t) { t.addEventListener('click', countMcp); });
+
+  /* settings: handoff slider, lean hints, system prompt counter */
+  $('#set-handoff').addEventListener('input', function (e) {
+    var v = e.target.value; $('#set-hv').textContent = v + 'k'; $('#ph-handoff').textContent = v + 'k';
+    var a = AGENTS[current]; if (a) { a.handoff = +v; $('#ph-pct').textContent = Math.round(a.ctx / v * 100) + '%'; $('#ph-bar').style.width = (a.ctx / v * 100) + '%'; }
+  });
+  function leanSelect(v) {
+    $$('#lean-seg button').forEach(function (b) { b.classList.toggle('on', b.dataset.v === v); });
+    $$('#lean-hints .hint').forEach(function (h) { h.classList.toggle('on', h.dataset.v === v); });
+  }
+  $$('#lean-seg button').forEach(function (b) { b.addEventListener('click', function () { leanSelect(b.dataset.v); }); });
+  $$('#lean-hints .hint').forEach(function (h) { h.addEventListener('click', function () { leanSelect(h.dataset.v); }); });
+  $('#set-model').addEventListener('change', function (e) { $('#set-model-id').textContent = 'claude-' + e.target.value.toLowerCase().replace(' ', '-').replace('.', '-'); });
+  $('#sp').addEventListener('input', function (e) { var n = e.target.value.length; $('#sp-n').textContent = n + ' chars · ~' + Math.round(n / 4) + ' tok'; });
+
+  /* ---------- inbox extras ---------- */
+  $$('.js-expand').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var card = b.closest('.card'); card.classList.toggle('open');
+      b.classList.toggle('open'); card.querySelector('.q-why').hidden = !card.classList.contains('open');
+    });
+  });
+  $('#hist-t').addEventListener('click', function () {
+    var h = $('#hist'); h.classList.toggle('open'); $('.hist-l', h).hidden = !h.classList.contains('open');
+    if (h.classList.contains('open')) h.scrollIntoView({ block: 'nearest' });
+  });
+
+  /* ---------- completed shelf ---------- */
+  $('#shelf-t').addEventListener('click', function () {
+    var s = $('#shelf'), open = !s.classList.contains('open');
+    s.classList.toggle('open', open); $('#shelf-l').hidden = !open; $('#shelf-t').setAttribute('aria-expanded', open);
+  });
+
+  /* ---------- zoom ---------- */
+  var z = 1, stage = $('#stage');
+  function setZoom(v) { z = Math.max(0.5, Math.min(1.6, Math.round(v * 10) / 10)); stage.style.setProperty('--z', z); $('#z-pct').textContent = Math.round(z * 100) + '%'; }
+  $('#z-in').addEventListener('click', function () { setZoom(z + 0.1); });
+  $('#z-out').addEventListener('click', function () { setZoom(z - 0.1); });
+  $('#z-pct').addEventListener('click', function () { setZoom(1); });
+  $('#z-fit').addEventListener('click', function () { setZoom(1); });
+
+  /* ---------- usage popover ---------- */
+  var pop = $('#pop'), popBtn = $('#pop-btn');
+  function setPop(open) { pop.hidden = !open; popBtn.classList.toggle('open', open); popBtn.setAttribute('aria-expanded', open); }
+  popBtn.addEventListener('click', function (e) { e.stopPropagation(); setPop(pop.hidden); });
+  document.addEventListener('click', function (e) { if (!pop.hidden && !e.target.closest('#pop')) setPop(false); });
+
+  /* ---------- keyboard + hash ---------- */
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { if (!$('#genpop').hidden) setGen(false); else if (!pop.hidden) setPop(false); else if (current) closePanel(); }
+  });
+  function fromHash() {
+    var m = /agent=([a-z]+)/.exec(location.hash), t = /tab=([a-z]+)/.exec(location.hash);
+    if (m && AGENTS[m[1]]) openAgent(m[1], t && $('.p-tab[data-tab="' + t[1] + '"]') ? t[1] : 'chat');
+    else if (current) { app.classList.remove('has-panel'); $$('.node, .fin').forEach(function (n) { n.classList.remove('selected'); }); current = null; }
+  }
+  window.addEventListener('hashchange', fromHash);
+  renderAll();
+  fromHash();
+})();
+</script>
+</body>
+</html>

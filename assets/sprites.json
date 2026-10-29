@@ -1,0 +1,20 @@
+[
+  { "id": "wizard",    "file": "sprites/wizard.png",    "tags": ["wizard", "planner", "lead", "orchestrator", "architect", "magic"], "label": "Wizard" },
+  { "id": "sage",      "file": "sprites/sage.png",      "tags": ["elder", "advisor", "governor", "reviewer", "wise", "lead"], "label": "Sage" },
+  { "id": "paladin",   "file": "sprites/paladin.png",   "tags": ["knight", "guard", "governor", "reviewer", "security", "lead"], "label": "Paladin" },
+  { "id": "knight",    "file": "sprites/knight.png",    "tags": ["knight", "armor", "worker", "backend", "refactor", "tank"], "label": "Knight" },
+  { "id": "squire",    "file": "sprites/squire.png",    "tags": ["soldier", "junior", "worker", "tester", "qa", "helper"], "label": "Squire" },
+  { "id": "villager",  "file": "sprites/villager.png",  "tags": ["person", "worker", "generalist", "coder", "helper"], "label": "Villager" },
+  { "id": "monk",      "file": "sprites/monk.png",      "tags": ["bald", "calm", "worker", "docs", "writer", "cleanup"], "label": "Monk" },
+  { "id": "barbarian", "file": "sprites/barbarian.png", "tags": ["fighter", "strong", "worker", "build", "heavy", "migration"], "label": "Barbarian" },
+  { "id": "viking",    "file": "sprites/viking.png",    "tags": ["warrior", "horned", "worker", "devops", "infrastructure", "deploy"], "label": "Viking" },
+  { "id": "sorceress", "file": "sprites/sorceress.png", "tags": ["woman", "mage", "worker", "designer", "frontend", "ui"], "label": "Sorceress" },
+  { "id": "ranger",    "file": "sprites/ranger.png",    "tags": ["scout", "archer", "worker", "researcher", "explorer", "search"], "label": "Ranger" },
+  { "id": "hermit",    "file": "sprites/hermit.png",    "tags": ["hooded", "mystic", "worker", "analyst", "data", "deep-work"], "label": "Hermit" },
+  { "id": "ogre",      "file": "sprites/ogre.png",      "tags": ["cyclops", "monster", "worker", "heavy", "bulk", "batch"], "label": "Ogre" },
+  { "id": "demon",     "file": "sprites/demon.png",     "tags": ["red", "monster", "worker", "debugger", "bugs", "fixer"], "label": "Demon" },
+  { "id": "slime",     "file": "sprites/slime.png",     "tags": ["green", "creature", "worker", "small", "prototype", "quick"], "label": "Slime" },
+  { "id": "bat",       "file": "sprites/bat.png",       "tags": ["creature", "flying", "worker", "monitor", "watcher", "fast"], "label": "Bat" },
+  { "id": "ghost",     "file": "sprites/ghost.png",     "tags": ["spirit", "worker", "observer", "logs", "audit", "quiet"], "label": "Ghost" },
+  { "id": "spider",    "file": "sprites/spider.png",    "tags": ["creature", "worker", "crawler", "scraper", "web", "network"], "label": "Spider" }
+]

@@ -1,0 +1,58 @@
+/* Design tokens, taken from docs/mockups/main-screen.html. Change the mockup first, then this file. */
+:root {
+  color-scheme: dark;
+
+  /* colour */
+  --bg: #16171a;
+  --panel: #1e2024;
+  --raised: #24262b;
+  --border: #2c2f35;
+  --border-hi: #3b3e45;
+  --text: #e8e6e1;
+  --muted: #8a8d93;
+  --accent: #e0a84a;
+  --accent-hi: #ecb85f;
+  --accent-bg: rgba(224, 168, 74, 0.1);
+  --accent-line: rgba(224, 168, 74, 0.38);
+  --on-accent: #1a1405;
+  --success: #6cc49a;
+  --danger: #e06c5f;
+
+  /* fonts (self-hosted via @fontsource) */
+  --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  /* font sizes */
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-xs2: 11.5px;
+  --fs-sm: 12px;
+  --fs-sm2: 12.5px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+
+  /* spacing */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 10px;
+  --sp-6: 12px;
+  --sp-7: 14px;
+  --sp-8: 16px;
+  --sp-9: 20px;
+
+  /* radius */
+  --r-xs: 3px;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-tab: 7px;
+  --r-pill: 9px;
+
+  /* layout */
+  --h-tabbar: 40px;
+  --h-usage: 32px;
+  --w-inbox: 340px;
+  --w-panel: 520px;
+}
