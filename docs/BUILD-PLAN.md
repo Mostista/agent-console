@@ -110,6 +110,32 @@ Mode-specific flags:
 
 Each schedule becomes a Windows Task Scheduler entry (`schtasks`) that runs `node server/dist/run-scheduled.js <id>`. The run works even when the app is closed, writes to the same SQLite file, and shows up in the app next time it's opened.
 
+### 2.6 Research-driven defaults (added 2026-10-30)
+
+These come from the two Opus reports: [opus-context/REPORT.md](research/opus-context/REPORT.md) and [opus-overhead/REPORT.md](research/opus-overhead/REPORT.md).
+- **In phase 1 already:**
+  - The read-guard hook runs on every Lean and Ultra-lean agent. It cut uncached tokens by 24% with quality held.
+  - `--disable-slash-commands` is dropped, so `/compact` works again.
+  - The default handoff is 100K, with auto-compact as a backstop at 300K.
+- **Role defaults (phase 5).** Supersedes the "Balanced" defaults in §2.4.
+
+  | Role | Model and effort | Tools | Other |
+  |---|---|---|---|
+  | Workers | Haiku 5.5, medium | Lean | spec-audit line; 5m cache TTL (`CLAUDE_CODE_PROMPT_CACHE_TTL=5m`); handoff at about 85K (Haiku bills 5x above 100K) |
+  | Orchestrator | Opus 5.5, medium | Lean, limited to `Read,Glob,Grep` + console-mcp | 1h TTL |
+  | Governor | Haiku 5.5, low | `--tools ""` | short `--system-prompt`, `--setting-sources ""`, a fresh process per review |
+
+  Workers cost about 85% less than Sonnet at list price, with equal quality on the tests. This holds only if Max weights usage like price, which hasn't been proven.
+- **Optional "quality" toggle per worker:** a Sonnet review pass at the end, costing 0.41–0.71x of Sonnet alone. Escalating to Sonnet when only the visible tests fail misses spec errors, so it's a safety net only.
+- **Prompt changes:**
+  - Use only the *scope* part of the stop/scope snippet. The "keep working" paragraph raises cost at medium effort.
+  - Ultra-lean uses the v2 prompt from the overhead report.
+- **Never use `total_cost_usd`:** the CLI reports Haiku 5.5's price wrong. The console keeps its own price table, and spawn-cost estimates and cost-weighted usage come from it.
+- **Handoff instead of a cold resume:** resuming an idle agent after its cache expires cost 33x a warm resume. Hand off instead, from about 20–30K of context.
+- **Orchestrator guidance:** split work into agents only when the pieces are independent. Coupled work cost about 1.9x when split.
+- **Output filter:** a PreToolUse wrapper, opt-in, because a PostToolUse filter misses failing commands.
+- **User skills in Lean are not a cost:** checked 2026-10-30. Restricting `--tools` already drops the skill listing.
+
 ---
 
 ## 3. Build order

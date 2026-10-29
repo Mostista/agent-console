@@ -1,0 +1,26 @@
+{
+  "shop-bugs": {
+    "dir": "tasks/shop-bugs",
+    "ref": "base",
+    "hidden": "shop-bugs.hidden.test.js",
+    "prompt": "Customers report wrong totals, wrong shipping zones and wrong refund limits in this shop library, and the test suite (`node --test`) is failing. Find and fix the bugs in the source code under src/ (do not modify the existing tests) so that the whole suite passes. The comments at the top of each module describe the intended behaviour. Reply with a short summary of each bug you fixed."
+  },
+  "probe": {
+    "dir": "tasks/shop-bugs",
+    "ref": "base",
+    "hidden": "shop-bugs.hidden.test.js",
+    "prompt": "Run `node --test` exactly once with the Bash tool. Then reply with: (1) the exact final line of the tool output you received, verbatim, and (2) how many lines that output had. Do nothing else."
+  },
+  "probe-read": {
+    "dir": "tasks/shop-bugs",
+    "ref": "base",
+    "hidden": "shop-bugs.hidden.test.js",
+    "prompt": "Use the Read tool (not Bash) to read src/data/regions.js. Then reply with: (1) how many lines the file has, (2) the exact text of line 690, (3) whether you were shown any note about the file being cut short. Be brief."
+  },
+  "fleet-bugs": {
+    "dir": "tasks/fleet-bugs",
+    "ref": "fleet-base",
+    "hidden": "fleet-bugs.hidden.test.js",
+    "prompt": "Customers of this car-rental library report wrong prices: back-to-back bookings, rental day counting, late-return fees, taxes on the invoice and loyalty point redemption all look off, and the test suite (`node --test`) is failing. Find and fix the bugs in the source code under src/ (do not modify the existing tests) so that the whole suite passes. The comments at the top of each module describe the intended behaviour. Reply with a short summary of each bug you fixed."
+  }
+}
