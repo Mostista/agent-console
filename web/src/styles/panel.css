@@ -110,8 +110,14 @@
   border-radius: 50%;
   flex: none;
 }
+.p-sub .st {
+  color: var(--text);
+}
 .p-sub .st-err {
   color: var(--danger);
+}
+.p-sub .st-wait {
+  color: var(--accent);
 }
 .p-act {
   display: flex;

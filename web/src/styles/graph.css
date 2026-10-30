@@ -112,6 +112,9 @@
 .n-status .st.bad {
   color: var(--danger);
 }
+.n-status .st.wait {
+  color: var(--accent);
+}
 .n-detail {
   min-width: 0;
   overflow: hidden;

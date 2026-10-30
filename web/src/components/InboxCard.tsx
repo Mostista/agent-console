@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { InboxDecision, InboxItem } from '@console/shared';
 import { isBusy } from '../lib/agentView';
-import { decisionButtons, kindNoun, kindVerb, relativeTime, statusTag } from '../lib/inbox';
+import { answeredStatus, decisionButtons, kindNoun, kindVerb, relativeTime, statusTag } from '../lib/inbox';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
 import { Sprite } from './Sprite';
@@ -16,6 +16,7 @@ interface Props {
 export function InboxCard({ item, where }: Props) {
   const agent = useStore((s) => s.agents[item.agentId]);
   const flashing = useStore((s) => s.flash[item.id] === true);
+  const optimistic = useStore((s) => s.answering[item.id]);
   const resolve = useStore((s) => s.resolveInbox);
   const retry = useStore((s) => s.retryDelivery);
   const now = useNow();
@@ -59,17 +60,19 @@ export function InboxCard({ item, where }: Props) {
     );
   }
 
-  // Just answered: a compact confirmation, then the card moves on to History / Past.
-  if (item.status !== 'pending') {
+  // Answered, or answered here and not yet confirmed by the server: a compact confirmation, then the card moves on to History / Past.
+  // The server's update and the answer shown here are the same card, so whichever arrives first only fills it in.
+  const answered = item.status !== 'pending' ? { status: item.status, comment: item.comment } : optimistic ? { status: answeredStatus(optimistic.decision), comment: optimistic.comment } : null;
+  if (answered) {
     if (!flashing) return null;
-    const tag = statusTag(item);
+    const tag = statusTag({ status: answered.status, kind: item.kind });
     return (
       <article className="card quiet resolved" data-item={item.id}>
         <div className="c-done">
           <div className="cd-m">
             <div>
               <b>{tag.label}</b>
-              {item.comment ? ' · with comment' : ''}
+              {answered.comment ? ' · with comment' : ''}
             </div>
             <div className="cd-s">
               {name}: {item.title}
