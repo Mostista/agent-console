@@ -41,15 +41,16 @@ const LINK_HINT = 'error: not allowed, you report to no orchestrator; ask the us
  * Who may message whom. Returns null when allowed, else the short reason that goes back to the sender.
  * Nobody messages themselves. Then, by the global policy:
  * - anyone: any other agent
- * - team: an agent and the orchestrator it reports to (both ways), agents that report to the same orchestrator;
- *   a reviewer may message anyone
+ * - team: an agent and the orchestrator it reports to (both ways), agents that report to the same orchestrator,
+ *   orchestrators among themselves (team leads coordinating); a reviewer may message anyone and anyone may message a reviewer
  * - orchestrator: an agent may message only the orchestrator it reports to, and that orchestrator its own workers
  * `agents` resolves "the orchestrator it reports to": a dangling reportsTo (agent retired) counts as no orchestrator.
  */
 export function messageDenial(sender: RoutingAgent, recipient: RoutingAgent, policy: MessagePolicy, agents: readonly RoutingAgent[]): string | null {
   if (sender.id === recipient.id) return 'error: cannot message yourself';
   if (policy === 'anyone') return null;
-  if (policy === 'team' && sender.role === 'reviewer') return null;
+  if (policy === 'team' && (sender.role === 'reviewer' || recipient.role === 'reviewer')) return null;
+  if (policy === 'team' && sender.role === 'orchestrator' && recipient.role === 'orchestrator') return null;
 
   const boss = sender.reportsTo === null ? undefined : agents.find((a) => a.id === sender.reportsTo);
   const toBoss = boss !== undefined && boss.id === recipient.id;
@@ -57,7 +58,7 @@ export function messageDenial(sender: RoutingAgent, recipient: RoutingAgent, pol
   if (toBoss || toMine) return null;
   if (policy === 'team' && boss !== undefined && recipient.reportsTo === boss.id) return null;
 
-  if (sender.role === 'orchestrator') return policy === 'team' ? 'error: not allowed, message only your own team' : 'error: not allowed, message only your own workers';
+  if (sender.role === 'orchestrator') return policy === 'team' ? 'error: not allowed, message only your team, other orchestrators or reviewers' : 'error: not allowed, message only your own workers';
   if (boss === undefined) return LINK_HINT;
-  return policy === 'team' ? 'error: not allowed, message only your team (your orchestrator and its agents)' : 'error: not allowed, message only your orchestrator';
+  return policy === 'team' ? 'error: not allowed, message only your team, orchestrators or reviewers' : 'error: not allowed, message only your orchestrator';
 }

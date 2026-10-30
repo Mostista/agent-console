@@ -133,13 +133,25 @@ describe('messages between agents', () => {
     rt.manager.updateSettings({ messagePolicy: 'team' });
     expect(svc.message(w1, { to: 'tester', text: 'hi' })).toBe('ok'); // same orchestrator
     expect(svc.message(w1, { to: 'loner', text: 'hi' })).toMatch(/^error: not allowed/);
-    expect(svc.message(w1, { to: 'judge', text: 'hi' })).toMatch(/^error: not allowed/); // an unlinked reviewer is not on the team
+    expect(svc.message(w1, { to: 'judge', text: 'hi' })).toBe('ok'); // anyone may message a reviewer
     expect(svc.message(free, { to: 'boss', text: 'hi' })).toMatch(/Reports to/);
     expect(svc.message(rev, { to: 'loner', text: 'hi' })).toBe('ok'); // reviewer: anyone
     expect(svc.message(orch, { to: 'loner', text: 'hi' })).toMatch(/^error: not allowed/); // not on its team
     expect(svc.message(w2, { to: 'nobody', text: 'hi' })).toMatch(/^error: no agent/);
     expect(svc.message(w2, { to: 'tester', text: 'hi' })).toMatch(/yourself/);
     expect(svc.message(w2, { to: 'boss', text: ' ' })).toMatch(/text is required/);
+  });
+
+  it('changing the message policy does not make a running agent outdated (no restart, no cache loss)', async () => {
+    const { rt, w1 } = team();
+    rt.manager.sendMessage(w1, 'x');
+    await until(() => rt.manager.getAgent(w1).status.state === 'waiting');
+    const base = rt.manager.updateAgent(w1, { name: 'scraper' }).appliesOnNextMessage;
+    expect(base).toBe(false);
+    for (const policy of ['team', 'orchestrator', 'anyone'] as const) {
+      rt.manager.updateSettings({ messagePolicy: policy });
+      expect(rt.manager.updateAgent(w1, { name: 'scraper' }).appliesOnNextMessage).toBe(false);
+    }
   });
 
   it('defaults to anyone, and follows the orchestrator-only policy', () => {

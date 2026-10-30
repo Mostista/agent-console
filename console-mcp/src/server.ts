@@ -41,7 +41,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'message',
-    description: 'Message another agent by name or id. The user limits who you may message.',
+    description: 'Message another agent by name or id. Who you may message is set by the user; a refusal says why.',
     inputSchema: { type: 'object', properties: { to: str, text: str }, required: ['to', 'text'] },
   },
   {
