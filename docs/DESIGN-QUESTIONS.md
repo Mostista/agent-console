@@ -261,3 +261,10 @@ The lead resolves entries and updates the mockup.
 - What I did meanwhile (closest mockup pattern): Both set the same per-agent paused state, so every paused agent shows the Paused node and the composer Resume button. Pause all in the usage bar also stops running work (as before). A message you send to any agent ends a usage-bar pause for everyone. A message to an agent you paused from the menu is held until you resume it. Held messages are delivered in order.
 - Options I see: a "Resume all" button in the usage bar while a pause-all is on (the canvas menu already has Resume all).
 - Status: open
+
+### Movable inbox, Requests button, purpose-first approval cards
+- Phase / file: phase 3 fix / InboxColumn.tsx, InboxCard.tsx, GraphView.tsx, inbox.css
+- What the mockup doesn't cover: A draggable or collapsible inbox, a clickable "N requests" item in the stats line, and permission cards that lead with the agent's description instead of the command.
+- What I did meanwhile (closest mockup pattern): The inbox keeps the mockup's docked column by default and is still drawn from the same card and header rules. Dragging the header (six quiet dots at its left, grab cursor) floats it as a card with the menu's border, radius and shadow, and it snaps to the nearest side on release; dropping it at the top edge docks it again. A small chevron in the header collapses it to the header alone. "N requests" in the stats line is plain mono text like its neighbours: dimmed at zero, --accent when something waits, a --raised hover. After a click the inbox gets a 1.4 s --accent inset ring. Permission cards show the tool pill and a muted "agent's description" label (or "summary of the command" when the console derived the line), the purpose in the card's title style, and the command behind a "Show command" link-button that reuses the existing .cmd block.
+- Options I see: a count badge on the collapsed inbox header that pulses when a new blocking request arrives; a "Resume docked" menu item instead of drop-at-the-top-edge.
+- Status: open

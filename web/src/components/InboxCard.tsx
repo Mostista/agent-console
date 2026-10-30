@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import type { InboxDecision, InboxItem } from '@console/shared';
 import { isBusy } from '../lib/agentView';
-import { answeredStatus, decisionButtons, kindNoun, kindVerb, relativeTime, statusTag } from '../lib/inbox';
+import { answeredStatus, decisionButtons, kindNoun, kindVerb, relativeTime, requestPurpose, statusTag } from '../lib/inbox';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
+import { Icon } from './Icon';
 import { Sprite } from './Sprite';
 
 interface Props {
@@ -21,6 +22,7 @@ export function InboxCard({ item, where }: Props) {
   const retry = useStore((s) => s.retryDelivery);
   const now = useNow();
   const [open, setOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState<InboxDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +99,8 @@ export function InboxCard({ item, where }: Props) {
     }
   };
   const isBash = item.tool === 'Bash';
+  const purpose = requestPurpose(item);
+  const cmdId = `cmd-${item.id}`;
 
   return (
     <article className="card pending" data-item={item.id} data-blocking={item.blocking || undefined}>
@@ -113,26 +117,42 @@ export function InboxCard({ item, where }: Props) {
           <span className="c-time">{relativeTime(item.createdAt, now)}</span>
         </div>
       )}
-      <div className="c-title">
-        {item.tool && item.title === item.tool ? <span className="tool-pill">{item.tool}</span> : item.title}
-      </div>
-      {item.longInput && (
-        <div className="c-long" role="alert">
-          Long command, read carefully. The middle is cut; the start and the end are shown.
-        </div>
+      {item.tool ? (
+        <>
+          {/* Purpose first: what the command is for. The label says whose words these are; the tool stays visible. */}
+          <div className="c-tool">
+            <span className="tool-pill">{item.tool}</span>
+            <span className="c-says-l">{purpose.byAgent ? "agent's description" : 'summary of the command'}</span>
+          </div>
+          <div className="c-title c-purpose" data-purpose={purpose.byAgent ? 'agent' : 'derived'}>
+            {purpose.text}
+          </div>
+          {item.longInput && (
+            <div className="c-long" role="alert">
+              Long command, read carefully. The middle is cut; the start and the end are shown.
+            </div>
+          )}
+          {item.detail && (
+            <>
+              <button type="button" className="link-btn show-cmd" aria-expanded={cmdOpen} aria-controls={cmdId} onClick={() => setCmdOpen((o) => !o)}>
+                <Icon name="chev" />
+                {cmdOpen ? 'Hide command' : 'Show command'}
+              </button>
+              {cmdOpen && (
+                <pre id={cmdId} className={`cmd${item.longInput ? ' long' : ''}`}>
+                  {isBash && <i>$ </i>}
+                  {item.detail}
+                </pre>
+              )}
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="c-title">{item.title}</div>
+          {item.detail && <p className="c-why">{item.detail}</p>}
+        </>
       )}
-      {item.tool && item.detail && (
-        <pre className={`cmd${item.longInput ? ' long' : ''}`}>
-          {isBash && <i>$ </i>}
-          {item.detail}
-        </pre>
-      )}
-      {item.tool && item.agentSays && (
-        <p className="c-says">
-          <span className="c-says-l">agent says:</span> {item.agentSays}
-        </p>
-      )}
-      {!item.tool && item.detail && <p className="c-why">{item.detail}</p>}
       <div className="c-note">
         <span className={`sdot ${item.blocking ? 'wait' : 'work'}`} />
         {item.blocking ? `${name} is waiting for this` : `${name} keeps working while you decide`}

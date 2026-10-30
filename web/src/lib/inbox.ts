@@ -107,6 +107,133 @@ export function statusTag(item: Pick<InboxItem, 'status' | 'kind'> & { deliveryF
   return { label: STATUS_LABEL[item.status], tone };
 }
 
+// ---------- plain-language summary of a tool call ----------
+
+const SUMMARY_MAX = 80;
+
+function oneLine(text: string, max = SUMMARY_MAX): string {
+  const first = text.split('\n').find((l) => l.trim() !== '') ?? '';
+  const flat = first.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+}
+
+/** A field of the tool input as the server shows it in `detail`: JSON when there are several fields, the bare string when there is one. Cut-off JSON is read with a pattern. */
+function inputField(detail: string | null, keys: readonly string[]): string | null {
+  if (detail === null) return null;
+  const text = detail.trim();
+  if (text === '') return null;
+  if (!text.startsWith('{')) return text;
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    for (const k of keys) {
+      const v = parsed[k];
+      if (typeof v === 'string' && v.trim() !== '') return v;
+    }
+  } catch {
+    /* cut in the middle (long input): use the pattern below */
+  }
+  for (const k of keys) {
+    const m = new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
+    if (m?.[1]) return m[1].replace(/\\(.)/g, '$1');
+  }
+  return null;
+}
+
+const FILE_VERBS: Record<string, string> = { Edit: 'Edit', MultiEdit: 'Edit', Write: 'Write', Read: 'Read', NotebookEdit: 'Edit notebook' };
+
+/**
+ * A short one-line "what is this for" for when the agent gave no description of its own: derived from the tool and its input,
+ * for example "Edit web/src/App.tsx" or "Run: mkdir data/bats". About 80 characters at most. It says what will run;
+ * it is not the agent's claim, so the card labels it differently.
+ */
+export function summarizeToolUse(tool: string | null, detail: string | null): string {
+  const name = tool ?? 'tool';
+  if (name === 'Bash') {
+    const cmd = oneLine(detail ?? '');
+    return cmd === '' ? 'Run a command' : oneLine(`Run: ${cmd}`);
+  }
+  const verb = FILE_VERBS[name];
+  if (verb) {
+    const file = inputField(detail, ['file_path', 'notebook_path', 'path']);
+    return file ? oneLine(`${verb} ${file}`) : `${verb} a file`;
+  }
+  if (name === 'Glob' || name === 'Grep') {
+    const q = inputField(detail, ['pattern']);
+    return q ? oneLine(`Search files: ${q}`) : 'Search files';
+  }
+  if (name === 'WebFetch') {
+    const url = inputField(detail, ['url']);
+    return url ? oneLine(`Fetch ${url}`) : 'Fetch a web page';
+  }
+  if (name === 'WebSearch') {
+    const q = inputField(detail, ['query']);
+    return q ? oneLine(`Search the web: ${q}`) : 'Search the web';
+  }
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp) return oneLine(`Use ${mcp[2]} (${mcp[1]})`);
+  const first = detail === null ? '' : oneLine(detail, 60);
+  return first === '' ? `Use ${name}` : oneLine(`Use ${name}: ${first}`);
+}
+
+/** The main line of a permission card. `byAgent` is true when it is the agent's own description; otherwise it is the console's summary of the call. */
+export function requestPurpose(item: Pick<InboxItem, 'tool' | 'detail' | 'agentSays'>): { text: string; byAgent: boolean } {
+  const says = item.agentSays?.trim();
+  if (says) return { text: says, byAgent: true };
+  return { text: summarizeToolUse(item.tool, item.detail), byAgent: false };
+}
+
+// ---------- the inbox's place on screen ----------
+
+export type InboxSide = 'left' | 'right';
+export interface InboxPos {
+  side: InboxSide;
+  /** Pixels from the top of the canvas area. `null` = the default spot: docked full height against the side. */
+  top: number | null;
+}
+export const DEFAULT_INBOX_POS: InboxPos = { side: 'right', top: null };
+/** Space between a floating inbox and the edges (and the agent panel). */
+export const INBOX_GAP = 12;
+
+/** The side whose edge is nearest to the middle of the dragged inbox. */
+export function snapSide(centerX: number, containerWidth: number): InboxSide {
+  return centerX < containerWidth / 2 ? 'left' : 'right';
+}
+
+/** Keeps the inbox inside the container vertically. If it does not fit at all, it sits at the top gap. */
+export function clampTop(top: number, containerHeight: number, height: number, gap = INBOX_GAP): number {
+  return Math.max(gap, Math.min(top, containerHeight - height - gap));
+}
+
+/** A floating inbox is as tall as the area allows, up to this (matches the CSS in inbox.css). */
+export const INBOX_FLOAT_MAX = 620;
+/** Dropped (or nudged) this close to the top, the inbox docks again: full height against its side. */
+export const INBOX_DOCK_SNAP = 20;
+/** One arrow-key nudge of the drag handle. */
+export const INBOX_NUDGE = 32;
+
+/** Height of a floating, expanded inbox in a container of this height. */
+export function floatHeight(containerHeight: number, gap = INBOX_GAP): number {
+  return Math.max(0, Math.min(containerHeight - 2 * gap, INBOX_FLOAT_MAX));
+}
+
+/** Where to leave the inbox after a drop or nudge: `null` (docked) near the top edge, otherwise clamped inside the container. */
+export function settleTop(top: number, containerHeight: number, height: number, gap = INBOX_GAP): number | null {
+  return top <= INBOX_DOCK_SNAP ? null : clampTop(top, containerHeight, height, gap);
+}
+
+/** Reads a stored position. Anything unexpected gives the default. */
+export function parseInboxPos(raw: string | null): InboxPos {
+  if (raw === null) return DEFAULT_INBOX_POS;
+  try {
+    const v = JSON.parse(raw) as { side?: unknown; top?: unknown } | null;
+    if (v?.side !== 'left' && v?.side !== 'right') return DEFAULT_INBOX_POS;
+    const top = typeof v.top === 'number' && Number.isFinite(v.top) && v.top >= 0 ? Math.round(v.top) : null;
+    return { side: v.side, top };
+  } catch {
+    return DEFAULT_INBOX_POS;
+  }
+}
+
 /** "just now", "5m ago", "3h ago", "2d ago". Future or unparsable times read "just now" / empty. */
 export function relativeTime(iso: string | null | undefined, now: number): string {
   if (!iso) return '';
