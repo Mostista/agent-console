@@ -7,7 +7,7 @@ export const PROTOCOL_NOTE =
   '`request` asks for approval, an answer or a decision; it never blocks, so keep working: the reply arrives later as a "[console]" message. ' +
   '`message` writes to another agent by name; replies arrive as "[message from <name>]". ' +
   'Who you may message is set by the user; a refusal says why. ' +
-  'When your whole task is done, call `finish` with a short outcome.';
+  'Call `finish` with a short outcome once your assigned task is fully done.';
 
 /** The role prompt followed by the protocol note (and who the agent reports to, when it has an orchestrator). */
 export function composePrompt(rolePrompt: string, reportsToName: string | null): string {
