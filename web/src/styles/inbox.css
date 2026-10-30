@@ -158,10 +158,10 @@
  * While a panel is open and nothing has published --panel-w, the panel's default width stands in.
  */
 .main.with-inbox.dock-right {
-  grid-template-columns: minmax(0, 1fr) var(--w-inbox);
+  grid-template-columns: minmax(0, 1fr) var(--inbox-w, var(--w-inbox));
 }
 .main.with-inbox.dock-left {
-  grid-template-columns: var(--w-inbox) minmax(0, 1fr);
+  grid-template-columns: var(--inbox-w, var(--w-inbox)) minmax(0, 1fr);
 }
 .main.with-inbox.dock-left > .canvas {
   grid-column: 2;
@@ -169,7 +169,7 @@
 .inbox {
   position: absolute;
   z-index: 12;
-  width: var(--w-inbox);
+  width: var(--inbox-w, var(--w-inbox));
   max-width: 100%;
   display: flex;
   flex-direction: column;
@@ -197,10 +197,10 @@
 }
 /* floating: a card with the same size limits, kept inside the area whatever the window does (the CSS clamp mirrors clampTop) */
 .inbox.float {
-  --in-h: min(calc(100% - 24px), 620px);
+  --in-h: min(calc(100% - 24px), var(--in-ph, 620px));
   height: var(--in-h);
   top: clamp(12px, var(--in-top, 12px), calc(100% - var(--in-h) - 12px));
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid var(--border-hi);
   border-radius: var(--r-lg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -319,6 +319,74 @@
   margin-left: auto;
   font-size: var(--fs-xs2);
   color: var(--muted);
+}
+/* resize handles on the inner edge (facing the middle of the screen) and, when floating, the bottom edge. Same look as the agent panel's .p-resize:
+   a 9px grab strip straddling the border, a 2px --border-hi line on hover / focus, --accent while dragging. */
+.in-resize,
+.in-resize-b {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+}
+.in-resize {
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
+}
+.in-resize.on-left {
+  left: -5px;
+}
+.in-resize.on-right {
+  right: -5px;
+}
+.in-resize-b {
+  left: var(--r-lg);
+  right: var(--r-lg);
+  bottom: -5px;
+  height: 9px;
+  cursor: row-resize;
+}
+.in-resize::after,
+.in-resize-b::after {
+  content: '';
+  position: absolute;
+  background: transparent;
+  transition: background 0.12s;
+}
+.in-resize::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+}
+.in-resize-b::after {
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 2px;
+}
+.in-resize:hover::after,
+.in-resize:focus-visible::after,
+.in-resize-b:hover::after,
+.in-resize-b:focus-visible::after {
+  background: var(--border-hi);
+}
+.in-resize[data-dragging]::after,
+.in-resize-b[data-dragging]::after {
+  background: var(--accent);
+}
+.in-resize:focus-visible,
+.in-resize-b:focus-visible {
+  outline: 0;
+}
+.inbox.dragging .in-resize,
+.inbox.dragging .in-resize-b {
+  pointer-events: none;
+}
+/* the floating card no longer clips its children (the handles straddle the border), so the list rounds its own bottom corners */
+.inbox.float .in-list {
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
 .in-list {
   flex: 1;
