@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -14,10 +14,12 @@ import '@xyflow/react/dist/base.css';
 import { isBusy, present } from '../lib/agentView';
 import { formatTokens, shortModel } from '../lib/format';
 import { hasBlockingPending } from '../lib/inbox';
-import { NODE_H, NODE_W, layoutPositions, loadPositions, savePositions, type Positions } from '../lib/graphLayout';
+import { NODE_H, NODE_W, freeSpotNextTo, layoutPositions, loadPositions, savePositions, type Positions } from '../lib/graphLayout';
+import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
 import { MilestoneBar } from './MilestonesPane';
+import { InlineName, StatusBubble } from './NodeExtras';
 import { Sprite } from './Sprite';
 
 type AgentNodeType = Node<{ agentId: string }, 'agent'>;
@@ -31,9 +33,11 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   const setPanel = useStore((s) => s.setPanel);
   const requests = useStore((s) => Object.values(s.inbox).filter((i) => i.agentId === id && i.status === 'pending').length);
   const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
+  const picked = useMenu((s) => s.selected.includes(id));
   if (!agent) return null;
   const p = present(agent, activity);
   const busy = isBusy(agent.status.state);
+  const paused = p.tone === 'paused';
   const gen = agent.status.generation;
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -43,14 +47,23 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   };
   // Clicking is handled by ReactFlow's onNodeClick, which does not fire after a drag.
   return (
-    <div className={`node${selected ? ' selected' : ''}`} role="button" tabIndex={0} data-agent={id} aria-label={`${agent.config.name}, ${p.label}`} onKeyDown={onKey}>
+    <div
+      className={`node${selected ? ' selected' : ''}${picked ? ' picked' : ''}${paused ? ' paused' : ''}`}
+      role="button"
+      tabIndex={0}
+      data-agent={id}
+      aria-label={`${agent.config.name}, ${p.label}${picked ? ', selected' : ''}`}
+      aria-pressed={picked || undefined}
+      onKeyDown={onKey}
+    >
+      <StatusBubble id={id} />
       {requests > 0 && <span className="rq-chip">{requests === 1 ? '1 request' : `${requests} requests`}</span>}
       <div className="n-left">
         <Sprite sprite={agent.config.sprite} size={48} working={busy} idle={!busy} bang={waiting} />
         <MilestoneBar milestones={agent.status.milestones} working={busy} />
       </div>
       <div className="n-text">
-        <div className="n-name">{agent.config.name}</div>
+        <InlineName id={id} className="n-name" />
         <div className="n-meta model" title={agent.config.model}>
           {shortModel(agent.config.model)}
         </div>
@@ -67,7 +80,7 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
         </div>
       </div>
       <div className="n-status">
-        <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
+        {paused ? <Icon name="pause" className="pause-glyph" /> : <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />}
         <span className={`st${p.tone === 'error' ? ' bad' : ''}`}>{p.label}</span>
         {p.detail && <span className="n-detail">· {p.detail}</span>}
       </div>
@@ -114,8 +127,20 @@ function Flow({ ids }: { ids: string[] }) {
   const manualRef = useRef(manual);
   manualRef.current = manual;
 
+  const selected = useMenu((s) => s.selected);
+  const pops = useMenu((s) => s.pops);
+  const placements = useMenu((s) => s.placements);
+  const setSelected = useMenu((s) => s.setSelected);
+  const clearSelection = useMenu((s) => s.clearSelection);
+  const openMenu = useMenu((s) => s.openMenu);
+  const closeMenu = useMenu((s) => s.closeMenu);
+  /** True while a shift-drag selection box is being drawn: only then do React Flow's select changes count. */
+  const boxing = useRef(false);
+
+  const laidRef = useRef<Positions>({});
   const nodes = useMemo<AgentNodeType[]>(() => {
     const laid = layoutPositions(ids, manual);
+    laidRef.current = laid;
     return ids.map((id) => ({
       id,
       type: 'agent',
@@ -124,20 +149,107 @@ function Flow({ ids }: { ids: string[] }) {
       width: NODE_W,
       height: NODE_H,
       draggable: true,
-      selectable: false,
+      selectable: true,
+      selected: selected.includes(id),
+      // A node with an answer bubble sits above its neighbours so the bubble is not covered.
+      zIndex: pops[id] ? 1000 : undefined,
       focusable: false,
     }));
-  }, [ids, manual]);
+  }, [ids, manual, selected, pops]);
 
-  const onNodesChange = useCallback((changes: NodeChange<AgentNodeType>[]) => {
-    const moved = changes.filter((c): c is Extract<NodeChange<AgentNodeType>, { type: 'position' }> => c.type === 'position' && c.position !== undefined);
-    if (moved.length === 0) return;
-    setManual((prev) => {
-      const next = { ...prev };
-      for (const c of moved) next[c.id] = c.position!;
-      return next;
-    });
-  }, []);
+  const onNodesChange = useCallback(
+    (changes: NodeChange<AgentNodeType>[]) => {
+      const moved = changes.filter((c): c is Extract<NodeChange<AgentNodeType>, { type: 'position' }> => c.type === 'position' && c.position !== undefined);
+      if (moved.length > 0) {
+        setManual((prev) => {
+          const next = { ...prev };
+          for (const c of moved) next[c.id] = c.position!;
+          return next;
+        });
+      }
+      // Selection is ours (shift-click, Escape, menus); React Flow only contributes the box.
+      if (boxing.current) {
+        const picks = changes.filter((c): c is Extract<NodeChange<AgentNodeType>, { type: 'select' }> => c.type === 'select');
+        if (picks.length > 0) {
+          const next = new Set(useMenu.getState().selected);
+          for (const c of picks) {
+            if (c.selected) next.add(c.id);
+            else next.delete(c.id);
+          }
+          setSelected([...next]);
+        }
+      }
+    },
+    [setSelected],
+  );
+
+  // The canvas menu's Fit view, and "place a copy next to the original", need the graph's own coordinates.
+  const setGraphApi = useMenu((s) => s.setGraphApi);
+  useEffect(() => {
+    setGraphApi({ fitView: () => void rf.fitView(FIT), positionOf: (id) => laidRef.current[id] });
+    return () => setGraphApi(null);
+  }, [rf, setGraphApi]);
+
+  useEffect(() => {
+    for (const [newId, origId] of Object.entries(placements)) {
+      if (!ids.includes(newId)) continue;
+      const laid = layoutPositions(ids, manualRef.current);
+      const origin = laid[origId];
+      if (origin) {
+        const spot = freeSpotNextTo(
+          origin,
+          ids.filter((i) => i !== newId).map((i) => laid[i]!),
+        );
+        const next = { ...manualRef.current, [newId]: spot };
+        setManual(next);
+        savePositions(next);
+      }
+      useMenu.getState().consumePlacement(newId);
+    }
+  }, [placements, ids]);
+
+  const onNodeClick = useCallback(
+    (e: ReactMouseEvent, node: Node) => {
+      closeMenu();
+      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        window.getSelection()?.removeAllRanges(); // shift-click would otherwise also select page text
+        useMenu.getState().toggleSelected(node.id);
+        return;
+      }
+      clearSelection();
+      setPanel(node.id);
+    },
+    [clearSelection, closeMenu, setPanel],
+  );
+
+  const onNodeContextMenu = useCallback(
+    (e: ReactMouseEvent, node: Node) => {
+      e.preventDefault();
+      const sel = useMenu.getState().selected;
+      if (sel.length > 1 && sel.includes(node.id)) openMenu({ kind: 'batch', ids: sel, x: e.clientX, y: e.clientY });
+      else {
+        clearSelection();
+        openMenu({ kind: 'agent', agentId: node.id, source: 'node', x: e.clientX, y: e.clientY });
+      }
+    },
+    [clearSelection, openMenu],
+  );
+
+  const onSelectionContextMenu = useCallback(
+    (e: ReactMouseEvent, picked: Node[]) => {
+      e.preventDefault();
+      openMenu({ kind: 'batch', ids: picked.map((n) => n.id), x: e.clientX, y: e.clientY });
+    },
+    [openMenu],
+  );
+
+  const onPaneContextMenu = useCallback(
+    (e: ReactMouseEvent | MouseEvent) => {
+      e.preventDefault();
+      openMenu({ kind: 'canvas', x: e.clientX, y: e.clientY });
+    },
+    [openMenu],
+  );
 
   // Remember a manual placement once the drag ends (not on every mouse move).
   const onNodeDragStop = useCallback(() => savePositions(manualRef.current), []);
@@ -164,7 +276,24 @@ function Flow({ ids }: { ids: string[] }) {
         edges={[]}
         nodeTypes={NODE_TYPES}
         onNodesChange={onNodesChange}
-        onNodeClick={(_, node) => setPanel(node.id)}
+        onNodeClick={onNodeClick}
+        onNodeContextMenu={onNodeContextMenu}
+        onSelectionContextMenu={onSelectionContextMenu}
+        onPaneContextMenu={onPaneContextMenu}
+        onPaneClick={() => {
+          closeMenu();
+          clearSelection();
+        }}
+        onSelectionStart={() => {
+          window.getSelection()?.removeAllRanges();
+          boxing.current = true;
+        }}
+        onSelectionEnd={() => {
+          // The last select changes arrive with the mouse-up; stop listening a moment later.
+          setTimeout(() => {
+            boxing.current = false;
+          }, 50);
+        }}
         onNodeDragStop={onNodeDragStop}
         fitView
         fitViewOptions={{ padding: FIT.padding, maxZoom: FIT.maxZoom }}
@@ -181,8 +310,10 @@ function Flow({ ids }: { ids: string[] }) {
         nodesConnectable={false}
         nodesFocusable={false}
         edgesFocusable={false}
-        elementsSelectable={false}
-        selectionKeyCode={null}
+        // Shift-drag draws a selection box (React Flow); shift-click toggles one node (onNodeClick).
+        elementsSelectable
+        selectionKeyCode="Shift"
+        selectNodesOnDrag={false}
         multiSelectionKeyCode={null}
         deleteKeyCode={null}
         proOptions={{ hideAttribution: true }}

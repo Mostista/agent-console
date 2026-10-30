@@ -29,7 +29,7 @@ describe('Store', () => {
 describe('Store runtime tables', () => {
   const config = {
     id: 'a1', name: 'n', role: 'worker' as const, customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'low' as const,
-    mode: 'lean' as const, handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null,
+    mode: 'lean' as const, handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null,
   };
 
   it('assigns increasing seq per agent across sessions and filters by after', () => {
@@ -140,7 +140,7 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       db.close();
 
       const store = new Store(file);
-      expect(store.appliedMigrations().map((m) => m.id)).toEqual([1, 2, 3, 4]);
+      expect(store.appliedMigrations().map((m) => m.id)).toEqual(MIGRATIONS.map((m) => m.id));
       const row = store.listAgents()[0]!;
       expect(row.config).toMatchObject({ id: 'a1', name: 'old', systemPrompt: 'keep me', reportsTo: null });
       expect(row.milestones).toBeNull();

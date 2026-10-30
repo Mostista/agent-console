@@ -14,6 +14,7 @@ import type { ConsoleService } from './console/service.js';
 import { config } from './config.js';
 import { ApiError } from './errors.js';
 import type { Hub } from './hub.js';
+import { registerAgentActions } from './routes/agent-actions.js';
 import {
   parseInboxQuery,
   parseResolve,
@@ -88,6 +89,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const { after, before, limit } = parseTranscriptQuery(req.query);
     return manager.transcript(req.params.id, after, limit, before);
   });
+
+  await registerAgentActions(app, { manager, console: consoleSvc, sprites });
 
   // ---- inbox ----
   app.get('/api/inbox', async (req) => consoleSvc.list(parseInboxQuery(req.query)));

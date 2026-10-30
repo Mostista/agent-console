@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { AgentSummary } from '@console/shared';
 import { isBusy } from '../lib/agentView';
+import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { AgentPanel } from './AgentPanel';
 import { GraphCanvas } from './GraphCanvas';
@@ -14,6 +15,7 @@ function Summary({ agents }: { agents: AgentSummary[] }) {
   const working = agents.filter((a) => isBusy(a.status.state)).length;
   const failed = agents.filter((a) => a.status.state === 'error').length;
   const idle = agents.length - working - failed;
+  const picked = useMenu((s) => s.selected.length);
   return (
     <span className="c-stats">
       <b>{agents.length}</b> {agents.length === 1 ? 'agent' : 'agents'} · <b>{working}</b> working · <b>{idle}</b> idle
@@ -21,6 +23,12 @@ function Summary({ agents }: { agents: AgentSummary[] }) {
         <>
           {' '}
           · <span className="bad"><b>{failed}</b> {failed === 1 ? 'error' : 'errors'}</span>
+        </>
+      )}
+      {picked > 0 && (
+        <>
+          {' '}
+          · <span className="sel" title="Press Esc to clear the selection"><b>{picked}</b> selected</span>
         </>
       )}
       {requests > 0 && (

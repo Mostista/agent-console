@@ -140,6 +140,16 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       );
     `,
   },
+  {
+    id: 5,
+    name: 'agent-actions',
+    // Existing agents keep everything: no folder override, not archived. Archived agents keep all their rows
+    // (sessions, transcript, usage); they are just hidden from listAgents.
+    sql: `
+      ALTER TABLE agents ADD COLUMN cwd TEXT;
+      ALTER TABLE agents ADD COLUMN archived_at TEXT;
+    `,
+  },
 ];
 
 export interface AgentRow {
@@ -252,15 +262,15 @@ export class Store {
 
   insertAgent(config: AgentConfig, createdAt: string): void {
     this.run(
-      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
       config.id, config.name, config.role, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
-      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, createdAt,
+      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, createdAt,
     );
   }
 
   listAgents(): AgentRow[] {
-    return this.all('SELECT * FROM agents ORDER BY rowid').map(toAgentRow);
+    return this.all('SELECT * FROM agents WHERE archived_at IS NULL ORDER BY rowid').map(toAgentRow);
   }
 
   getAgent(id: string): AgentRow | undefined {
@@ -270,9 +280,31 @@ export class Store {
 
   updateAgentConfig(config: AgentConfig): void {
     this.run(
-      `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ?, reports_to = ? WHERE id = ?`,
-      config.name, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.id,
+      `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ?, reports_to = ?, cwd = ? WHERE id = ?`,
+      config.name, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.id,
     );
+  }
+
+  /** Hides the agent (deleting archives it: all its rows stay). */
+  archiveAgent(id: string, archivedAt: string): void {
+    this.run('UPDATE agents SET archived_at = ? WHERE id = ?', archivedAt, id);
+  }
+
+  archivedAt(id: string): string | null {
+    const row = this.get('SELECT archived_at FROM agents WHERE id = ?', id);
+    return row && row.archived_at !== null ? String(row.archived_at) : null;
+  }
+
+  /** Clears every per-agent folder override. Returns how many agents had one. */
+  clearAllCwd(): number {
+    const row = this.get('SELECT COUNT(*) AS n FROM agents WHERE cwd IS NOT NULL AND archived_at IS NULL');
+    this.run('UPDATE agents SET cwd = NULL WHERE cwd IS NOT NULL');
+    return Number(row?.n ?? 0);
+  }
+
+  /** Expires every pending inbox item of an agent (it was deleted, nobody can act on them). */
+  expirePendingForAgent(agentId: string, resolvedAt: string): void {
+    this.run(`UPDATE inbox_items SET status = 'expired', resolved_at = ? WHERE agent_id = ? AND status = 'pending'`, resolvedAt, agentId);
   }
 
   setMilestones(id: string, milestones: Milestones | null): void {
@@ -522,6 +554,7 @@ function toAgentRow(r: Row): AgentRow {
       sprite: String(r.sprite),
       systemPrompt: String(r.system_prompt),
       reportsTo: r.reports_to === null || r.reports_to === undefined ? null : String(r.reports_to),
+      cwd: r.cwd === null || r.cwd === undefined ? null : String(r.cwd),
     },
     milestones: parseMilestones(r.milestones),
     state: String(r.state) as AgentState,

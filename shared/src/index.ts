@@ -1,3 +1,4 @@
+export * from './actions.js';
 export * from './agent.js';
 export * from './api.js';
 export * from './cli-events.js';
