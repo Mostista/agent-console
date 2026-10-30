@@ -89,3 +89,19 @@ export function applySlash(command: SlashCommand): { text: string; caret: number
   const text = `/${command.name} `;
   return { text, caret: text.length };
 }
+
+// ---- the config chips under the message box ----
+
+export interface ConfigChip {
+  key: 'model' | 'effort' | 'mode';
+  label: string;
+  value: string;
+}
+
+/** The chips of the composer footer that have something to show, in order. An empty value (a mode or effort the app has no word for) is left out, so the separators between chips never dangle. */
+export function configChips(parts: ReadonlyArray<{ key: ConfigChip['key']; label: string; value: string | null | undefined }>): ConfigChip[] {
+  return parts.flatMap((p) => {
+    const value = (p.value ?? '').trim();
+    return value === '' ? [] : [{ key: p.key, label: p.label, value }];
+  });
+}

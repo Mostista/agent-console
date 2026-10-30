@@ -40,11 +40,33 @@ export function finishClock(iso: string, now: Date = new Date()): string {
   return same ? clock : `${d.getDate()} ${MONTHS[d.getMonth()]} ${clock}`;
 }
 
-/** Shelf item meta: "14:32 · 180k tok", or "30 Oct · 180k tok" when it finished on another day (the card is narrow; the report has the time). */
+const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+/** When something finished, in one format: "just now", "12 min ago", "3 h ago", "yesterday", then a date ("30 Oct", with the year when it is not this one). */
+export function finishWhen(iso: string, now: Date = new Date()): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  const diff = now.getTime() - t;
+  if (diff < 60_000) return 'just now';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} min ago`;
+  if (sameDay(d, now)) return `${Math.floor(diff / 3_600_000)} h ago`;
+  const prev = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (sameDay(d, prev)) return 'yesterday';
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === now.getFullYear() ? '' : ` ${d.getFullYear()}`}`;
+}
+
+/** The full date and time for a tooltip: "31 Oct 2026, 01:47". */
+export function finishFull(iso: string): string {
+  const clock = formatClock(iso);
+  if (clock === '') return '';
+  const d = new Date(Date.parse(iso));
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${clock}`;
+}
+
+/** Shelf item meta: "12 min ago · 180k tok". The same relative wording for every card (the full date and time is the tooltip, see finishFull). */
 export function shelfMeta(info: FinishedInfo, now: Date = new Date()): string {
-  const full = finishClock(info.at, now);
-  const when = full.includes(' ') ? full.slice(0, full.lastIndexOf(' ')) : full;
-  return [when, `${formatTokens(info.tokens)} tok`].filter(Boolean).join(' · ');
+  return [finishWhen(info.at, now), `${formatTokens(info.tokens)} tok`].filter(Boolean).join(' · ');
 }
 
 /** Report header meta: "finished 14:32 · 42 min · 180k tok". */

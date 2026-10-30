@@ -153,7 +153,12 @@
 /* ---------- the graph's top bar ("New agent" + stats) ---------- */
 /*
  * The bar spans only the canvas that the open panel leaves free (the panel overlays the canvas's right side, and --panel-w is 0px
- * without one). "New agent" never shrinks or gets cut; the stats go first: the tree of states, then the rest, when the room runs short.
+ * without one). The "N requests" pill never goes: it is how the inbox opens. When the room runs short the rest gives way in steps:
+ *   under 430px  the tree of states becomes one token ("3 · 1 working")
+ *   under 400px  the "N selected" note goes
+ *   under 340px  the token is just the total ("3 agents"), and the divider before the pill goes
+ *   under 275px  "New agent" becomes a "+" button (its tooltip keeps the name)
+ *   under 190px  the total goes too: "+" and the pill are left
  */
 .c-top {
   right: calc(var(--panel-w, 0px) + 12px);
@@ -172,14 +177,56 @@
   min-width: 0;
   white-space: nowrap;
 }
+.c-stats .c-compact {
+  display: none;
+}
+.c-stats .c-req {
+  flex: none;
+}
 @container ctop (max-width: 430px) {
+  .c-stats .c-total,
   .c-stats .c-branch,
   .c-stats .c-rows {
     display: none;
   }
+  .c-stats .c-compact {
+    display: inline;
+  }
 }
-@container ctop (max-width: 300px) {
-  .c-top > .c-stats {
+@container ctop (max-width: 400px) {
+  .c-stats .sel {
+    display: none;
+  }
+}
+@container ctop (max-width: 340px) {
+  .c-stats .c-compact {
+    display: none;
+  }
+  .c-stats .c-total {
+    display: inline;
+  }
+  .c-stats .div {
+    display: none;
+  }
+  .c-stats .c-req {
+    margin-left: 6px;
+  }
+}
+@container ctop (max-width: 275px) {
+  .c-top {
+    gap: 8px;
+  }
+  .c-top > .c-new {
+    width: 30px;
+    padding: 0;
+    justify-content: center;
+  }
+  .c-new .c-new-l {
+    display: none;
+  }
+}
+@container ctop (max-width: 190px) {
+  .c-stats .c-total {
     display: none;
   }
 }
