@@ -1,11 +1,99 @@
-import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { ToolCallItem, ToolResultItem } from '@console/shared';
+import { copyText } from '../../lib/clipboard';
 import { formatClock, formatDuration, toolArgSummary, toolDisplayName } from '../../lib/format';
-import { NOTE_CLAMP_LINES, clipOutput, isClampedNote, overflowsLines, type AgentEntry, type Block, type PendingUser } from '../../lib/transcript';
+import { openPathWithToast } from '../../lib/openPath';
+import { findPathsInText, pathToFileUrl } from '../../lib/paths';
+import {
+  NOTE_CLAMP_LINES,
+  agentText,
+  clipOutput,
+  isClampedNote,
+  overflowsLines,
+  type AgentEntry,
+  type Block,
+  type ImageSource,
+  type PendingUser,
+} from '../../lib/transcript';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 import { Sprite } from '../Sprite';
 import { useStore } from '../../state/store';
+import { useChat } from './ChatContext';
+import { ImageRow } from './Images';
+
+/** "Mon 31 Oct 2026, 14:05:09": the full time, shown as a tooltip on the short clock. */
+function fullTime(iso: string | null): string | undefined {
+  if (!iso) return undefined;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? undefined : new Date(t).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function Clock({ ts }: { ts: string | null }) {
+  return (
+    <span className="mono" title={fullTime(ts)}>
+      {formatClock(ts)}
+    </span>
+  );
+}
+
+/** "Copy" in the message header, visible on hover (and always on touch / keyboard focus). */
+function CopyMessage({ getText }: { getText: () => string }) {
+  const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
+  useEffect(() => {
+    if (state === 'idle') return;
+    const t = setTimeout(() => setState('idle'), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  return (
+    <button
+      type="button"
+      className={`msg-copy${state === 'done' ? ' done' : ''}`}
+      title="Copy message"
+      aria-label="Copy message"
+      onClick={() => void copyText(getText()).then((ok) => setState(ok ? 'done' : 'failed'))}
+    >
+      {state === 'done' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy'}
+    </button>
+  );
+}
+
+/** Plain text (a user's message) with file and folder paths made clickable, the same way the markdown does it. */
+function PathText({ text }: { text: string }) {
+  const { cwd } = useChat();
+  const parts = useMemo(() => {
+    const found = findPathsInText(text, cwd);
+    const out: Array<string | { raw: string; path: string; dir: boolean }> = [];
+    let at = 0;
+    for (const f of found) {
+      if (f.start > at) out.push(text.slice(at, f.start));
+      out.push(f);
+      at = f.end;
+    }
+    if (at < text.length) out.push(text.slice(at));
+    return out;
+  }, [text, cwd]);
+  const onClick = (e: MouseEvent, path: string, reveal: boolean) => {
+    e.preventDefault();
+    void openPathWithToast(path, reveal);
+  };
+  return (
+    <>
+      {parts.map((p, i) =>
+        typeof p === 'string' ? (
+          p
+        ) : (
+          <span className="fl-wrap" key={i}>
+            <a className="fl" data-kind={p.dir ? 'dir' : 'file'} href={pathToFileUrl(p.path)} title={p.path} onClick={(e) => onClick(e, p.path, false)}>
+              {p.raw}
+            </a>
+            <button type="button" className="fl-reveal" title="Show in folder" aria-label="Show in folder" onClick={(e) => onClick(e, p.path, true)} />
+          </span>
+        ),
+      )}
+    </>
+  );
+}
 
 // ---- user ----
 
@@ -14,25 +102,41 @@ export const UserMessage = memo(function UserMessage({
   text,
   ts,
   pending,
+  images,
 }: {
   agentId: string;
   text: string;
   ts: string | null;
   pending: PendingUser | null;
+  images: readonly ImageSource[];
 }) {
   const retry = useStore((s) => s.retryPending);
   const dismiss = useStore((s) => s.dismissPending);
+  const waiting = pending !== null && !pending.failed;
   return (
-    <div className={`msg${pending && !pending.failed ? ' pending' : ''}`}>
+    <div className={`msg user${waiting ? ' pending' : ''}`}>
       <div className="u-av">
         <Icon name="person" />
       </div>
-      <div>
+      <div className="msg-body">
         <div className="msg-name">
-          You <span className="mono">{formatClock(ts)}</span>
-          {pending && !pending.failed && <span className="mono q-tag">{pending.queued ? 'queued' : 'sending'}</span>}
+          You <Clock ts={ts} />
+          {waiting && (
+            <span
+              className="mono q-tag"
+              title={pending.queued ? 'The agent is busy. It will read this as soon as its current turn is done.' : 'Waiting for the agent to pick this up.'}
+            >
+              {pending.queued ? 'queued' : 'sending'}
+            </span>
+          )}
+          {text.trim() !== '' && <CopyMessage getText={() => text} />}
         </div>
-        <p className="msg-text user-text">{text}</p>
+        {text.trim() !== '' && (
+          <p className="msg-text user-text">
+            <PathText text={text} />
+          </p>
+        )}
+        <ImageRow sources={images} />
         {pending?.failed && (
           <p className="msg-err" role="alert">
             Not sent: {pending.failed}{' '}
@@ -106,7 +210,7 @@ export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from:
                 <b>{from}</b>
               </>
             )}
-            <span className="mono">{formatClock(ts)}</span>
+            <Clock ts={ts} />
           </div>
           {isClampedNote(from) ? <ClampedBody body={body} /> : <p className="note-text">{body}</p>}
         </div>
@@ -140,7 +244,7 @@ const ThinkingBlock = memo(function ThinkingBlock({ text, durationMs, streaming 
   );
 });
 
-const ToolCard = memo(function ToolCard({ call, result }: { call: ToolCallItem; result: ToolResultItem | null }) {
+const ToolCard = memo(function ToolCard({ call, result, images }: { call: ToolCallItem; result: ToolResultItem | null; images: readonly ImageSource[] }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const input = JSON.stringify(call.input, null, 2);
@@ -156,6 +260,11 @@ const ToolCard = memo(function ToolCard({ call, result }: { call: ToolCallItem; 
         <span className="t-dur">{formatDuration(result?.durationMs)}</span>
         <span className={`t-ok ${status}`}>{status}</span>
       </button>
+      {images.length > 0 && (
+        <div className="tool-images">
+          <ImageRow sources={images} />
+        </div>
+      )}
       {open && (
         <div className="tool-body">
           <div className="io-l">input</div>
@@ -165,7 +274,7 @@ const ToolCard = memo(function ToolCard({ call, result }: { call: ToolCallItem; 
             <pre className="dim">waiting for the tool to finish…</pre>
           ) : (
             <>
-              <pre className={`${all ? 'full' : ''}${result && !result.ok ? ' bad' : ''}`}>{out.shown === '' ? '(no output)' : out.shown}</pre>
+              <pre className={`${all ? 'full' : ''}${result && !result.ok ? ' bad' : ''}`}>{out.shown === '' ? (images.length > 0 ? '(image)' : '(no output)') : out.shown}</pre>
               {out.clipped && (
                 <button type="button" className="link-btn more" onClick={() => setAll(true)}>
                   Show all ({result!.preview.length.toLocaleString()} chars)
@@ -185,11 +294,11 @@ const ToolCard = memo(function ToolCard({ call, result }: { call: ToolCallItem; 
 function renderBlock(b: Block, live: boolean) {
   switch (b.type) {
     case 'text':
-      return <Markdown key={b.key} text={b.text} streaming={b.streaming && live} />;
+      return <Markdown key={b.key} text={b.text} streaming={b.streaming && live} previews />;
     case 'thinking':
       return <ThinkingBlock key={b.key} text={b.text} durationMs={b.item?.durationMs ?? null} streaming={b.streaming} />;
     case 'tool':
-      return <ToolCard key={b.key} call={b.call} result={b.result} />;
+      return <ToolCard key={b.key} call={b.call} result={b.result} images={b.images} />;
     case 'error':
       return (
         <pre key={b.key} className="err-block" role="alert">
@@ -242,12 +351,14 @@ export const AgentMessage = memo(function AgentMessage({
   live,
   caret,
 }: AgentMessageProps) {
+  const hasText = entry.blocks.some((b) => b.type === 'text' && b.text.trim() !== '');
   return (
-    <div className="msg">
+    <div className="msg agent">
       <Sprite sprite={sprite} size={32} working={live} />
       <div className="msg-body">
         <div className="msg-name">
-          {name} <span className="mono">{formatClock(entry.ts)}</span>
+          {name} <Clock ts={entry.ts} />
+          {hasText && !live && <CopyMessage getText={() => agentText(entry.blocks)} />}
         </div>
         {entry.blocks.map((b) => renderBlock(b, live))}
         {caret && (

@@ -13,10 +13,59 @@ import type {
 } from '@console/shared';
 import { formatDuration, formatTokens } from './format';
 
+// ---- images ----
+
+/** An image attached to a message: bytes the server sent inline, or a file on this machine that the server can serve (`/api/file`). */
+export type ImageSource = { kind: 'data'; mediaType: string; data: string } | { kind: 'file'; path: string };
+
+const NO_IMAGES: readonly ImageSource[] = Object.freeze([]);
+const RASTER_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const cache = new WeakMap<object, readonly ImageSource[]>();
+
+/** One content block `{type:'image', source:{type:'base64', media_type, data}}` or `{type:'image', source:{type:'file', path}}`. */
+export function imageFromBlock(block: unknown): ImageSource | null {
+  if (typeof block !== 'object' || block === null) return null;
+  const b = block as { type?: unknown; source?: unknown };
+  if (b.type !== 'image' || typeof b.source !== 'object' || b.source === null) return null;
+  const src = b.source as { type?: unknown; media_type?: unknown; data?: unknown; path?: unknown };
+  if (src.type === 'base64' && typeof src.media_type === 'string' && typeof src.data === 'string') {
+    if (!RASTER_TYPES.has(src.media_type) || !BASE64_RE.test(src.data)) return null;
+    return { kind: 'data', mediaType: src.media_type, data: src.data };
+  }
+  if (src.type === 'file' && typeof src.path === 'string' && src.path !== '') return { kind: 'file', path: src.path };
+  return null;
+}
+
+/**
+ * Images carried by a transcript item. The server may put them in `images` or inside a `content` array of blocks (text and image
+ * blocks mixed, like the API's own message content); both are read, anything unrecognised is ignored. Cached per item object so
+ * the timeline can hand the same array to memoized components on every rebuild.
+ */
+export function imagesOf(item: unknown): readonly ImageSource[] {
+  if (typeof item !== 'object' || item === null) return NO_IMAGES;
+  const hit = cache.get(item);
+  if (hit) return hit;
+  const o = item as { images?: unknown; content?: unknown };
+  const out: ImageSource[] = [];
+  for (const list of [o.images, o.content]) {
+    if (!Array.isArray(list)) continue;
+    for (const block of list) {
+      const img = imageFromBlock(block);
+      if (img) out.push(img);
+    }
+  }
+  const result = out.length === 0 ? NO_IMAGES : out;
+  cache.set(item, result);
+  return result;
+}
+
 /** A user message that was sent from this browser and has not been echoed back by the CLI yet. */
 export interface PendingUser {
   localId: string;
   text: string;
+  /** Images pasted with the message, shown while it waits. */
+  images?: readonly ImageSource[];
   /** Epoch ms when the user pressed send. */
   sentAt: number;
   /** The server (or a busy agent) will deliver it later. */
@@ -133,13 +182,13 @@ export function removePending(state: TranscriptState, localId: string): Transcri
 export type Block =
   | { type: 'text'; key: string; item: AssistantTextItem | null; text: string; streaming: boolean }
   | { type: 'thinking'; key: string; item: ThinkingItem | null; text: string; streaming: boolean }
-  | { type: 'tool'; key: string; call: ToolCallItem; result: ToolResultItem | null }
+  | { type: 'tool'; key: string; call: ToolCallItem; result: ToolResultItem | null; images: readonly ImageSource[] }
   | { type: 'error'; key: string; message: string };
 
 export type AgentEntry = { type: 'agent'; key: string; ts: string | null; blocks: Block[] };
 
 export type TimelineEntry =
-  | { type: 'user'; key: string; text: string; ts: string | null; pending: PendingUser | null }
+  | { type: 'user'; key: string; text: string; ts: string | null; pending: PendingUser | null; images: readonly ImageSource[] }
   | AgentEntry
   /** A message the console put into the stream: from another agent (`from` is its name) or a console note such as the answer to a request (`from` is null). */
   | { type: 'note'; key: string; from: string | null; body: string; ts: string | null }
@@ -166,7 +215,7 @@ export function buildTimeline(state: TranscriptState): TimelineEntry[] {
     switch (item.kind) {
       case 'user_message':
         cur = null;
-        entries.push(userEntry(key, item.text, item.ts));
+        entries.push(userEntry(key, item.text, item.ts, imagesOf(item)));
         break;
       case 'assistant_text':
         if (item.text.trim() === '') break;
@@ -176,7 +225,7 @@ export function buildTimeline(state: TranscriptState): TimelineEntry[] {
         group(key, item.ts).blocks.push({ type: 'thinking', key, item, text: item.text, streaming: false });
         break;
       case 'tool_call':
-        group(key, item.ts).blocks.push({ type: 'tool', key, call: item, result: results.get(item.toolUseId) ?? null });
+        group(key, item.ts).blocks.push(toolBlock(key, item, results.get(item.toolUseId) ?? null));
         break;
       case 'error':
         group(key, item.ts).blocks.push({ type: 'error', key, message: item.message });
@@ -224,15 +273,28 @@ export function buildTimeline(state: TranscriptState): TimelineEntry[] {
   }
 
   for (const p of state.pending) {
-    entries.push({ type: 'user', key: `p:${p.localId}`, text: p.text, ts: new Date(p.sentAt).toISOString(), pending: p });
+    entries.push({ type: 'user', key: `p:${p.localId}`, text: p.text, ts: new Date(p.sentAt).toISOString(), pending: p, images: p.images ?? NO_IMAGES });
   }
   return entries;
 }
 
+function toolBlock(key: string, call: ToolCallItem, result: ToolResultItem | null): Block {
+  return { type: 'tool', key, call, result, images: result ? imagesOf(result) : NO_IMAGES };
+}
+
+/** The plain text of an agent turn (its text blocks), for the copy button. */
+export function agentText(blocks: readonly Block[]): string {
+  return blocks
+    .filter((b): b is Extract<Block, { type: 'text' }> => b.type === 'text')
+    .map((b) => b.text.trim())
+    .filter((t) => t !== '')
+    .join('\n\n');
+}
+
 /** A replayed user message is either something the user typed or text the console wrote (agent message, request answer). */
-function userEntry(key: string, text: string, ts: string): TimelineEntry {
+function userEntry(key: string, text: string, ts: string, images: readonly ImageSource[]): TimelineEntry {
   const parsed = parseConsoleText(text);
-  if (parsed === null) return { type: 'user', key, text, ts, pending: null };
+  if (parsed === null) return { type: 'user', key, text, ts, pending: null, images };
   return { type: 'note', key, from: parsed.kind === 'agent' ? parsed.from : null, body: parsed.body, ts };
 }
 
