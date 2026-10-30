@@ -30,7 +30,7 @@ async function setup() {
   apps.push(app);
   await app.ready();
   const id = agent.config.id;
-  const call = (method: 'GET' | 'POST' | 'PATCH', url: string, headers: Record<string, string> = {}, payload?: unknown) =>
+  const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, headers: Record<string, string> = {}, payload?: unknown) =>
     app.inject({ method, url, headers: { host: API, ...headers }, payload: payload as object });
   return { rt, app, id, call };
 }
@@ -38,7 +38,7 @@ async function setup() {
 describe('user-side API auth', () => {
   it('rejects every change without the UI secret, or with a wrong one', async () => {
     const { id, call } = await setup();
-    const changes: Array<['POST' | 'PATCH', string, unknown]> = [
+    const changes: Array<['POST' | 'PATCH' | 'DELETE', string, unknown]> = [
       ['POST', '/api/agents', { name: 'n2' }],
       ['PATCH', `/api/agents/${id}`, { name: 'renamed' }],
       ['POST', `/api/agents/${id}/messages`, { text: 'hi' }],
@@ -48,6 +48,19 @@ describe('user-side API auth', () => {
       ['POST', '/api/inbox/abc/resolve', { decision: 'accept' }],
       ['POST', '/api/inbox/abc/retry-delivery', undefined],
       ['PATCH', '/api/settings', { maxConcurrentAgents: 2 }],
+      // right-click menu routes (routes/agent-actions.ts)
+      ['POST', '/api/agents/batch', { action: 'delete', ids: [id] }],
+      ['POST', `/api/agents/${id}/pause`, undefined],
+      ['POST', `/api/agents/${id}/resume`, undefined],
+      ['POST', `/api/agents/${id}/fresh-session`, undefined],
+      ['POST', `/api/agents/${id}/duplicate`, undefined],
+      ['POST', `/api/agents/${id}/cwd`, { path: null }],
+      ['POST', `/api/agents/${id}/talk`, { targetId: id, topic: 'x' }],
+      ['POST', `/api/agents/${id}/team-message`, { text: 'x' }],
+      ['POST', `/api/agents/${id}/status-request`, undefined],
+      ['POST', '/api/cwd/check', { path: 'C:/tmp' }],
+      ['POST', '/api/workspace/all', { path: 'C:/tmp' }],
+      ['DELETE', `/api/agents/${id}`, undefined],
     ];
     for (const [method, url, payload] of changes) {
       const none = await call(method, url, {}, payload);
@@ -56,7 +69,8 @@ describe('user-side API auth', () => {
       const wrong = await call(method, url, { [USER_SECRET_HEADER]: 'nope' }, payload);
       expect(wrong.statusCode, `${method} ${url} with a wrong secret`).toBe(401);
     }
-    expect((await call('GET', '/api/agents')).json()).toHaveLength(1); // nothing was created or renamed
+    expect((await call('GET', '/api/agents')).json()).toHaveLength(1); // nothing was created, renamed, paused or deleted
+    expect((await call('GET', '/api/agents')).json()).toMatchObject([{ config: { name: 'worker' }, status: { paused: false } }]);
     expect((await call('GET', '/api/agents')).json()).toMatchObject([{ config: { name: 'worker' } }]);
   });
 
@@ -82,12 +96,14 @@ describe('user-side API auth', () => {
   });
 
   it("rejects requests from another web page's origin, even with the secret", async () => {
-    const { call } = await setup();
+    const { call, id } = await setup();
     const withSecret = { [USER_SECRET_HEADER]: SECRET };
     for (const origin of ['http://evil.example', 'null', 'http://127.0.0.1:9999', 'http://localhost:4318']) {
       const post = await call('POST', '/api/agents', { ...withSecret, origin }, { name: `o-${origin.length}` });
       expect(post.statusCode, origin).toBe(403);
       expect((post.json() as ApiErrorBody).error.code).toBe('bad_origin');
+      expect((await call('POST', `/api/agents/${id}/pause`, { ...withSecret, origin })).statusCode, `pause from ${origin}`).toBe(403);
+      expect((await call('DELETE', `/api/agents/${id}`, { ...withSecret, origin })).statusCode, `delete from ${origin}`).toBe(403);
       expect((await call('GET', '/api/agents', { origin })).statusCode, `GET from ${origin}`).toBe(403);
     }
     expect((await call('POST', '/api/agents', { ...withSecret, origin: `http://${WEB}` }, { name: 'fine' })).statusCode).toBe(201);

@@ -8,6 +8,8 @@ export type ServerMessage =
   | { type: 'hello'; serverTime: string; version: string }
   /** Status, context, windows, thresholds, totals, gen and queued all live in `agent.status`. */
   | { type: 'agent.updated'; agent: AgentSummary }
+  /** The agent was deleted (archived): drop it from the graph, tabs and pickers. */
+  | { type: 'agent.removed'; agentId: string }
   | { type: 'transcript.appended'; agentId: string; items: TranscriptItem[] }
   | { type: 'transcript.delta'; agentId: string; delta: TranscriptDelta }
   /** A request was created or resolved. `item` is its new state. */

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AgentSummary } from '@console/shared';
 import { isBusy, present } from '../lib/agentView';
 import { hasBlockingPending } from '../lib/inbox';
 import { formatTokens, shortModel } from '../lib/format';
 import { roleName } from '../lib/models';
+import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { Composer } from './chat/Composer';
 import { Transcript } from './chat/Transcript';
@@ -47,6 +48,18 @@ function ContextMeter({ agent }: { agent: AgentSummary }) {
 
 export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelProps) {
   const [tab, setTab] = useState<PaneTab>('chat');
+  // "Edit role & prompt…" from the right-click menu: open Settings and put the cursor in the prompt.
+  const intent = useMenu((s) => s.settingsIntent);
+  useEffect(() => {
+    if (!intent || intent.agentId !== agent.config.id) return;
+    setTab('settings');
+    useMenu.getState().setSettingsIntent(null);
+    setTimeout(() => {
+      const field = document.getElementById(`prompt-${agent.config.id}`);
+      field?.scrollIntoView({ block: 'center' });
+      field?.focus({ preventScroll: true });
+    }, 60);
+  }, [intent, agent.config.id]);
   const activity = useStore((s) => s.activity[agent.config.id]);
   const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), agent.config.id));
   const p = present(agent, activity, waiting);

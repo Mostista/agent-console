@@ -38,6 +38,8 @@ export interface AgentConfig {
   reportsTo: string | null;
   /** Sprite id from assets/sprites.json. */
   sprite: string;
+  /** Working folder override (absolute path). Null: the global workspaceDir. Applies from the agent's next process start. */
+  cwd: string | null;
   /** Role prompt: goes into --append-system-prompt (or into the short system prompt in ultra mode). Empty: the server uses the role's default prompt. */
   systemPrompt: string;
 }
@@ -72,6 +74,8 @@ export interface AgentStatus {
   fastMode: { state: string; reason: string | null } | null;
   /** Messages waiting for a free working slot (concurrency cap) or for the current turn to end before a config-change restart. */
   queued: number;
+  /** Paused by the user: the current turn finishes, then every incoming message is held until Resume. */
+  paused: boolean;
   /** The agent's own progress markers; null until it sets some. */
   milestones: Milestones | null;
   /** Stderr tail or message when state is "error". */

@@ -30,7 +30,7 @@ describe('Store', () => {
 describe('Store runtime tables', () => {
   const config = {
     id: 'a1', name: 'n', role: 'worker' as const, customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'low' as const,
-    mode: 'lean' as const, handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null,
+    mode: 'lean' as const, handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null,
   };
 
   it('assigns increasing seq per agent across sessions and filters by after', () => {
@@ -131,7 +131,7 @@ describe('inbox snapshot and counts', () => {
   it('returns every pending item and only the latest handled ones; counts open requests apart from permission prompts', () => {
     const store = new Store(':memory:');
     store.insertAgent(
-      { id: 'a1', name: 'a', role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'low', fallbackModel: null, fastMode: false, mode: 'lean', handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null },
+      { id: 'a1', name: 'a', role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'low', fallbackModel: null, fastMode: false, mode: 'lean', handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null },
       '2026-01-01T00:00:00.000Z',
     );
     for (let i = 0; i < 8; i++) {
@@ -170,7 +170,7 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       db.close();
 
       const store = new Store(file);
-      expect(store.appliedMigrations().map((m) => m.id)).toEqual([1, 2, 3, 4, 5]);
+      expect(store.appliedMigrations().map((m) => m.id)).toEqual([1, 2, 3, 4, 5, 6]);
       const row = store.listAgents()[0]!;
       expect(row.config).toMatchObject({ id: 'a1', name: 'old', systemPrompt: 'keep me', reportsTo: null });
       expect(row.milestones).toBeNull();

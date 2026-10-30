@@ -217,15 +217,15 @@ describe('8. pause-all is not undone by agent messages', () => {
     expect(rt.manager.getAgent(w1).status.queued).toBe(0);
   });
 
-  it('resume() releases the held messages without a user message', async () => {
+  it('resumeAll() releases the held messages without a user message', async () => {
     const { rt, svc, orch, w1 } = team();
     await rt.manager.pauseAll();
     svc.message(orch, { to: 'scraper', text: 'later' });
     await new Promise((r) => setTimeout(r, 100));
     expect(userTexts(rt, w1)).toEqual([]);
-    expect(rt.manager.resume()).toBe(1);
+    expect(rt.manager.resumeAll()).toBe(1);
     await until(() => userTexts(rt, w1).length === 1);
-    expect(rt.manager.resume()).toBe(0);
+    expect(rt.manager.resumeAll()).toBe(0);
     // with the pause over, agent messages flow again
     svc.message(orch, { to: 'tester', text: 'now' });
     await until(() => userTexts(rt, rt.manager.listAgents().find((a) => a.config.name === 'tester')!.config.id).length === 1);
@@ -236,7 +236,7 @@ describe('8. pause-all is not undone by agent messages', () => {
     await rt.manager.pauseAll();
     svc.message(orch, { to: 'scraper', text: 'x' });
     await rt.manager.stop(w1);
-    expect(rt.manager.resume()).toBe(0);
+    expect(rt.manager.resumeAll()).toBe(0);
   });
 });
 

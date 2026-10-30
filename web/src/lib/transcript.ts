@@ -246,6 +246,8 @@ function statusLabel(status: string, detail: string | undefined): string {
       return 'stopped';
     case 'held':
       return 'queued while paused';
+    case 'fresh session':
+      return 'fresh session · memory cleared';
     case 'compacting':
       return 'compacting context';
     case 'compacted':

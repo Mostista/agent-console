@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "merge" (messages that arrive during its 300 ms turn are injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
+// (tool_use + tool_result), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
 import readline from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -24,6 +24,7 @@ let cost = 0;
 let chain = Promise.resolve();
 let closed = false;
 let merging = false;
+let endMerge = null;
 const merged = [];
 
 process.stderr.write('[claude-code:unrecognized_model] {"model":"' + model + '"}\n');
@@ -41,8 +42,17 @@ async function handle(text) {
   if (text === 'slow') await sleep(400);
   let replyText = text;
   if (text === 'merge') {
+    // Event-driven, not timed: the turn stays open until a message arrives (10 s safety net), so a slow test machine
+    // cannot make the second message miss the window.
     merging = true;
-    await sleep(300);
+    await new Promise((resolve) => {
+      const safety = setTimeout(resolve, 10_000);
+      endMerge = () => {
+        clearTimeout(safety);
+        resolve();
+      };
+    });
+    endMerge = null;
     merging = false;
     for (const m of merged.splice(0)) {
       out({ type: 'user', message: { role: 'user', content: m }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
@@ -98,8 +108,10 @@ rl.on('line', (line) => {
   } catch {
     return;
   }
-  if (merging) merged.push(text);
-  else chain = chain.then(() => handle(text));
+  if (merging) {
+    merged.push(text);
+    endMerge?.();
+  } else chain = chain.then(() => handle(text));
 });
 rl.on('close', () => {
   closed = true;

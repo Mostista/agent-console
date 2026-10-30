@@ -229,8 +229,35 @@ The lead resolves entries and updates the mockup.
 - What the mockup doesn't cover: An accepted or vetoed card whose answer did not reach the agent; ending a pause-all without sending a message.
 - What I did meanwhile (closest mockup pattern): A pending-style card with a red line and a primary "Delivery failed — retry" button. For the pause, the server has POST /api/agents/resume and any message you send also ends the pause, but there is no resume button yet. Agent messages sent during a pause show in that agent's chat as a "queued while paused" divider.
 - Options I see: a "Resume" button replacing "Pause all" while paused.
+
+### Right-click menus (agent, batch, canvas)
+- Phase / file: phase 3 / ContextMenu.tsx, menu.css, lib/menuDefs.ts
+- What the mockup doesn't cover: Any context menu or submenu.
+- What I did meanwhile (closest mockup pattern): The composer chip menu / usage popover look: --panel background, 1px --border-hi, 8px radius, 13px Inter, the same shadow. Rows are 6px/8px padded, hover and focus --raised, a muted 11px hint at the right, a chevron for submenus, a check column only in radio-like lists (Reports to). Model / Effort / Mode submenus are the composer's own menu bodies. Only Delete is --danger. Disabled rows are muted with the reason as a tooltip. Submenus open on hover (130ms grace) or ArrowRight, one level per Esc.
+- Options I see: add icons per row; a "safe triangle" for diagonal hover.
+- Status: open
+
+### Dialogs opened by the menus
+- Phase / file: phase 3 / MenuDialogs.tsx
+- What the mockup doesn't cover: Small confirm and input dialogs.
+- What I did meanwhile (closest mockup pattern): The New agent modal's shell at 440px (scrim, 40px head, hairline footer, .btn / .btn.solid). Delete uses a --danger solid button; nothing else is red. The agent picker in Talk is a bordered list with the sprite, name and a "not allowed" tag; the routing rule's reason shows in a --danger hairline box under it and disables Send.
+- Options I see: none.
+- Status: open
+
+### Multi-select, paused agents and the status bubble on the graph
+- Phase / file: phase 3 / GraphCanvas.tsx, NodeExtras.tsx, menu.css
+- What the mockup doesn't cover: A selected node, a paused node, an inline answer.
+- What I did meanwhile (closest mockup pattern): Selected nodes get --accent-line border, --accent-bg fill and a 1px ring (the panel-open node keeps its solid --accent border); the shift-drag box uses the same colours; the top bar counts "N selected". A paused node shows the pause glyph (muted) and "Paused" in --muted instead of the status dot, with "finishing turn" and "N held" as the detail; its tab dot is two short bars. "Ask for a status update" opens a --panel bubble with a tail above the node (below the tab for a tab), with a 3-dot "Asking" state and a dismiss x; it goes away after 14 seconds.
+- Options I see: show held messages as a count badge on the node.
 - Status: open
 
 ## Resolved
 
 (none yet)
+
+### One pause model (pause-all and per-agent pause)
+- Phase / file: phase 3 merge / manager.ts, UsageBar.tsx, menuDefs.ts
+- What the mockup doesn't cover: How "Pause all" in the usage bar relates to Pause / Resume in the right-click menu.
+- What I did meanwhile (closest mockup pattern): Both set the same per-agent paused state, so every paused agent shows the Paused node and the composer Resume button. Pause all in the usage bar also stops running work (as before). A message you send to any agent ends a usage-bar pause for everyone. A message to an agent you paused from the menu is held until you resume it. Held messages are delivered in order.
+- Options I see: a "Resume all" button in the usage bar while a pause-all is on (the canvas menu already has Resume all).
+- Status: open

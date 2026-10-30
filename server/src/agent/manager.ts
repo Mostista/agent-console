@@ -46,6 +46,7 @@ export function launchSignature(config: AgentConfig, permissionMode: PermissionM
     config.mode,
     prompt,
     permissionMode,
+    config.cwd,
   ]);
 }
 
@@ -109,6 +110,10 @@ interface Runtime {
   token: number;
   fastMode: { state: string; reason: string | null } | null;
   milestones: Milestones | null;
+  /** Pause (one agent, or pause-all): the current turn finishes, then every incoming message goes to `held` until resume. */
+  paused: boolean;
+  /** The one queue for a paused agent, in arrival order. */
+  held: string[];
 }
 
 interface PendingMessage {
@@ -136,11 +141,12 @@ export class AgentManager {
   private readonly runtimes = new Map<string, Runtime>();
   private pending: PendingMessage[] = [];
   /**
-   * Set by pause-all, cleared when the user sends any message or resumes. While set, messages written by agents or the
-   * console to an agent that is not working are held here instead of waking it up again.
+   * Pause-all is on. Set by pauseAll(), cleared when the user sends any message or by resumeAll(). It is not a separate
+   * queue: pause-all sets the per-agent `paused` flag on every agent, and each agent's `held` list is the one queue.
    */
-  private paused = false;
-  private held: PendingMessage[] = [];
+  private pauseAllActive = false;
+  /** The agents pause-all paused. An agent the user paused on its own stays paused when a pause-all ends. */
+  private readonly pausedByAll = new Set<string>();
   private readonly store: Store;
   private readonly opts: ManagerOptions;
   private readonly now: () => number;
@@ -177,6 +183,8 @@ export class AgentManager {
         token: 0,
         fastMode: null,
         milestones: row.milestones,
+        paused: false,
+        held: [],
       });
     }
 
@@ -265,6 +273,7 @@ export class AgentManager {
       // Empty means "use the role's default prompt" (effectiveRolePrompt), resolved at launch time.
       systemPrompt: req.systemPrompt ?? '',
       reportsTo: req.reportsTo ?? null,
+      cwd: null,
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
     this.checkReportsTo(config.id, config.reportsTo);
@@ -286,7 +295,10 @@ export class AgentManager {
       token: 0,
       fastMode: null,
       milestones: null,
+      paused: this.pauseAllActive, // an agent created during a pause-all joins it
+      held: [],
     };
+    if (rt.paused) this.pausedByAll.add(config.id);
     this.runtimes.set(config.id, rt);
     this.emitAgent(rt);
     return this.summary(rt);
@@ -329,14 +341,21 @@ export class AgentManager {
    */
   sendMessage(id: string, text: string, options: { automated?: boolean } = {}): { queued: boolean; agent: AgentSummary } {
     const rt = this.mustGet(id);
-    if (options.automated !== true) this.resume(); // the user spoke: a pause-all is over
-    else if (this.paused) {
-      // Paused: a message from an agent or the console must not wake an agent the user stopped.
-      this.held.push({ agentId: id, text });
+    if (options.automated !== true && this.pauseAllActive) this.resumeAll(); // the user spoke: a pause-all is over
+    if (rt.paused) {
+      // Paused: nothing reaches the agent (a message from an agent or the console must not wake an agent the user
+      // stopped). The message waits in `held` and is delivered in order on resume.
+      rt.held.push(text);
       this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'held' }]);
       this.emitAgent(rt);
       return { queued: true, agent: this.summary(rt) };
     }
+    return this.route(rt, text);
+  }
+
+  /** Hands a message to a running agent, starts it if a slot is free, or queues it for a slot. */
+  private route(rt: Runtime, text: string): { queued: boolean; agent: AgentSummary } {
+    const id = rt.config.id;
     if (this.isActive(rt) || this.hasFreeSlot()) {
       this.dispatch(rt, text);
       return { queued: false, agent: this.summary(rt) };
@@ -349,9 +368,9 @@ export class AgentManager {
   /** Drops the agent's queued messages and stops its process (graceful, then kill). */
   async stop(id: string): Promise<AgentSummary> {
     const rt = this.mustGet(id);
-    const hadQueue = this.pending.some((p) => p.agentId === id) || this.held.some((p) => p.agentId === id) || rt.deferred.length > 0;
+    const hadQueue = this.pending.some((p) => p.agentId === id) || rt.held.length > 0 || rt.deferred.length > 0;
     this.pending = this.pending.filter((p) => p.agentId !== id);
-    this.held = this.held.filter((p) => p.agentId !== id);
+    rt.held = []; // Stop drops everything that was waiting for the agent, including what a pause held back
     rt.deferred = [];
     rt.token++; // cancels a config-change restart that is still waiting for the old process to exit
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
@@ -365,35 +384,201 @@ export class AgentManager {
    * Idle agents (process alive between turns) are left alone: there is nothing to pause.
    */
   async pauseAll(): Promise<PauseAllResponse> {
-    this.paused = true;
+    this.pauseAllActive = true;
     const targets = [...this.runtimes.values()].filter(
       (rt) => this.isActive(rt) || rt.restart !== null || rt.deferred.length > 0 || this.pending.some((p) => p.agentId === rt.config.id),
     );
+    // Everyone is paused, so nothing an agent or the console sends meanwhile wakes anybody up. An agent that was already
+    // paused keeps the messages it held (stop() would drop them).
+    const keptHeld = new Map<string, string[]>();
+    const newlyPaused: Runtime[] = [];
+    for (const rt of this.runtimes.values()) {
+      if (rt.paused) {
+        if (targets.includes(rt)) keptHeld.set(rt.config.id, rt.held);
+        continue;
+      }
+      rt.paused = true;
+      this.pausedByAll.add(rt.config.id);
+      newlyPaused.push(rt);
+    }
     await Promise.all(targets.map((rt) => this.stop(rt.config.id)));
+    for (const [id, held] of keptHeld) {
+      const rt = this.runtimes.get(id);
+      if (rt) rt.held = held;
+    }
+    for (const rt of newlyPaused) if (this.runtimes.has(rt.config.id)) this.emitAgent(rt);
     return { stopped: targets.length, names: targets.map((rt) => rt.config.name) };
   }
 
   /**
-   * Ends a pause-all: messages that agents sent meanwhile are delivered now. Called when the user sends any message and
-   * by the resume endpoint. Returns how many were released.
+   * Ends a pause-all: resumes the agents it paused and delivers what was held for them. Called when the user sends any
+   * message and by the resume-all endpoint. Returns how many messages were released.
    */
-  resume(): number {
-    this.paused = false;
-    const released = this.held;
-    this.held = [];
-    for (const m of released) {
-      if (this.runtimes.has(m.agentId)) this.sendMessage(m.agentId, m.text, { automated: true });
+  resumeAll(): number {
+    this.pauseAllActive = false;
+    let released = 0;
+    for (const id of [...this.pausedByAll]) {
+      const rt = this.runtimes.get(id);
+      if (rt) released += this.release(rt);
     }
-    return released.length;
+    this.pausedByAll.clear();
+    return released;
   }
 
+  /** True while a pause-all is on. */
   get isPaused(): boolean {
-    return this.paused;
+    return this.pauseAllActive;
+  }
+
+  // ---- menu actions: pause/resume, fresh session, working folder, duplicate, delete ----
+
+  /**
+   * Pause: the current turn (if any) finishes, then every incoming message (user and agent) is held, in order,
+   * until resume(). Nothing is stopped. Messages already waiting in the queue are held too.
+   */
+  pause(id: string): AgentSummary {
+    const rt = this.mustGet(id);
+    if (rt.paused) return this.summary(rt);
+    rt.paused = true;
+    const queued = this.pending.filter((p) => p.agentId === id).map((p) => p.text);
+    this.pending = this.pending.filter((p) => p.agentId !== id);
+    rt.held.push(...queued, ...rt.deferred);
+    rt.deferred = [];
+    this.emitAgent(rt);
+    return this.summary(rt);
+  }
+
+  /** Delivers the held messages in the order they arrived (each through sendMessage, so the concurrency cap applies). */
+  resume(id: string): AgentSummary {
+    const rt = this.mustGet(id);
+    this.pausedByAll.delete(id);
+    if (this.pauseAllActive && this.pausedByAll.size === 0) this.pauseAllActive = false; // the last paused agent was resumed
+    this.release(rt);
+    return this.summary(rt);
+  }
+
+  /** Un-pauses one agent and delivers its held messages in order (through the concurrency cap). Returns how many. */
+  private release(rt: Runtime): number {
+    if (!rt.paused) return 0;
+    rt.paused = false;
+    const held = rt.held;
+    rt.held = [];
+    for (const text of held) this.route(rt, text);
+    this.emitAgent(rt);
+    return held.length;
+  }
+
+  /**
+   * Clears the agent's memory: stops the process and starts a new session (next generation) with no note.
+   * Settings stay. The old session's transcript stays readable. Held messages of a paused agent are kept.
+   */
+  async freshSession(id: string): Promise<AgentSummary> {
+    const rt = this.mustGet(id);
+    const held = rt.held;
+    await this.stop(id);
+    rt.held = held;
+    const old = rt.session;
+    if (!old) return this.summary(rt); // never started: it is already fresh
+    this.store.endSession(old.sessionId, 'fresh', this.iso());
+    const next = { ...blankSession(id, crypto.randomUUID(), this.iso(), rt.config.model), gen: old.gen + 1 };
+    this.store.createSession({ agentId: id, gen: next.gen, sessionId: next.sessionId, startedAt: next.startedAt, model: rt.config.model });
+    rt.session = next;
+    rt.contextTokens = 0;
+    rt.contextWindow = null;
+    rt.milestones = null;
+    rt.fastMode = null;
+    this.store.setMilestones(id, null);
+    this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'fresh session', detail: 'memory cleared' }]);
+    this.setState(rt, 'idle', null);
+    return this.summary(rt);
+  }
+
+  /** Sets or clears (null) the agent's own working folder. A running process picks it up at its next message (restart on the same session). */
+  setCwd(id: string, cwd: string | null): UpdateAgentResponse {
+    const rt = this.mustGet(id);
+    const next: AgentConfig = { ...rt.config, cwd };
+    this.store.updateAgentConfig(next);
+    rt.config = next;
+    this.emitAgent(rt);
+    return { agent: this.summary(rt), appliesOnNextMessage: this.isOutdated(rt) };
+  }
+
+  /** Clears every agent's folder override (used with a new global workspace folder). Returns how many had one. */
+  clearAllCwd(): number {
+    const cleared = this.store.clearAllCwd();
+    for (const rt of this.runtimes.values()) {
+      if (rt.config.cwd === null) continue;
+      rt.config = { ...rt.config, cwd: null };
+      this.emitAgent(rt);
+    }
+    return cleared;
+  }
+
+  /** A copy with the same config, a unique name ("<name> 2"), an empty chat and no memory. */
+  duplicateAgent(id: string): AgentSummary {
+    const c = this.mustGet(id).config;
+    const copy = this.createAgent({
+      name: this.uniqueName(c.name),
+      role: c.role,
+      customRole: c.customRole,
+      model: c.model,
+      effort: c.effort,
+      fallbackModel: c.fallbackModel,
+      fastMode: c.fastMode,
+      mode: c.mode,
+      handoffThreshold: c.handoffThreshold,
+      sprite: c.sprite,
+      systemPrompt: c.systemPrompt,
+      reportsTo: c.reportsTo,
+    });
+    return c.cwd ? this.setCwd(copy.config.id, c.cwd).agent : copy;
+  }
+
+  /**
+   * Delete = archive: stops the process, hides the agent (rows stay, `archived_at` is set), expires its open
+   * requests, and points the agents that reported to it at nobody.
+   */
+  async archiveAgent(id: string): Promise<void> {
+    const rt = this.mustGet(id);
+    await this.stop(id);
+    rt.token++;
+    rt.held = [];
+    rt.paused = false;
+    this.pausedByAll.delete(id);
+    const nowIso = this.iso();
+    const open = this.store.listInboxItems({ status: 'pending', agentId: id });
+    this.store.archiveAgent(id, nowIso);
+    this.store.expirePendingForAgent(id, nowIso);
+    this.runtimes.delete(id);
+    for (const item of open) {
+      const after = this.store.getInboxItem(item.id);
+      if (after) this.opts.broadcast({ type: 'inbox.updated', item: after });
+    }
+    for (const other of this.runtimes.values()) {
+      if (other.config.reportsTo !== id) continue;
+      other.config = { ...other.config, reportsTo: null };
+      this.store.updateAgentConfig(other.config);
+      this.emitAgent(other);
+    }
+    this.opts.broadcast({ type: 'agent.removed', agentId: id });
+  }
+
+  /** "<name> 2", "<name> 3", ... the first that no live agent uses. */
+  uniqueName(base: string): string {
+    const stem = base.replace(/ \d+$/, '');
+    for (let n = 2; ; n++) {
+      const name = `${stem.slice(0, 55)} ${n}`;
+      if (this.nameFree(name)) return name;
+    }
+  }
+
+  private nameFree(name: string, exceptId?: string): boolean {
+    const key = name.trim().toLowerCase();
+    return ![...this.runtimes.values()].some((rt) => rt.config.id !== exceptId && rt.config.name.trim().toLowerCase() === key);
   }
 
   async shutdown(): Promise<void> {
     this.pending = [];
-    this.held = [];
     for (const rt of this.runtimes.values()) {
       rt.token++;
       rt.deferred = [];
@@ -565,7 +750,7 @@ export class AgentManager {
     if (rt.proc?.alive) return rt.proc;
 
     const settings = this.getSettings();
-    fs.mkdirSync(settings.workspaceDir, { recursive: true });
+    fs.mkdirSync(rt.config.cwd ?? settings.workspaceDir, { recursive: true });
     const agentId = rt.config.id;
 
     // A session that never reached system/init has no conversation file to resume: start it fresh.
@@ -616,7 +801,7 @@ export class AgentManager {
         claudeExe: this.opts.claudeExe,
         exePrefixArgs: this.opts.exePrefixArgs,
         permissionMode: settings.permissionMode,
-        workspaceDir: settings.workspaceDir,
+        workspaceDir: rt.config.cwd ?? settings.workspaceDir,
         partialMessages: this.opts.partialMessages,
       },
     );
@@ -778,7 +963,8 @@ export class AgentManager {
       tokensThisGen: rt.session?.tokensUsed ?? 0,
       costUsd: totals.costUsd,
       fastMode: rt.fastMode,
-      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + this.held.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length,
+      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length + rt.held.length,
+      paused: rt.paused,
       milestones: rt.milestones,
       error: rt.error,
       updatedAt: rt.updatedAt,
