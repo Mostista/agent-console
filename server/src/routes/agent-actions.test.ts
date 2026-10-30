@@ -289,6 +289,7 @@ describe('batch', () => {
 
 describe('talk', () => {
   it('lists targets with the routing reason, refuses a forbidden pair, and sends the instruction otherwise', async () => {
+    rt.manager.updateSettings({ messagePolicy: 'team' });
     const boss = mk('boss', { role: 'orchestrator' });
     const w1 = mk('w1', { reportsTo: boss });
     const w2 = mk('w2', { reportsTo: boss });
