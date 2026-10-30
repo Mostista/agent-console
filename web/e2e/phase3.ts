@@ -57,7 +57,7 @@ const REQUEST_TITLE = 'Which database should I use?';
 
 /** Every selector the script relies on, in one place. */
 const SEL = {
-  wsOpen: '.conn[data-state="open"]',
+  appReady: '.tabbar',
   graphNode: (agentId: string) => `.node[data-agent="${agentId}"]`,
   milestoneSeg: '.mbar i',
   milestoneDone: '.mbar i.d',
@@ -171,7 +171,7 @@ const card = (page: Page, itemId: string): Locator => page.locator(SEL.inboxCard
 
 async function openWeb(page: Page, hash = ''): Promise<void> {
   await page.goto(`${WEB}/${hash}`);
-  await page.locator(SEL.wsOpen).waitFor({ timeout: UI_MS });
+  await page.locator(SEL.appReady).waitFor({ timeout: UI_MS });
 }
 
 async function openChat(page: Page, agentId: string): Promise<void> {

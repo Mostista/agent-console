@@ -157,8 +157,7 @@ async function main(): Promise<void> {
     if (LIVE) await liveChecks(page, id);
     else log('skipping live checks (pass --live)');
   } catch (e) {
-    const conn = await page.locator('.conn').getAttribute('data-state').catch(() => '?');
-    log(`failure context: conn=${conn} url=${page.url()}`);
+    log(`failure context: url=${page.url()}`);
     await page.screenshot({ path: 'C:/Users/me/AppData/Local/Temp/cc-verify/fail.png' }).catch(() => undefined);
     throw e;
   } finally {

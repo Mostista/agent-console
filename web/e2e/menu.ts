@@ -174,7 +174,7 @@ async function setup(): Promise<void> {
   page = session.page;
   await page.setViewportSize(VIEW);
   await page.goto(WEB);
-  await page.locator('.conn[data-state="open"]').waitFor({ timeout: UI_MS });
+  await page.locator('.tabbar').waitFor({ timeout: UI_MS });
   await until(async () => (await page.locator('.node').count()) === 4, 'four nodes on the graph');
   await sleep(500);
   await shot(page, 'menu-graph.png');

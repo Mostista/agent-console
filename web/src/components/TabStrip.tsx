@@ -9,8 +9,6 @@ import { InlineName, StatusBubble } from './NodeExtras';
 import { Segmented } from './Segmented';
 import { Sprite } from './Sprite';
 
-const CONN_LABEL = { connecting: 'connecting', open: 'connected', closed: 'reconnecting' } as const;
-
 function AgentTab({ id, index }: { id: string; index: number }) {
   const agent = useStore((s) => s.agents[id]);
   const active = useStore((s) => s.active === id);
@@ -81,7 +79,6 @@ function AgentTab({ id, index }: { id: string; index: number }) {
 export function TabStrip() {
   const tabs = useStore((s) => s.tabs);
   const active = useStore((s) => s.active);
-  const conn = useStore((s) => s.conn);
   const settings = useStore((s) => s.settings);
   const setActive = useStore((s) => s.setActive);
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
@@ -109,10 +106,6 @@ export function TabStrip() {
         </button>
       </nav>
       <div className="tabbar-right">
-        <span className="conn" data-state={conn} title={`Server connection: ${CONN_LABEL[conn]}`} role="status">
-          <i className="dot" />
-          {conn !== 'open' && CONN_LABEL[conn]}
-        </span>
         <span className="lbl">Permissions</span>
         <Segmented
           label="Permission mode"

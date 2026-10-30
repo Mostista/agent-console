@@ -243,33 +243,6 @@ select {
   font-size: var(--fs-sm);
   color: var(--muted);
 }
-.conn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin-right: var(--sp-3);
-  font: var(--fs-xs2) var(--mono);
-  color: var(--muted);
-}
-.conn .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted);
-  flex: none;
-}
-.conn[data-state='open'] .dot {
-  background: var(--success);
-}
-.conn[data-state='connecting'] .dot {
-  background: var(--accent);
-}
-.conn[data-state='closed'] .dot {
-  background: var(--danger);
-}
-.conn[data-state='closed'] {
-  color: var(--danger);
-}
 
 /* ---------- controls ---------- */
 .seg {
