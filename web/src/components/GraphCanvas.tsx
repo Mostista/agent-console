@@ -32,7 +32,7 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   const requests = useStore((s) => Object.values(s.inbox).filter((i) => i.agentId === id && i.status === 'pending').length);
   const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
   if (!agent) return null;
-  const p = present(agent, activity);
+  const p = present(agent, activity, waiting);
   const busy = isBusy(agent.status.state);
   const gen = agent.status.generation;
   const onKey = (e: KeyboardEvent) => {
@@ -67,8 +67,8 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
         </div>
       </div>
       <div className="n-status">
-        <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
-        <span className={`st${p.tone === 'error' ? ' bad' : ''}`}>{p.label}</span>
+        <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
+        <span className={`st${waiting ? ' wait' : p.tone === 'error' ? ' bad' : ''}`}>{p.label}</span>
         {p.detail && <span className="n-detail">· {p.detail}</span>}
       </div>
     </div>

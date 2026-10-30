@@ -48,10 +48,10 @@ function ContextMeter({ agent }: { agent: AgentSummary }) {
 export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelProps) {
   const [tab, setTab] = useState<PaneTab>('chat');
   const activity = useStore((s) => s.activity[agent.config.id]);
-  const p = present(agent, activity);
+  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), agent.config.id));
+  const p = present(agent, activity, waiting);
   const busy = isBusy(agent.status.state);
   const pending = useStore((s) => Object.values(s.inbox).filter((i) => i.agentId === agent.config.id && i.status === 'pending').length);
-  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), agent.config.id));
   const bossName = useStore((s) => (agent.config.reportsTo ? s.agents[agent.config.reportsTo]?.config.name : undefined));
 
   return (
@@ -75,7 +75,7 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
             </span>
             <span className="sep" />
             <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
-            <span className={p.tone === 'error' ? 'st-err' : undefined}>
+            <span className={p.waiting ? 'st-wait' : p.tone === 'error' ? 'st-err' : 'st'}>
               {p.label}
               {p.detail && ` · ${p.detail}`}
             </span>

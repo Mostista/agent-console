@@ -33,6 +33,15 @@ const TABS_KEY = 'console.tabs';
 /** How long an answered card stays in the inbox as a compact "Accepted" card. */
 const FLASH_MS = 1600;
 
+/** Answers this page has sent and not finished: a second answer for the same item joins the first instead of sending again. */
+const inFlight = new Map<string, Promise<void>>();
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const out = { ...record };
+  delete out[key];
+  return out;
+}
+
 export interface ConsoleState {
   conn: ConnectionState;
   /** True after the first agent list arrived. */
@@ -56,6 +65,8 @@ export interface ConsoleState {
   inbox: Record<string, InboxItem>;
   /** Items the user just answered here: shown as a compact "Accepted" card for a moment before they move to History. */
   flash: Record<string, true>;
+  /** Answers sent from this page that the server has not confirmed yet. The card shows them at once. */
+  answering: Record<string, { decision: InboxDecision; comment: string | null }>;
 }
 
 interface Actions {
@@ -83,7 +94,10 @@ interface Actions {
   updateAgent(id: string, patch: UpdateAgentRequest): Promise<UpdateAgentResponse | null>;
   createAgent(req: CreateAgentRequest): Promise<AgentSummary>;
   updateSettings(patch: UpdateSettingsRequest): Promise<void>;
-  /** Answers an inbox card. Throws the server's error message so the card can show it. */
+  /**
+   * Answers an inbox card. The card shows the answer at once; the websocket update or the HTTP response fills in the item,
+   * whichever arrives first. Answering an item twice sends once. Throws the server's error message, and then the card goes back to pending.
+   */
   resolveInbox(id: string, decision: InboxDecision, comment: string | null): Promise<void>;
   /** Hands an accepted or vetoed answer to the agent again after a failed delivery. Throws the server's error message. */
   retryDelivery(id: string): Promise<void>;
@@ -182,6 +196,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     toast: null,
     inbox: {},
     flash: {},
+    answering: {},
 
     async boot() {
       set({ bootError: null });
@@ -407,18 +422,31 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     },
 
     async resolveInbox(id, decision, comment) {
-      const res = await api.resolveInbox(id, decision, comment);
-      upsertInbox(res.item);
-      set((s) => ({ flash: { ...s.flash, [id]: true } }));
-      setTimeout(
-        () =>
-          set((s) => {
-            const flash = { ...s.flash };
-            delete flash[id];
-            return { flash };
-          }),
-        FLASH_MS,
-      );
+      const running = inFlight.get(id);
+      if (running) return running;
+      // Already answered (by this page or another, as the server reported it): nothing new to send.
+      const known = get().inbox[id];
+      if (known && known.status !== 'pending') return;
+
+      // Synchronous, before the request: the card switches to its compact "Accepted" view now and stays mounted.
+      set((s) => ({ answering: { ...s.answering, [id]: { decision, comment } }, flash: { ...s.flash, [id]: true } }));
+
+      const send = async (): Promise<void> => {
+        try {
+          const res = await api.resolveInbox(id, decision, comment);
+          upsertInbox(res.item);
+        } catch (e) {
+          set((s) => ({ answering: without(s.answering, id), flash: without(s.flash, id) }));
+          throw e;
+        } finally {
+          inFlight.delete(id);
+        }
+        set((s) => ({ answering: without(s.answering, id) }));
+        setTimeout(() => set((s) => ({ flash: without(s.flash, id) })), FLASH_MS);
+      };
+      const done = send();
+      inFlight.set(id, done);
+      return done;
     },
 
     async retryDelivery(id) {
