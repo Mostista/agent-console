@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
 import { buildTimeline, emptyTranscript } from '../lib/transcript';
 import { resetSessionSecret } from '../lib/api';
-import { GRAPH_TAB, useStore } from './store';
+import { GRAPH_TAB, SETTINGS_TAB, useStore } from './store';
 
 /** A fetch mock that answers /api/session like the server and everything else with `answer`. */
 function serverMock(answer: (url: string, init?: RequestInit) => Response) {
@@ -113,6 +113,56 @@ describe('store: tabs', () => {
     s.openTab('a');
     s.openTab('a');
     expect(useStore.getState().tabs).toEqual(['a']);
+  });
+});
+
+describe('store: Settings tab', () => {
+  it('opens once, sits in the tab list like an agent tab, and closes back to a neighbour', () => {
+    const s = useStore.getState();
+    s.openTab('a');
+    s.openSettings();
+    s.openSettings(); // clicking the sliders icon again just switches to it
+    expect(useStore.getState()).toMatchObject({ tabs: ['a', SETTINGS_TAB], active: SETTINGS_TAB, panel: null });
+    s.activateIndex(3); // Ctrl+3 = second tab after Graph
+    expect(useStore.getState().active).toBe(SETTINGS_TAB);
+    s.closeTab(SETTINGS_TAB);
+    expect(useStore.getState()).toMatchObject({ tabs: ['a'], active: 'a' });
+  });
+
+  it('survives boot(), which only drops agent tabs whose agent is gone', async () => {
+    vi.stubGlobal('fetch', serverMock((url) => new Response(JSON.stringify(url.startsWith('/api/agents') ? [agent('a')] : url.startsWith('/api/inbox') ? [] : { permissionMode: 'manual', workspaceDir: 'C:/w', maxConcurrentAgents: 4 }), { status: 200 })));
+    resetSessionSecret();
+    useStore.setState({ tabs: ['gone', SETTINGS_TAB, 'a'], active: SETTINGS_TAB });
+    await useStore.getState().boot();
+    expect(useStore.getState()).toMatchObject({ tabs: [SETTINGS_TAB, 'a'], active: SETTINGS_TAB });
+    vi.unstubAllGlobals();
+  });
+
+  it('is remembered across a reload and stays out of the way of a deleted agent', async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => void saved.set(k, v), removeItem: (k: string) => void saved.delete(k) });
+    useStore.getState().openTab('a');
+    useStore.getState().openSettings();
+    expect(JSON.parse(saved.get('console.tabs') ?? 'null')).toEqual({ tabs: ['a', SETTINGS_TAB], active: SETTINGS_TAB });
+    vi.resetModules();
+    const fresh = await import('./store');
+    expect(fresh.useStore.getState()).toMatchObject({ tabs: ['a', SETTINGS_TAB], active: SETTINGS_TAB });
+    fresh.useStore.getState().handleMessage({ type: 'agent.removed', agentId: 'a' });
+    expect(fresh.useStore.getState()).toMatchObject({ tabs: [SETTINGS_TAB], active: SETTINGS_TAB });
+    vi.unstubAllGlobals();
+  });
+
+  it('showAgent focuses an open tab, else opens the slide-over on the Graph', () => {
+    const { handleMessage } = useStore.getState();
+    handleMessage({ type: 'agent.updated', agent: agent('a') });
+    handleMessage({ type: 'agent.updated', agent: agent('b') });
+    useStore.getState().openTab('a');
+    useStore.getState().showAgent('b');
+    expect(useStore.getState()).toMatchObject({ active: GRAPH_TAB, panel: 'b' });
+    useStore.getState().showAgent('a');
+    expect(useStore.getState().active).toBe('a');
+    useStore.getState().showAgent('nobody'); // unknown agent: nothing changes
+    expect(useStore.getState().active).toBe('a');
   });
 });
 
