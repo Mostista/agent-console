@@ -5,6 +5,7 @@
  */
 import type { AgentMode, AgentSummary, EffortLevel } from '@console/shared';
 import { isBusy } from './agentView';
+import { finishNeedsConfirm, isFinished } from './shelfLogic';
 
 export type EntryId = string;
 
@@ -68,6 +69,12 @@ export interface MenuActions {
   pause(ids: string[]): void;
   resume(ids: string[]): void;
   freshSession(id: string): void;
+  /** Mark as finished: asks first when any of them is working. */
+  finish(ids: string[]): void;
+  /** A finished agent back on the graph. */
+  revive(id: string): void;
+  /** Takes finished agents off the shelf. */
+  removeFinished(ids: string[]): void;
   duplicate(id: string): void;
   stop(ids: string[]): void;
   remove(ids: string[]): void;
@@ -89,7 +96,7 @@ const sep = (id: string): Separator => ({ type: 'sep', id });
 
 /** Orchestrators other than `exceptIds`: the choices for "Reports to". */
 export function orchestratorsFor(agents: readonly AgentSummary[], exceptIds: readonly string[]): AgentSummary[] {
-  return agents.filter((a) => a.config.role === 'orchestrator' && !exceptIds.includes(a.config.id));
+  return agents.filter((a) => a.config.role === 'orchestrator' && !exceptIds.includes(a.config.id) && !isFinished(a));
 }
 
 /** The value all `values` share, or null when they differ (a batch menu then checks nothing). */
@@ -112,8 +119,24 @@ function reportsToItems(ids: readonly string[], agents: readonly AgentSummary[],
   return items;
 }
 
+/** The short menu of a finished agent (shelf item or its tab): read the chat, bring it back, or remove it. */
+function buildFinishedMenu({ agent, source, actions }: AgentMenuInput): Entry[] {
+  const id = agent.config.id;
+  return [
+    { type: 'item', id: 'open-chat', label: 'Open chat', onSelect: () => actions.openChat(id, source) },
+    { type: 'item', id: 'open-tab', label: 'Open in new tab', onSelect: () => actions.openInTab(id) },
+    sep('sep-revive'),
+    { type: 'item', id: 'revive', label: 'Revive', onSelect: () => actions.revive(id) },
+    sep('sep-danger'),
+    { type: 'item', id: 'remove-finished', label: 'Remove', danger: true, onSelect: () => actions.removeFinished([id]) },
+  ];
+}
+
 /** The menu for a right-click on one agent (graph node or tab). */
-export function buildAgentMenu({ agent, agents, source, actions }: AgentMenuInput): Entry[] {
+export function buildAgentMenu(input: AgentMenuInput): Entry[] {
+  if (isFinished(input.agent)) return buildFinishedMenu(input);
+  const { agent, source, actions } = input;
+  const agents = input.agents.filter((a) => !isFinished(a));
   const c = agent.config;
   const ids = [c.id];
   const running = agent.status.state === 'starting' || agent.status.state === 'working' || agent.status.state === 'waiting' || agent.status.queued > 0;
@@ -174,7 +197,14 @@ export function buildAgentMenu({ agent, agents, source, actions }: AgentMenuInpu
       disabled: agent.status.state === 'idle' && agent.status.contextTokens === 0 ? 'Nothing to clear yet' : undefined,
       onSelect: () => actions.freshSession(c.id),
     },
-    // PHASE 6: "Hand off now" and "Mark as finished" go here, once handoffs and the Completed shelf exist.
+    {
+      type: 'item',
+      id: 'session-finish',
+      label: 'Mark as finished',
+      hint: finishNeedsConfirm(agent) ? 'stops its work' : undefined,
+      onSelect: () => actions.finish(ids),
+    },
+    // PHASE 6: "Hand off now" goes here once handoffs exist.
   ];
 
   return [
@@ -194,7 +224,7 @@ export function buildAgentMenu({ agent, agents, source, actions }: AgentMenuInpu
 
 /** The menu for a right-click on one of several selected agents: acts on all of them. */
 export function buildBatchMenu({ ids, agents, actions }: { ids: readonly string[]; agents: readonly AgentSummary[]; actions: MenuActions }): Entry[] {
-  const picked = agents.filter((a) => ids.includes(a.config.id));
+  const picked = agents.filter((a) => ids.includes(a.config.id) && !isFinished(a));
   const anyPaused = picked.some((a) => a.status.paused);
   const anyRunning = picked.some((a) => a.status.state === 'starting' || a.status.state === 'working' || a.status.state === 'waiting' || a.status.queued > 0);
   const list = [...ids];
@@ -210,13 +240,15 @@ export function buildBatchMenu({ ids, agents, actions }: { ids: readonly string[
     { type: 'item', id: 'batch-reports', label: 'Reports to', submenu: reportsToItems(list, agents, actions) },
     { type: 'item', id: 'batch-folder', label: 'Change working folder…', onSelect: () => actions.changeFolder(list) },
     { type: 'item', id: 'batch-message', label: 'Message all…', onSelect: () => actions.messageAll(list) },
+    { type: 'item', id: 'batch-finish', label: 'Mark as finished', hint: picked.some(finishNeedsConfirm) ? 'stops working ones' : undefined, onSelect: () => actions.finish(list) },
     sep('batch-sep-2'),
     { type: 'item', id: 'batch-delete', label: 'Delete…', danger: true, onSelect: () => actions.remove(list) },
   ];
 }
 
 /** The menu for a right-click on empty canvas. */
-export function buildCanvasMenu({ agents, actions }: { agents: readonly AgentSummary[]; actions: MenuActions }): Entry[] {
+export function buildCanvasMenu({ agents: everyone, actions }: { agents: readonly AgentSummary[]; actions: MenuActions }): Entry[] {
+  const agents = everyone.filter((a) => !isFinished(a));
   const all = agents.map((a) => a.config.id);
   const anyPaused = agents.some((a) => a.status.paused);
   const none = agents.length === 0;
