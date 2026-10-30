@@ -27,6 +27,7 @@ import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
 import type { ParseOutput } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { composePrompt } from '../console/protocol.js';
+import { isBypass } from '../console/bypass.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
@@ -66,6 +67,8 @@ export interface ConsoleHooks {
   tokenFor(agentId: string): string;
   /** The agent's process ended (stopped, crashed, or being restarted): its open permission prompts can never be answered. */
   onAgentStopped(agentId: string): void;
+  /** The global switch was set to Bypass: permission prompts still waiting for the user are approved. */
+  onBypassEnabled(): void;
 }
 
 /** Tool that answers permission prompts when the global mode is not bypassPermissions. */
@@ -217,10 +220,24 @@ export class AgentManager {
     };
   }
 
-  /** Applies to processes started afterwards; running processes keep their launch flags. A raised cap drains the queue now. */
+  /** The global permission switch (ConsoleAgents). */
+  permissionMode(): PermissionMode {
+    return this.getSettings().permissionMode;
+  }
+
+  /**
+   * Applies to processes started afterwards. A running process keeps its launch flags; the next message to an outdated
+   * process restarts it on the same session, after the turn and never in the middle of one (see dispatch). A raised cap
+   * drains the queue now.
+   *
+   * Switching to Bypass also approves the permission prompts already waiting: a blocked tool call keeps its turn open, so
+   * without that the agent would never reach the turn boundary where it picks up the new flags. A prompt that a still-old
+   * process raises later is approved by the console service as it arrives (the service reads the mode).
+   */
   updateSettings(patch: UpdateSettingsRequest): Settings {
     if (patch.workspaceDir !== undefined) fs.mkdirSync(patch.workspaceDir, { recursive: true });
     for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, String(value));
+    if (patch.permissionMode !== undefined && isBypass(patch.permissionMode)) this.consoleHooks?.onBypassEnabled();
     this.drain();
     return this.getSettings();
   }
