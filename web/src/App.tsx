@@ -1,11 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { AgentPanel } from './components/AgentPanel';
 import { GraphView } from './components/GraphView';
+import { MenuHost } from './components/MenuHost';
 import { NewAgentModal } from './components/NewAgentModal';
 import { TabStrip } from './components/TabStrip';
 import { Toast } from './components/Toast';
 import { UsageBar } from './components/UsageBar';
 import { ConsoleSocket } from './lib/socket';
+import { useMenu } from './state/menuStore';
 import { GRAPH_TAB, useStore } from './state/store';
 
 const HASH_PREFIX = '#agent=';
@@ -58,7 +60,11 @@ function useAppWiring() {
     const onKey = (e: KeyboardEvent) => {
       const s = useStore.getState();
       if (e.key === 'Escape') {
+        const m = useMenu.getState();
+        // An open menu, dialog or rename field handles its own Esc.
+        if (m.menu || m.dialog || m.renaming) return;
         if (s.newAgentOpen) s.setNewAgentOpen(false);
+        else if (m.selected.length > 0 && s.active === GRAPH_TAB) m.clearSelection();
         else if (s.panel && s.active === GRAPH_TAB) s.setPanel(null);
         return;
       }
@@ -95,6 +101,7 @@ export function App() {
       <ActiveView />
       <UsageBar />
       <NewAgentModal />
+      <MenuHost />
       <Toast />
     </div>
   );

@@ -9,6 +9,7 @@ import './styles/graph.css';
 import './styles/panel.css';
 import './styles/modal.css';
 import './styles/inbox.css';
+import './styles/menu.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';

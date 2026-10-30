@@ -2,8 +2,10 @@ import type { KeyboardEvent, MouseEvent } from 'react';
 import { isBusy, present } from '../lib/agentView';
 import { hasBlockingPending } from '../lib/inbox';
 import { PERMISSION_OPTIONS } from '../lib/models';
+import { useMenu } from '../state/menuStore';
 import { GRAPH_TAB, useStore } from '../state/store';
 import { Icon } from './Icon';
+import { InlineName, StatusBubble } from './NodeExtras';
 import { Segmented } from './Segmented';
 import { Sprite } from './Sprite';
 
@@ -17,6 +19,7 @@ function AgentTab({ id, index }: { id: string; index: number }) {
   const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
   const setActive = useStore((s) => s.setActive);
   const closeTab = useStore((s) => s.closeTab);
+  const graphActive = useStore((s) => s.active === GRAPH_TAB);
   if (!agent) return null;
   const p = present(agent, activity);
   const hint = index < 8 ? `Ctrl+${index + 2}` : undefined;
@@ -44,14 +47,21 @@ function AgentTab({ id, index }: { id: string; index: number }) {
       tabIndex={0}
       aria-selected={active}
       data-hint={hint}
+      data-agent={id}
       onClick={() => setActive(id)}
       onKeyDown={onKey}
       onMouseDown={onMouseDown}
       onAuxClick={onAux}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        useMenu.getState().clearSelection();
+        useMenu.getState().openMenu({ kind: 'agent', agentId: id, source: 'tab', x: e.clientX, y: e.clientY });
+      }}
     >
       <Sprite sprite={agent.config.sprite} size={16} working={isBusy(agent.status.state)} />
-      <span>{agent.config.name}</span>
+      <InlineName id={id} />
       <span className={`dot ${waiting ? 'wait' : p.tone}`} title={waiting ? 'Waiting for your approval' : p.label} />
+      {!graphActive && <StatusBubble id={id} />}
       <button
         type="button"
         className="x"

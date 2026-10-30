@@ -15,6 +15,7 @@ import type {
 } from '@console/shared';
 import { activityFor, isBusy } from '../lib/agentView';
 import { api, ApiRequestError, LATEST } from '../lib/api';
+import { useMenu } from './menuStore';
 import type { ConnectionState } from '../lib/ws';
 import {
   addPending,
@@ -141,6 +142,22 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       };
     });
 
+  /** A deleted (archived) agent leaves the graph, the tabs, the panel and every picker. Its chat history stays on the server. */
+  const removeAgent = (id: string) => {
+    set((s) => {
+      if (!(id in s.agents) && !s.tabs.includes(id)) return s;
+      const agents = { ...s.agents };
+      delete agents[id];
+      const transcripts = { ...s.transcripts };
+      delete transcripts[id];
+      const tabs = s.tabs.filter((t) => t !== id);
+      const active = s.active === id ? GRAPH_TAB : s.active;
+      saveTabs(tabs, active);
+      return { agents, transcripts, order: s.order.filter((o) => o !== id), tabs, active, panel: s.panel === id ? null : s.panel };
+    });
+    useMenu.getState().forget(id);
+  };
+
   const upsertInbox = (item: InboxItem) => set((s) => ({ inbox: { ...s.inbox, [item.id]: item } }));
 
   const flushDeltas = () => {
@@ -185,6 +202,8 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       if (agents.status === 'fulfilled') {
         for (const a of agents.value) upsertAgent(a);
         const known = new Set(agents.value.map((a) => a.config.id));
+        // Agents deleted while we were offline (or from another window).
+        for (const id of Object.keys(get().agents)) if (!known.has(id)) removeAgent(id);
         set((s) => {
           const tabs = s.tabs.filter((id) => known.has(id));
           const active = s.active === GRAPH_TAB || tabs.includes(s.active) ? s.active : GRAPH_TAB;
@@ -224,6 +243,9 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       switch (m.type) {
         case 'agent.updated':
           upsertAgent(m.agent);
+          break;
+        case 'agent.removed':
+          removeAgent(m.agentId);
           break;
         case 'transcript.appended': {
           const t = get().transcripts[m.agentId];

@@ -244,6 +244,8 @@ function statusLabel(status: string, detail: string | undefined): string {
       return detail ? `session resumed · ${detail}` : 'session resumed';
     case 'stopped':
       return 'stopped';
+    case 'fresh session':
+      return 'fresh session · memory cleared';
     case 'compacting':
       return 'compacting context';
     case 'compacted':
