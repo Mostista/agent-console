@@ -5,6 +5,7 @@ import { useStore } from '../state/store';
 import { EffortControl } from './EffortControl';
 import { Icon } from './Icon';
 import { ModelSelect } from './ModelSelect';
+import { ReportsToSelect } from './ReportsToSelect';
 import { RolePicker } from './RolePicker';
 import { Segmented } from './Segmented';
 import { SpritePicker } from './SpritePicker';
@@ -26,6 +27,7 @@ function Form() {
   const [mode, setMode] = useState<AgentMode>('lean');
   const [sprite, setSprite] = useState(ROLE_DEFAULTS.worker.sprite);
   const [prompt, setPrompt] = useState('');
+  const [reportsTo, setReportsTo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const touched = useRef({ model: false, sprite: false });
@@ -58,6 +60,7 @@ function Form() {
         mode,
         sprite,
         systemPrompt: prompt,
+        ...(reportsTo ? { reportsTo } : {}),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -86,6 +89,13 @@ function Form() {
               <span>Role</span>
             </div>
             <RolePicker role={role} customRole={customRole} onRole={chooseRole} onCustomRole={setCustomRole} />
+          </div>
+          <div className="set-sec">
+            <div className="set-l">
+              <label htmlFor="na-reports">Reports to</label>
+              <span className="h">its requests and messages go to this orchestrator</span>
+            </div>
+            <ReportsToSelect id="na-reports" value={reportsTo} selfId={null} onChange={setReportsTo} />
           </div>
           <div className="set-sec">
             <div className="set-l">

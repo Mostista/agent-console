@@ -1,3 +1,5 @@
+import type { Milestones } from './inbox.js';
+
 /** Agent configuration and live status types. Later phases extend these. */
 
 /**
@@ -32,6 +34,8 @@ export interface AgentConfig {
   mode: AgentMode;
   /** Context size (tokens) at which the server starts a handoff to a new generation. */
   handoffThreshold: number;
+  /** The orchestrator this agent reports to (agent id), or null. Decides where its requests and messages go. */
+  reportsTo: string | null;
   /** Sprite id from assets/sprites.json. */
   sprite: string;
   /** Role prompt: goes into --append-system-prompt (or into the short system prompt in ultra mode). Empty: the server uses the role's default prompt. */
@@ -68,6 +72,8 @@ export interface AgentStatus {
   fastMode: { state: string; reason: string | null } | null;
   /** Messages waiting for a free working slot (concurrency cap) or for the current turn to end before a config-change restart. */
   queued: number;
+  /** The agent's own progress markers; null until it sets some. */
+  milestones: Milestones | null;
   /** Stderr tail or message when state is "error". */
   error: string | null;
   /** ISO timestamp of the last change. */

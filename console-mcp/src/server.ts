@@ -1,12 +1,123 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 
 /**
- * Skeleton of the agents' only link to the dashboard (BUILD-PLAN 2.2).
- * Phase 0: no tools yet. Keep names and schemas terse when adding them.
+ * The agents' only link to the dashboard (BUILD-PLAN 2.2). Each tool turns into one authenticated HTTP call to the
+ * console server. Every token counts: one-line descriptions, flat schemas, enums, and "ok"/ids as replies.
  */
-export function createServer(): Server {
-  const server = new Server({ name: 'console', version: '0.0.0' }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+
+export interface ConsoleMcpOptions {
+  agentId: string;
+  /** Console server base URL, http://127.0.0.1:<port>. */
+  baseUrl: string;
+  /** This agent's secret, issued by the server at launch. */
+  token: string;
+  /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
+  includeApprove?: boolean;
+  fetch?: typeof fetch;
+  /** Wait per long-poll request while a permission prompt is open. */
+  approveWaitMs?: number;
+}
+
+const str = { type: 'string' } as const;
+
+export const TOOLS: Tool[] = [
+  {
+    name: 'milestones',
+    description: 'Set or advance your 3-7 progress milestones.',
+    inputSchema: {
+      type: 'object',
+      properties: { set: { type: 'array', items: str }, done: { type: 'integer' }, current: { type: 'integer' } },
+    },
+  },
+  {
+    name: 'request',
+    description: 'Ask the user (or your orchestrator). Never blocks; the answer arrives later as a message. Returns an id.',
+    inputSchema: {
+      type: 'object',
+      properties: { title: str, detail: str, kind: { type: 'string', enum: ['approval', 'question', 'suggestion'] } },
+      required: ['title', 'kind'],
+    },
+  },
+  {
+    name: 'message',
+    description: 'Send a message to another agent.',
+    inputSchema: { type: 'object', properties: { to: str, text: str }, required: ['to', 'text'] },
+  },
+  {
+    name: 'handoff_note',
+    description: 'Save your handoff note when asked.',
+    inputSchema: { type: 'object', properties: { text: str }, required: ['text'] },
+  },
+];
+
+export const APPROVE_TOOL: Tool = {
+  name: 'approve',
+  description: 'Internal: permission prompt handler.',
+  inputSchema: { type: 'object', properties: { tool_name: str, input: { type: 'object' }, tool_use_id: str }, required: ['tool_name', 'input'] },
+};
+
+type Args = Record<string, unknown>;
+type TextResult = CallToolResult;
+
+const text = (t: string, isError = false): TextResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export function createServer(options: ConsoleMcpOptions): Server {
+  const doFetch = options.fetch ?? fetch;
+  const base = options.baseUrl.replace(/\/$/, '');
+  const headers = { 'content-type': 'application/json', 'x-agent-id': options.agentId, 'x-agent-token': options.token };
+
+  async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    const res = await doFetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!res.ok) throw new Error(`console server said ${res.status}`);
+    return (await res.json()) as T;
+  }
+
+  /** Permission prompt: open the card, then long-poll until the user answers. Returns the JSON text Claude Code expects. */
+  async function approve(args: Args): Promise<TextResult> {
+    const deny = (message: string) => text(JSON.stringify({ behavior: 'deny', message }));
+    let id: string;
+    try {
+      id = (await call<{ id: string }>('POST', '/api/console/approve', args)).id;
+    } catch {
+      return deny('The console could not be reached, so the action was not approved.');
+    }
+    let failures = 0;
+    for (;;) {
+      try {
+        const res = await call<{ done: boolean; result?: unknown }>('GET', `/api/console/approve/${id}?waitMs=${options.approveWaitMs ?? 25_000}`);
+        if (res.done) return text(JSON.stringify(res.result));
+        failures = 0;
+      } catch {
+        if (++failures >= 5) return deny('The console stopped answering, so the action was not approved.');
+        await sleep(1000);
+      }
+    }
+  }
+
+  const server = new Server({ name: 'console', version: '0.1.0' }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: options.includeApprove ? [...TOOLS, APPROVE_TOOL] : TOOLS }));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const name = req.params.name;
+    const args = (req.params.arguments ?? {}) as Args;
+    try {
+      switch (name) {
+        case 'milestones':
+        case 'request':
+        case 'message':
+          return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
+        case 'handoff_note':
+          return text((await call<{ text: string }>('POST', '/api/console/handoff-note', args)).text);
+        case 'approve':
+          if (!options.includeApprove) return text(`error: unknown tool ${name}`, true);
+          return await approve(args);
+        default:
+          return text(`error: unknown tool ${name}`, true);
+      }
+    } catch (err) {
+      return text(`error: ${err instanceof Error ? err.message : String(err)}`, true);
+    }
+  });
   return server;
 }

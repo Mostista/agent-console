@@ -2,7 +2,11 @@ import type {
   AgentSummary,
   ApiErrorBody,
   CreateAgentRequest,
+  InboxDecision,
+  InboxItem,
+  InboxStatus,
   PauseAllResponse,
+  ResolveInboxResponse,
   SendMessageResponse,
   Settings,
   TranscriptResponse,
@@ -70,4 +74,7 @@ export const api = {
   getSettings: () => request<Settings>('GET', '/api/settings'),
   updateSettings: (patch: UpdateSettingsRequest) => request<Settings>('PATCH', '/api/settings', patch),
   usage: () => request<UsageSummary>('GET', '/api/usage'),
+  inbox: (status?: InboxStatus) => request<InboxItem[]>('GET', status ? `/api/inbox?status=${status}` : '/api/inbox'),
+  resolveInbox: (id: string, decision: InboxDecision, comment: string | null) =>
+    request<ResolveInboxResponse>('POST', `/api/inbox/${id}/resolve`, { decision, ...(comment ? { comment } : {}) }),
 };

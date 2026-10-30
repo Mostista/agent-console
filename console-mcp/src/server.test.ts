@@ -1,16 +1,118 @@
-import { describe, expect, it } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from './server.js';
+import { APPROVE_TOOL, TOOLS, createServer, type ConsoleMcpOptions } from './server.js';
 
-describe('console-mcp skeleton', () => {
-  it('connects and lists no tools', async () => {
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = createServer();
-    const client = new Client({ name: 'test', version: '0.0.0' });
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    expect((await client.listTools()).tools).toEqual([]);
+interface Seen {
+  method: string;
+  url: string;
+  headers: http.IncomingHttpHeaders;
+  body: unknown;
+}
+
+/** A stand-in for the console server: records requests, answers from `handler`. */
+async function fakeConsole(handler: (seen: Seen, n: number) => { status?: number; json: unknown }) {
+  const seen: Seen[] = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      const entry: Seen = { method: req.method ?? '', url: req.url ?? '', headers: req.headers, body: raw ? JSON.parse(raw) : undefined };
+      seen.push(entry);
+      const out = handler(entry, seen.length);
+      res.writeHead(out.status ?? 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(out.json));
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  return { seen, url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, close: () => new Promise<void>((r) => srv.close(() => r())) };
+}
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map((c) => c()));
+});
+
+async function connect(baseUrl: string, extra: Partial<ConsoleMcpOptions> = {}) {
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const server = createServer({ agentId: 'agent-1', baseUrl, token: 'tok-1', ...extra });
+  const client = new Client({ name: 'test', version: '0.0.0' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  closers.push(async () => {
     await client.close();
     await server.close();
+  });
+  return client;
+}
+
+const textOf = (r: unknown): string => ((r as { content: Array<{ text: string }> }).content[0] as { text: string }).text;
+
+describe('console-mcp tools', () => {
+  it('lists the four agent tools, plus approve only when asked', async () => {
+    const plain = await connect('http://127.0.0.1:1');
+    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note']);
+    const withApprove = await connect('http://127.0.0.1:1', { includeApprove: true });
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note', 'approve']);
+  });
+
+  it('keeps the tool listing small: one-line descriptions, flat schemas', () => {
+    for (const t of [...TOOLS, APPROVE_TOOL]) {
+      expect(t.description).not.toContain('\n');
+      expect(t.description!.length).toBeLessThan(120);
+      for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
+    }
+    // Rough budget guard (about 4 characters per token): the four agent tools stay under 300 tokens of JSON.
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(1200);
+  });
+
+  it('sends each call to its endpoint with the agent id and token, and returns the short reply', async () => {
+    const c = await fakeConsole(() => ({ json: { text: 'ok 2/5' } }));
+    closers.push(c.close);
+    const client = await connect(c.url);
+    const res = await client.callTool({ name: 'milestones', arguments: { done: 1 } });
+    expect(textOf(res)).toBe('ok 2/5');
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/milestones', body: { done: 1 } });
+    expect(c.seen[0]!.headers['x-agent-id']).toBe('agent-1');
+    expect(c.seen[0]!.headers['x-agent-token']).toBe('tok-1');
+
+    await client.callTool({ name: 'handoff_note', arguments: { text: 'n' } });
+    expect(c.seen[1]!.url).toBe('/api/console/handoff-note');
+    await client.callTool({ name: 'message', arguments: { to: 'x', text: 'hi' } });
+    expect(c.seen[2]).toMatchObject({ url: '/api/console/message', body: { to: 'x', text: 'hi' } });
+    await client.callTool({ name: 'request', arguments: { title: 't', kind: 'question' } });
+    expect(c.seen[3]!.url).toBe('/api/console/request');
+  });
+
+  it('reports a rejected token or unknown tool as a short error', async () => {
+    const c = await fakeConsole(() => ({ status: 401, json: { error: { code: 'unauthorized', message: 'bad' } } }));
+    closers.push(c.close);
+    const client = await connect(c.url);
+    const res = await client.callTool({ name: 'message', arguments: { to: 'x', text: 'y' } });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toBe('error: console server said 401');
+    const unknown = await client.callTool({ name: 'approve', arguments: {} });
+    expect(unknown.isError).toBe(true);
+  });
+
+  it('approve opens the card, long-polls until the user answers, and returns the allow/deny JSON', async () => {
+    const answer = { behavior: 'allow', updatedInput: { command: 'ls' } };
+    const c = await fakeConsole((seen, n) => {
+      if (seen.method === 'POST') return { json: { id: 'abc' } };
+      return { json: n < 4 ? { done: false } : { done: true, result: answer } };
+    });
+    closers.push(c.close);
+    const client = await connect(c.url, { includeApprove: true, approveWaitMs: 5 });
+    const res = await client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls' }, tool_use_id: 'tu1' } });
+    expect(JSON.parse(textOf(res))).toEqual(answer);
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/approve', body: { tool_name: 'Bash' } });
+    expect(c.seen.slice(1).map((s) => s.url)).toEqual(Array(3).fill('/api/console/approve/abc?waitMs=5'));
+  });
+
+  it('approve denies when the console cannot be reached', async () => {
+    const client = await connect('http://127.0.0.1:1', { includeApprove: true });
+    const res = await client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: {} } });
+    expect(JSON.parse(textOf(res))).toMatchObject({ behavior: 'deny' });
   });
 });

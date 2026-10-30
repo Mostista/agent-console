@@ -1,0 +1,630 @@
+/* Phase 3: inbox column, request cards, History, Requests and Milestones tabs, milestone bars, chips, message blocks. From the mockup's rules. */
+
+/* ---------- amber, only for things that need the user ---------- */
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.btn.primary:hover {
+  background: var(--accent-hi);
+  border-color: var(--accent-hi);
+}
+.btn.ghost {
+  border-color: transparent;
+  color: var(--muted);
+}
+.btn.ghost:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 500 var(--fs-xs) / 18px var(--mono);
+  text-align: center;
+}
+.sdot.wait {
+  background: var(--accent);
+}
+.tab .dot.wait {
+  background: var(--accent);
+}
+.c-stats .amb,
+.c-stats .amb b {
+  color: var(--accent);
+}
+.c-stats .div {
+  display: inline-block;
+  width: 1px;
+  height: 12px;
+  margin: 0 10px;
+  background: var(--border-hi);
+  vertical-align: -2px;
+}
+.rq-chip {
+  position: absolute;
+  top: -9px;
+  right: 10px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 500 10.5px / 18px var(--mono);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.p-tab .cnt {
+  display: inline-block;
+  min-width: 16px;
+  height: 16px;
+  margin-left: var(--sp-3);
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 500 10.5px / 16px var(--mono);
+  text-align: center;
+  vertical-align: 1px;
+}
+
+/* the amber "!" above a sprite whose agent waits for an answer */
+.sw .bang {
+  display: none;
+  position: absolute;
+  left: calc(50% - var(--s) / 16);
+  top: calc(var(--s) * -0.25);
+  width: calc(var(--s) / 8);
+  height: calc(var(--s) * 5 / 16);
+}
+.sw.req.s48 .bang {
+  display: block;
+  animation: blink 2s steps(1, end) infinite;
+}
+
+/* ---------- milestone bar on a node (mockup: .mbar) ---------- */
+.mbar {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+  margin-top: 6px;
+}
+.mbar i {
+  flex: 1;
+  background: var(--border-hi);
+  border-radius: 1px;
+}
+.mbar i.d {
+  background: var(--success);
+}
+.mbar i.c {
+  background: var(--success);
+  opacity: 0.55;
+  animation: seg 1.8s ease-in-out infinite;
+}
+@keyframes seg {
+  50% {
+    opacity: 0.18;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* the current segment stays visible as an outline instead of pulsing */
+  .mbar i.c {
+    animation: none;
+    opacity: 1;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--success);
+  }
+}
+
+/* ---------- the graph view's right column ---------- */
+.main.with-inbox {
+  grid-template-columns: minmax(0, 1fr) var(--w-inbox);
+}
+.inbox {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+.in-head {
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: 0 var(--sp-7);
+  border-bottom: 1px solid var(--border);
+}
+.in-head h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.in-head .sub {
+  margin-left: auto;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}
+.in-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.stack {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.in-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+/* ---------- cards ---------- */
+.card {
+  flex: none;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 6px 12px 10px;
+  transition: border-color 0.12s;
+}
+.card:hover {
+  border-color: var(--border-hi);
+}
+.card.pending {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.card.quiet {
+  background: var(--bg);
+}
+.c-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  height: 32px;
+}
+.c-who {
+  font-size: var(--fs-sm2);
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c-verb {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.c-verb.amb {
+  color: var(--accent);
+}
+.c-time {
+  margin-left: auto;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.c-title {
+  margin-top: var(--sp-3);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.c-why {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.tool-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-sm);
+  font: 500 var(--fs-xs) var(--mono);
+  margin-right: var(--sp-3);
+  vertical-align: 1px;
+}
+.cmd {
+  margin: var(--sp-4) 0 0;
+  padding: var(--sp-4) var(--sp-5);
+  max-height: 140px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font: var(--fs-sm) / 1.5 var(--mono);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.cmd i {
+  font-style: normal;
+  color: var(--muted);
+  user-select: none;
+}
+.c-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}
+.add-c {
+  margin-top: var(--sp-3);
+}
+.c-comment {
+  margin-top: var(--sp-2);
+}
+.c-comment textarea {
+  width: 100%;
+  height: 56px;
+  resize: none;
+  padding: 7px 9px;
+  background: var(--bg);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  outline: 0;
+}
+.c-comment textarea:focus {
+  border-color: var(--accent-line);
+}
+.c-err {
+  margin-top: var(--sp-3);
+  font-size: var(--fs-xs2);
+  color: var(--danger);
+}
+.c-actions {
+  display: flex;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+.c-actions .btn {
+  padding: 0 9px;
+}
+.c-done {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  padding: 5px 0 3px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.c-done .cd-m {
+  min-width: 0;
+  flex: 1;
+}
+.c-done b {
+  font-weight: 500;
+  color: var(--text);
+}
+.c-done .cd-s {
+  margin-top: 1px;
+  font-size: var(--fs-xs2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c-done .cd-r {
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.card.resolved {
+  animation: card-leave 0.25s ease 1.3s forwards;
+}
+@keyframes card-leave {
+  to {
+    opacity: 0;
+  }
+}
+
+/* ---------- History (inbox) and Past (Requests tab) ---------- */
+.hist {
+  flex: none;
+  margin-top: var(--sp-1);
+}
+.hist-t {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.hist-t:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.hist-t .ico {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.15s;
+}
+.hist.open .hist-t .ico {
+  transform: rotate(90deg);
+}
+.hist-l {
+  margin-top: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.hist-empty {
+  padding: 10px 12px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.hrow {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  column-gap: var(--sp-5);
+  align-items: start;
+  padding: var(--sp-4) var(--sp-5);
+  transition: background 0.12s;
+}
+.hrow .sw {
+  margin-top: 2px;
+}
+.hrow .tag {
+  margin-top: 1px;
+}
+.hrow + .hrow {
+  border-top: 1px solid var(--border);
+}
+.hrow:hover {
+  background: var(--raised);
+}
+.h-t {
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.h-s {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.h-c {
+  margin-top: var(--sp-2);
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--border-hi);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.h-c b {
+  font-weight: 500;
+  color: var(--text);
+  opacity: 0.85;
+}
+.tag {
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.tag.no {
+  color: var(--danger);
+  border-color: rgba(224, 108, 95, 0.4);
+}
+.tag.dim {
+  color: var(--muted);
+}
+
+/* ---------- Requests tab ---------- */
+.rq {
+  padding: var(--sp-8) var(--sp-9) 24px;
+}
+.rq-sec + .rq-sec {
+  margin-top: 22px;
+}
+.rq-h {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.rq-h .mono {
+  letter-spacing: 0;
+  color: var(--text);
+  opacity: 0.8;
+}
+.rq-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.rq-past {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.rp {
+  padding: 10px 12px;
+}
+.rp + .rp {
+  border-top: 1px solid var(--border);
+}
+.rp-top {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-5);
+}
+.rp-t {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-sm2);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.rp-s {
+  margin-top: 1px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.rp-c {
+  margin-top: var(--sp-3);
+  padding: 2px 0 2px var(--sp-5);
+  border-left: 1px solid var(--border-hi);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rp-c b {
+  font-weight: 500;
+  color: var(--text);
+  opacity: 0.85;
+}
+
+/* ---------- Milestones tab ---------- */
+.ms-wrap {
+  padding: var(--sp-8) var(--sp-9);
+}
+.ms {
+  padding: var(--sp-6) var(--sp-9);
+  margin: 0;
+  list-style: none;
+}
+.ms li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  min-height: 34px;
+  padding: 6px 0;
+  font-size: var(--fs-md);
+  border-bottom: 1px solid var(--border);
+}
+.ms .box {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-hi);
+  flex: none;
+}
+.ms .box .ico {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.2;
+}
+.ms li.d .box {
+  background: var(--success);
+  border-color: var(--success);
+  color: var(--bg);
+}
+.ms li.c .box {
+  border-color: var(--success);
+}
+.ms li.c .box::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  opacity: 0.55;
+  animation: seg 1.8s ease-in-out infinite;
+}
+.ms li.e {
+  color: var(--muted);
+}
+.ms .m {
+  margin-left: auto;
+  font: var(--fs-xs) var(--mono);
+  color: var(--muted);
+}
+
+/* ---------- panel header: who the agent reports to ---------- */
+.p-reports {
+  margin-top: 1px;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- messages the console wrote into the stream ---------- */
+.msg.note .note-card {
+  padding: var(--sp-4) var(--sp-5);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}
+.note-head b {
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.9;
+}
+.note-head .mono {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+}
+.note-text {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm2);
+  line-height: 1.5;
+  color: var(--text);
+  opacity: 0.85;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.add-c {
+  margin-left: -6px;
+}

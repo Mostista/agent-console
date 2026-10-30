@@ -19,8 +19,9 @@ import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode
  * - `--disable-slash-commands` is deliberately NOT used: it saves 0 tokens and breaks `/compact`,
  *   which the handoff fallback needs (research: opus-context REPORT, section 4).
  *
- * `--permission-mode` non-bypass values need a permission prompt tool (phase 3); until then a tool call
- * that would prompt is denied by the CLI.
+ * `--permission-mode` non-bypass values need a permission prompt tool: the manager passes
+ * `--permission-prompt-tool mcp__console__approve` (console-mcp) then, plus `--allowedTools mcp__console` so the console's own
+ * tools never prompt. `--mcp-config` carries the per-agent console server (docs: headless / cli-reference).
  */
 
 export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep';
@@ -61,6 +62,12 @@ export interface LaunchConfig {
   settingsPath: string | null;
   /** Directory for the hook's state and logs (FILTER_LOG_DIR). Used in lean and ultra with settingsPath. */
   hookLogDir: string | null;
+  /** MCP config file with the "console" server (--mcp-config). Null: no MCP servers. */
+  mcpConfigPath?: string | null;
+  /** Full MCP tool name that answers permission prompts (--permission-prompt-tool). Only for non-bypass modes. */
+  permissionPromptTool?: string | null;
+  /** Tools that never need a permission prompt (--allowedTools), for example the whole console server. */
+  allowedTools?: readonly string[];
 }
 
 export interface LaunchGlobals {
@@ -106,10 +113,14 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
     '--replay-user-messages',
   ];
   if (globals.partialMessages ?? true) args.push('--include-partial-messages');
-  args.push('--strict-mcp-config', '--model', config.model);
+  args.push('--strict-mcp-config');
+  if (config.mcpConfigPath) args.push('--mcp-config', config.mcpConfigPath);
+  args.push('--model', config.model);
   if (config.effort) args.push('--effort', config.effort);
   if (config.fallbackModel && config.fallbackModel !== config.model) args.push('--fallback-model', config.fallbackModel);
   args.push('--permission-mode', globals.permissionMode);
+  if (config.permissionPromptTool) args.push('--permission-prompt-tool', config.permissionPromptTool);
+  if (config.allowedTools && config.allowedTools.length > 0) args.push('--allowedTools', config.allowedTools.join(','));
   args.push(config.resume ? '--resume' : '--session-id', config.sessionId);
 
   if (lean) args.push('--tools', LEAN_TOOLS, '--exclude-dynamic-system-prompt-sections');

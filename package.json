@@ -14,7 +14,7 @@
     "web"
   ],
   "scripts": {
-    "dev": "npm run build -w shared && concurrently -k -n shared,server,web -c gray,yellow,cyan \"npm run dev -w shared\" \"npm run dev -w server\" \"npm run dev -w web\"",
+    "dev": "npm run build -w shared && npm run build -w console-mcp && concurrently -k -n shared,server,web -c gray,yellow,cyan \"npm run dev -w shared\" \"npm run dev -w server\" \"npm run dev -w web\"",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present",
     "test": "npm run build -w shared && npm run test --workspaces --if-present"

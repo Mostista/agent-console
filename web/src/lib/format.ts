@@ -73,6 +73,11 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** Name shown on a tool card: the console's own tools read "console.message" instead of "mcp__console__message". */
+export function toolDisplayName(name: string): string {
+  return name.startsWith('mcp__console__') ? `console.${name.slice('mcp__console__'.length)}` : name;
+}
+
 /** One-line summary of a tool call's input for the collapsed card header. */
 export function toolArgSummary(name: string, input: Record<string, unknown>): string {
   const str = (k: string): string | null => (typeof input[k] === 'string' && input[k] !== '' ? (input[k] as string) : null);
@@ -86,6 +91,19 @@ export function toolArgSummary(name: string, input: Record<string, unknown>): st
     case 'MultiEdit':
     case 'NotebookEdit':
       return str('file_path') ?? str('notebook_path') ?? '';
+    case 'mcp__console__message':
+      return `to ${str('to') ?? '?'}: ${firstLine(str('text') ?? '')}`;
+    case 'mcp__console__request':
+      return `${str('kind') ?? 'request'}: ${firstLine(str('title') ?? '')}`;
+    case 'mcp__console__milestones': {
+      if (Array.isArray(input.set)) return `set ${input.set.length} milestones`;
+      const parts: string[] = [];
+      if (typeof input.done === 'number') parts.push(`done #${input.done + 1}`);
+      if (typeof input.current === 'number') parts.push(`now #${input.current + 1}`);
+      return parts.join(' · ');
+    }
+    case 'mcp__console__handoff_note':
+      return 'saved';
     case 'Glob':
       return [str('pattern'), str('path')].filter(Boolean).join(' · ');
     case 'Grep':

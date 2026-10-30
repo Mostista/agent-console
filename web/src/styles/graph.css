@@ -24,12 +24,12 @@
 .node {
   position: relative;
   width: 176px;
-  height: 106px;
+  height: 114px;
   padding: 14px 12px 0;
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr);
   column-gap: 12px;
-  grid-template-rows: 58px auto;
+  grid-template-rows: 66px auto;
   align-content: start;
   background: var(--panel);
   border: 1px solid var(--border);

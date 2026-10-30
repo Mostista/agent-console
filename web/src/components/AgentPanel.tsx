@@ -1,16 +1,19 @@
 import { useState } from 'react';
 import type { AgentSummary } from '@console/shared';
 import { isBusy, present } from '../lib/agentView';
+import { hasBlockingPending } from '../lib/inbox';
 import { formatTokens, shortModel } from '../lib/format';
 import { roleName } from '../lib/models';
 import { useStore } from '../state/store';
 import { Composer } from './chat/Composer';
 import { Transcript } from './chat/Transcript';
 import { Icon } from './Icon';
+import { MilestonesPane } from './MilestonesPane';
+import { RequestsPane } from './RequestsPane';
 import { SettingsPane } from './SettingsPane';
 import { Sprite } from './Sprite';
 
-type PaneTab = 'chat' | 'settings';
+type PaneTab = 'chat' | 'requests' | 'milestones' | 'settings';
 
 interface AgentPanelProps {
   agent: AgentSummary;
@@ -47,6 +50,9 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
   const activity = useStore((s) => s.activity[agent.config.id]);
   const p = present(agent, activity);
   const busy = isBusy(agent.status.state);
+  const pending = useStore((s) => Object.values(s.inbox).filter((i) => i.agentId === agent.config.id && i.status === 'pending').length);
+  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), agent.config.id));
+  const bossName = useStore((s) => (agent.config.reportsTo ? s.agents[agent.config.reportsTo]?.config.name : undefined));
 
   return (
     <div className={`agent-panel is-${variant}`}>
@@ -68,12 +74,13 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
               {shortModel(agent.config.model)}
             </span>
             <span className="sep" />
-            <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
+            <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
             <span className={p.tone === 'error' ? 'st-err' : undefined}>
               {p.label}
               {p.detail && ` · ${p.detail}`}
             </span>
           </div>
+          {bossName && <div className="p-reports">Reports to {bossName}</div>}
         </div>
         {variant === 'slide' && (
           <div className="p-act">
@@ -94,6 +101,13 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
         <button type="button" role="tab" aria-selected={tab === 'chat'} className={`p-tab${tab === 'chat' ? ' on' : ''}`} onClick={() => setTab('chat')}>
           Chat
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'requests'} className={`p-tab${tab === 'requests' ? ' on' : ''}`} onClick={() => setTab('requests')}>
+          Requests
+          {pending > 0 && <span className="cnt">{pending}</span>}
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'milestones'} className={`p-tab${tab === 'milestones' ? ' on' : ''}`} onClick={() => setTab('milestones')}>
+          Milestones
+        </button>
         <button type="button" role="tab" aria-selected={tab === 'settings'} className={`p-tab${tab === 'settings' ? ' on' : ''}`} onClick={() => setTab('settings')}>
           Settings
         </button>
@@ -104,6 +118,14 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
           <section className="pane chat">
             <Transcript agent={agent} />
             <Composer agent={agent} />
+          </section>
+        ) : tab === 'requests' ? (
+          <section className="pane">
+            <RequestsPane agent={agent} />
+          </section>
+        ) : tab === 'milestones' ? (
+          <section className="pane">
+            <MilestonesPane agent={agent} />
           </section>
         ) : (
           <section className="pane">

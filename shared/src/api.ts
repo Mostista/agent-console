@@ -14,6 +14,8 @@ export interface CreateAgentRequest {
   handoffThreshold?: number;
   sprite?: string;
   systemPrompt?: string;
+  /** Agent id of an orchestrator, or null. */
+  reportsTo?: string | null;
 }
 
 /** `role` and `id` are immutable. */

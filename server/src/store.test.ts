@@ -29,7 +29,7 @@ describe('Store', () => {
 describe('Store runtime tables', () => {
   const config = {
     id: 'a1', name: 'n', role: 'worker' as const, customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'low' as const,
-    mode: 'lean' as const, handoffThreshold: 100000, sprite: 'knight', systemPrompt: '',
+    mode: 'lean' as const, handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null,
   };
 
   it('assigns increasing seq per agent across sessions and filters by after', () => {
@@ -111,9 +111,57 @@ describe('migration 3 (roles, fallback model, fast mode)', () => {
       expect(byId.o1).toMatchObject({ role: 'orchestrator', customRole: null, fallbackModel: null, fastMode: false, systemPrompt: '' });
       expect(byId.w1?.systemPrompt).toBe('My own prompt');
       expect(byId.g1?.role).toBe('governor'); // kept, though no longer offered in pickers
+      expect(byId.o1?.reportsTo).toBeNull(); // migration 4 starts every existing agent without an orchestrator
       store.updateAgentConfig({ ...byId.w1!, role: 'worker', fallbackModel: 'claude-haiku-5-5', fastMode: true, customRole: null });
       expect(store.getAgent('w1')?.config).toMatchObject({ fallbackModel: 'claude-haiku-5-5', fastMode: true });
       store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Store migration 4 (console-mcp, inbox)', () => {
+  it('upgrades a phase-2 database in place: agents, transcript and settings survive; new tables start empty', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-store-'));
+    try {
+      const file = path.join(dir, 'console.db');
+      const db = new DatabaseSync(file);
+      db.exec('CREATE TABLE migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);');
+      for (const m of MIGRATIONS.filter((x) => x.id <= 3)) {
+        db.exec(m.sql);
+        db.prepare('INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)').run(m.id, m.name, 't');
+      }
+      db.exec(
+        `INSERT INTO agents (id, name, role, model, effort, mode, handoff_threshold, sprite, system_prompt, state, created_at) VALUES ('a1', 'old', 'worker', 'claude-haiku-5-5', 'low', 'lean', 100000, 'knight', 'keep me', 'stopped', 't');
+         INSERT INTO transcript_items (agent_id, seq, session_id, json) VALUES ('a1', 1, 's', '{"kind":"status","seq":1,"ts":"t","status":"started"}');
+         INSERT INTO settings (key, value) VALUES ('permissionMode', 'manual');`,
+      );
+      db.close();
+
+      const store = new Store(file);
+      expect(store.appliedMigrations().map((m) => m.id)).toEqual([1, 2, 3, 4]);
+      const row = store.listAgents()[0]!;
+      expect(row.config).toMatchObject({ id: 'a1', name: 'old', systemPrompt: 'keep me', reportsTo: null });
+      expect(row.milestones).toBeNull();
+      expect(store.listTranscript('a1', 0, 10)).toHaveLength(1);
+      expect(store.getSetting('permissionMode')).toBe('manual');
+      expect(store.listInboxItems()).toEqual([]);
+
+      store.setMilestones('a1', { items: ['a', 'b', 'c'], done: [0], current: 1 });
+      store.updateAgentConfig({ ...row.config, reportsTo: 'a1' });
+      store.insertInboxItem({
+        id: 'i1', agentId: 'a1', kind: 'question', title: 't', detail: null, tool: null, status: 'pending', comment: null,
+        createdAt: '2026-01-01T00:00:00.000Z', resolvedAt: null, blocking: false,
+      });
+      expect(store.resolveInboxItem('i1', 'accepted', 'yes', 'now')).toBe(true);
+      expect(store.resolveInboxItem('i1', 'vetoed', null, 'later')).toBe(false); // only a pending item can be resolved
+      expect(store.getInboxItem('i1')).toMatchObject({ status: 'accepted', comment: 'yes', resolvedAt: 'now' });
+      store.close();
+
+      const reopened = new Store(file);
+      expect(reopened.listAgents()[0]).toMatchObject({ milestones: { items: ['a', 'b', 'c'], done: [0], current: 1 }, config: { reportsTo: 'a1' } });
+      reopened.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

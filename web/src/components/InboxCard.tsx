@@ -1,0 +1,117 @@
+import { useState } from 'react';
+import type { InboxDecision, InboxItem } from '@console/shared';
+import { isBusy } from '../lib/agentView';
+import { decisionButtons, kindNoun, kindVerb, relativeTime, statusTag } from '../lib/inbox';
+import { useNow } from '../lib/useNow';
+import { useStore } from '../state/store';
+import { Sprite } from './Sprite';
+
+interface Props {
+  item: InboxItem;
+  /** "inbox": the right column (sprite, name and verb on the head). "panel": the agent's Requests tab (the agent is already known). */
+  where: 'inbox' | 'panel';
+}
+
+/** One request card (mockup: .card). Accept/Veto, or Approve/Deny for a permission prompt, with an optional comment sent along. */
+export function InboxCard({ item, where }: Props) {
+  const agent = useStore((s) => s.agents[item.agentId]);
+  const flashing = useStore((s) => s.flash[item.id] === true);
+  const resolve = useStore((s) => s.resolveInbox);
+  const now = useNow();
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState<InboxDecision | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const name = agent?.config.name ?? 'an agent';
+
+  // Just answered: a compact confirmation, then the card moves on to History / Past.
+  if (item.status !== 'pending') {
+    if (!flashing) return null;
+    const tag = statusTag(item);
+    return (
+      <article className="card quiet resolved" data-item={item.id}>
+        <div className="c-done">
+          <div className="cd-m">
+            <div>
+              <b>{tag.label}</b>
+              {item.comment ? ' · with comment' : ''}
+            </div>
+            <div className="cd-s">
+              {name}: {item.title}
+            </div>
+          </div>
+          <span className="cd-r">Moving to {where === 'inbox' ? 'History' : 'Past'}</span>
+        </div>
+      </article>
+    );
+  }
+
+  const [primary, secondary] = decisionButtons(item);
+  const answer = async (decision: InboxDecision) => {
+    if (busy) return;
+    setBusy(decision);
+    setError(null);
+    try {
+      await resolve(item.id, decision, draft.trim() === '' ? null : draft.trim());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    }
+  };
+  const isBash = item.tool === 'Bash';
+
+  return (
+    <article className="card pending" data-item={item.id} data-blocking={item.blocking || undefined}>
+      {where === 'inbox' ? (
+        <div className="c-head">
+          {agent ? <Sprite sprite={agent.config.sprite} size={32} working={isBusy(agent.status.state)} idle={!isBusy(agent.status.state)} /> : <span className="sw s32" />}
+          <span className="c-who">{name}</span>
+          <span className={`c-verb${item.blocking ? ' amb' : ''}`}>{kindVerb(item)}</span>
+          <span className="c-time">{relativeTime(item.createdAt, now)}</span>
+        </div>
+      ) : (
+        <div className="c-head">
+          <span className="c-who">{item.blocking ? 'Needs approval' : kindNoun(item)}</span>
+          <span className="c-time">{relativeTime(item.createdAt, now)}</span>
+        </div>
+      )}
+      <div className="c-title">
+        {item.tool && <span className="tool-pill">{item.tool}</span>}
+        {item.title}
+      </div>
+      {item.tool && item.detail && (
+        <pre className="cmd">
+          {isBash && <i>$ </i>}
+          {item.detail}
+        </pre>
+      )}
+      {!item.tool && item.detail && <p className="c-why">{item.detail}</p>}
+      <div className="c-note">
+        <span className={`sdot ${item.blocking ? 'wait' : 'work'}`} />
+        {item.blocking ? `${name} is waiting for this` : `${name} keeps working while you decide`}
+      </div>
+      <button type="button" className="link-btn add-c" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? '− remove comment' : '+ add comment'}
+      </button>
+      {open && (
+        <div className="c-comment">
+          <textarea value={draft} placeholder={`Add a note for ${name}`} aria-label={`Comment for ${name}`} autoFocus onChange={(e) => setDraft(e.target.value)} />
+        </div>
+      )}
+      {error && (
+        <div className="c-err" role="alert">
+          {error}
+        </div>
+      )}
+      <div className="c-actions">
+        <button type="button" className="btn primary" disabled={busy !== null} aria-busy={busy === primary.decision} onClick={() => void answer(primary.decision)}>
+          {primary.label}
+        </button>
+        <button type="button" className="btn ghost" disabled={busy !== null} aria-busy={busy === secondary.decision} onClick={() => void answer(secondary.decision)}>
+          {secondary.label}
+        </button>
+      </div>
+    </article>
+  );
+}

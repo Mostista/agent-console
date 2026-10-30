@@ -6,9 +6,11 @@ import { useStore } from '../state/store';
 import { AgentPanel } from './AgentPanel';
 import { GraphCanvas } from './GraphCanvas';
 import { Icon } from './Icon';
+import { InboxColumn } from './InboxColumn';
 import { Sprite } from './Sprite';
 
 function Summary({ agents }: { agents: AgentSummary[] }) {
+  const requests = useStore((s) => Object.values(s.inbox).filter((i) => i.status === 'pending').length);
   const working = agents.filter((a) => isBusy(a.status.state)).length;
   const failed = agents.filter((a) => a.status.state === 'error').length;
   const idle = agents.length - working - failed;
@@ -19,6 +21,14 @@ function Summary({ agents }: { agents: AgentSummary[] }) {
         <>
           {' '}
           · <span className="bad"><b>{failed}</b> {failed === 1 ? 'error' : 'errors'}</span>
+        </>
+      )}
+      {requests > 0 && (
+        <>
+          <span className="div" />
+          <span className="amb">
+            <b>{requests}</b> {requests === 1 ? 'request' : 'requests'}
+          </span>
         </>
       )}
     </span>
@@ -94,7 +104,7 @@ export function GraphView() {
   }
 
   return (
-    <main className={`main${hasPanel ? ' has-panel' : ''}`}>
+    <main className={`main with-inbox${hasPanel ? ' has-panel' : ''}`}>
       <section className={`canvas${loaded && list.length > 0 ? ' has-flow' : ''}`} aria-label="Agent graph">
         <div className="c-top">
           <button type="button" className="btn lg" onClick={() => setNewAgentOpen(true)}>
@@ -105,6 +115,7 @@ export function GraphView() {
         </div>
         {center}
       </section>
+      <InboxColumn />
       <SlideOver />
     </main>
   );

@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AgentConfig,
+  InboxItem,
+  InboxKind,
+  InboxStatus,
+  Milestones,
   AgentMode,
   AgentRole,
   AgentState,
@@ -105,10 +109,42 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
         WHERE system_prompt = 'You are the orchestrator of a small team of coding agents. You talk to the user, break their goals into tasks, and keep answers short.';
     `,
   },
+  {
+    id: 4,
+    name: 'console-mcp-inbox',
+    // Existing agents keep everything: reports_to and milestones start empty. Inbox rows reference the asking agent.
+    sql: `
+      ALTER TABLE agents ADD COLUMN reports_to TEXT;
+      ALTER TABLE agents ADD COLUMN milestones TEXT;
+      CREATE TABLE inbox_items (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT,
+        tool TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        comment TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT,
+        blocking INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX inbox_items_status ON inbox_items (status, created_at);
+      CREATE INDEX inbox_items_agent ON inbox_items (agent_id, created_at);
+      -- Stored for phase 6 (handoffs); nothing reads it yet.
+      CREATE TABLE handoff_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        ts TEXT NOT NULL,
+        text TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export interface AgentRow {
   config: AgentConfig;
+  milestones: Milestones | null;
   state: AgentState;
   error: string | null;
   createdAt: string;
@@ -216,10 +252,10 @@ export class Store {
 
   insertAgent(config: AgentConfig, createdAt: string): void {
     this.run(
-      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
       config.id, config.name, config.role, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
-      config.handoffThreshold, config.sprite, config.systemPrompt, createdAt,
+      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, createdAt,
     );
   }
 
@@ -234,9 +270,13 @@ export class Store {
 
   updateAgentConfig(config: AgentConfig): void {
     this.run(
-      `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ? WHERE id = ?`,
-      config.name, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.id,
+      `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ?, reports_to = ? WHERE id = ?`,
+      config.name, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.id,
     );
+  }
+
+  setMilestones(id: string, milestones: Milestones | null): void {
+    this.run('UPDATE agents SET milestones = ? WHERE id = ?', milestones ? JSON.stringify(milestones) : null, id);
   }
 
   setAgentState(id: string, state: AgentState, error: string | null): void {
@@ -370,6 +410,63 @@ export class Store {
     return Number(row?.t ?? 0);
   }
 
+  // ---- inbox ----
+
+  insertInboxItem(item: InboxItem): void {
+    this.run(
+      `INSERT INTO inbox_items (id, agent_id, kind, title, detail, tool, status, comment, created_at, resolved_at, blocking)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      item.id, item.agentId, item.kind, item.title, item.detail, item.tool, item.status, item.comment, item.createdAt, item.resolvedAt, item.blocking ? 1 : 0,
+    );
+  }
+
+  getInboxItem(id: string): InboxItem | undefined {
+    const row = this.get('SELECT * FROM inbox_items WHERE id = ?', id);
+    return row ? toInboxItem(row) : undefined;
+  }
+
+  /** Newest first. */
+  listInboxItems(filter: { status?: InboxStatus; agentId?: string } = {}): InboxItem[] {
+    const where: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.status) {
+      where.push('status = ?');
+      params.push(filter.status);
+    }
+    if (filter.agentId) {
+      where.push('agent_id = ?');
+      params.push(filter.agentId);
+    }
+    const sql = `SELECT * FROM inbox_items ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC`;
+    return this.all(sql, ...params).map(toInboxItem);
+  }
+
+  /** Marks a pending item as resolved. Returns false when it was not pending (already answered or expired). */
+  resolveInboxItem(id: string, status: InboxStatus, comment: string | null, resolvedAt: string): boolean {
+    const res = this.db.prepare(`UPDATE inbox_items SET status = ?, comment = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`).run(status, comment, resolvedAt, id);
+    return Number(res.changes) > 0;
+  }
+
+  /** Expires every pending blocking item (their waiting tool calls died with the previous server). Returns the affected ids. */
+  expirePendingBlocking(resolvedAt: string, agentId?: string): string[] {
+    return this.transaction(() => {
+      const ids = this.all(`SELECT id FROM inbox_items WHERE status = 'pending' AND blocking = 1${agentId ? ' AND agent_id = ?' : ''}`, ...(agentId ? [agentId] : [])).map((r) => String(r.id));
+      for (const id of ids) this.run(`UPDATE inbox_items SET status = 'expired', resolved_at = ? WHERE id = ?`, resolvedAt, id);
+      return ids;
+    });
+  }
+
+  // ---- handoff notes (phase 6 reads them) ----
+
+  addHandoffNote(agentId: string, text: string, ts: string): void {
+    this.run('INSERT INTO handoff_notes (agent_id, ts, text) VALUES (?, ?, ?)', agentId, ts, text);
+  }
+
+  latestHandoffNote(agentId: string): { ts: string; text: string } | undefined {
+    const r = this.get('SELECT ts, text FROM handoff_notes WHERE agent_id = ? ORDER BY id DESC LIMIT 1', agentId);
+    return r ? { ts: String(r.ts), text: String(r.text) } : undefined;
+  }
+
   // ---- settings ----
 
   getSetting(key: string): string | undefined {
@@ -424,10 +521,39 @@ function toAgentRow(r: Row): AgentRow {
       handoffThreshold: Number(r.handoff_threshold),
       sprite: String(r.sprite),
       systemPrompt: String(r.system_prompt),
+      reportsTo: r.reports_to === null || r.reports_to === undefined ? null : String(r.reports_to),
     },
+    milestones: parseMilestones(r.milestones),
     state: String(r.state) as AgentState,
     error: r.error === null ? null : String(r.error),
     createdAt: String(r.created_at),
+  };
+}
+
+function parseMilestones(raw: unknown): Milestones | null {
+  if (typeof raw !== 'string' || raw === '') return null;
+  try {
+    const m = JSON.parse(raw) as Milestones;
+    return Array.isArray(m.items) ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+function toInboxItem(r: Row): InboxItem {
+  const opt = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+  return {
+    id: String(r.id),
+    agentId: String(r.agent_id),
+    kind: String(r.kind) as InboxKind,
+    title: String(r.title),
+    detail: opt(r.detail),
+    tool: opt(r.tool),
+    status: String(r.status) as InboxStatus,
+    comment: opt(r.comment),
+    createdAt: String(r.created_at),
+    resolvedAt: opt(r.resolved_at),
+    blocking: Number(r.blocking) === 1,
   };
 }
 

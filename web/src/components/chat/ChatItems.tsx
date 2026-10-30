@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import type { ToolCallItem, ToolResultItem } from '@console/shared';
-import { formatClock, formatDuration, toolArgSummary } from '../../lib/format';
+import { formatClock, formatDuration, toolArgSummary, toolDisplayName } from '../../lib/format';
 import { clipOutput, type AgentEntry, type Block, type PendingUser } from '../../lib/transcript';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
@@ -49,6 +49,41 @@ export const UserMessage = memo(function UserMessage({
   );
 });
 
+// ---- messages the console wrote into the stream ----
+
+/** A message from another agent, or the console's note about an answered request. Quiet on purpose: it is not the user and not this agent. */
+export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from: string | null; body: string; ts: string | null }) {
+  const sender = useStore((s) => (from === null ? undefined : Object.values(s.agents).find((a) => a.config.name === from)));
+  return (
+    <div className="msg note">
+      {from === null ? (
+        <div className="u-av">
+          <Icon name="grid" />
+        </div>
+      ) : (
+        <Sprite sprite={sender?.config.sprite ?? 'knight'} size={32} idle />
+      )}
+      <div className="msg-body">
+        <div className="note-card">
+          <div className="note-head">
+            {from === null ? (
+              <span>console</span>
+            ) : (
+              <>
+                <span>message from</span>
+                {sender && <Sprite sprite={sender.config.sprite} size={16} />}
+                <b>{from}</b>
+              </>
+            )}
+            <span className="mono">{formatClock(ts)}</span>
+          </div>
+          <p className="note-text">{body}</p>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 // ---- agent blocks ----
 
 function thinkingLabel(streaming: boolean, durationMs: number | null): string {
@@ -85,7 +120,7 @@ const ToolCard = memo(function ToolCard({ call, result }: { call: ToolCallItem; 
     <div className={`tool${open ? ' open' : ''}`}>
       <button type="button" className="tool-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="chev" />
-        <span className="t-name">{call.name}</span>
+        <span className="t-name">{toolDisplayName(call.name)}</span>
         <span className="t-arg">{toolArgSummary(call.name, call.input)}</span>
         <span className="t-dur">{formatDuration(result?.durationMs)}</span>
         <span className={`t-ok ${status}`}>{status}</span>
