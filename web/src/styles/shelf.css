@@ -80,13 +80,31 @@
   color: var(--text);
 }
 
-/* the items: a wrapping grid, two rows tall, then it scrolls */
+/* the items: a wrapping grid, two rows tall (and a peek of the third), then it scrolls; a fade at the bottom while more is below */
+.shelf-lw {
+  position: relative;
+}
+.shelf-lw::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 26px;
+  background: linear-gradient(to bottom, transparent, var(--panel));
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.shelf-lw.more::after {
+  opacity: 1;
+}
 .shelf-l {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(0, 224px));
   gap: 8px;
   padding: 2px 14px 12px;
-  max-height: 124px;
+  max-height: 130px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;

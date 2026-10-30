@@ -12,12 +12,15 @@ const WIDTH = 360;
 
 interface Place {
   left: number;
+  /** Distance from the shelf's top edge to the popover's bottom edge. */
+  lift: number;
   maxHeight: number;
   width: number;
 }
 
 /**
- * The completion report as a card floating over the graph, just above the shelf and over the item that was clicked.
+ * The completion report as a card floating over the graph, above the shelf and over the item that was clicked, lifted clear of the
+ * zoom controls and the legend that sit in the graph's bottom-left corner.
  * Esc and a click outside close it. `shelf` is the shelf's element: the card is positioned inside it, so it follows the shelf
  * when the panel opens or the window resizes.
  */
@@ -32,7 +35,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
   const [place, setPlace] = useState<Place | null>(null);
   const agents = useStore((s) => s.agents);
 
-  // Position above the clicked item, inside the shelf's width, and no taller than the room above the shelf.
+  // Position above the clicked item (and the zoom controls), inside the shelf's width, and no taller than the room left above.
   useLayoutEffect(() => {
     const compute = () => {
       const sr = shelf.getBoundingClientRect();
@@ -43,9 +46,14 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
       // The room above the shelf, up to the bottom of the stats line.
       const canvas = shelf.closest('.canvas');
       const statsBottom = canvas?.querySelector('.c-top')?.getBoundingClientRect().bottom ?? (canvas?.getBoundingClientRect().top ?? 0) + 56;
-      const room = sr.top - statsBottom - 2 * GAP;
+      // The zoom group and legend sit at the bottom-left of the graph, right above the shelf: the card goes above them, never over them.
+      const zoomTop = canvas?.querySelector('.zoom')?.getBoundingClientRect().top;
+      const bottom = zoomTop !== undefined && zoomTop < sr.top ? zoomTop : sr.top;
+      const lift = sr.top - bottom + GAP;
+      const room = bottom - statsBottom - 2 * GAP;
       setPlace({
         left: clampLeft(want, width, EDGE, sr.width - EDGE),
+        lift,
         width,
         maxHeight: Math.max(160, room),
       });
@@ -53,6 +61,8 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
     compute();
     const ro = new ResizeObserver(compute);
     ro.observe(shelf);
+    const canvas = shelf.closest('.canvas');
+    if (canvas) ro.observe(canvas); // the window's height moves the zoom controls
     return () => ro.disconnect();
   }, [shelf, id]);
 
@@ -96,6 +106,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
       tabIndex={-1}
       style={{
         left: place?.left ?? 0,
+        bottom: place ? `calc(100% + ${place.lift}px)` : undefined,
         width: place?.width ?? WIDTH,
         maxHeight: place?.maxHeight,
         visibility: place ? 'visible' : 'hidden',
