@@ -1,4 +1,5 @@
 import type { ServerMessage } from '@console/shared';
+import { emitServerMessage } from './serverEvents';
 import { backoffMs, wsUrl } from './ws';
 import { useStore } from '../state/store';
 
@@ -44,7 +45,9 @@ export class ConsoleSocket {
     };
     ws.onmessage = (e) => {
       try {
-        useStore.getState().handleMessage(JSON.parse(String(e.data)) as ServerMessage);
+        const msg = JSON.parse(String(e.data)) as ServerMessage;
+        useStore.getState().handleMessage(msg);
+        emitServerMessage(msg);
       } catch {
         /* ignore malformed frames */
       }
