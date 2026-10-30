@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONSOLE_SERVER, DEFAULT_MESSAGE_POLICY, MESSAGE_POLICIES, consoleToolName, supportsFastMode } from '@console/shared';
+import { CONSOLE_SERVER, DEFAULT_MESSAGE_POLICY, DEFAULT_NOTIFICATIONS, MESSAGE_POLICIES, consoleToolName, supportsFastMode } from '@console/shared';
 import type {
   AgentConfig,
+  CompletionReport,
+  FinishedInfo,
+  NotificationSettings,
   MessagePolicy,
   Milestones,
   PermissionMode,
@@ -17,14 +20,16 @@ import type {
   ServerMessage,
   Settings,
   TranscriptItem,
-  UpdateAgentRequest,
   UpdateAgentResponse,
   UpdateSettingsRequest,
   UsageSummary,
   UsageWindows,
 } from '@console/shared';
 import { ApiError, badRequest, notFound } from '../errors.js';
+import { Journal } from '../journal.js';
 import type { SessionRow, Store } from '../store.js';
+import { parseNotifications, type AgentPatch } from '../validate.js';
+import { buildSummaryReport, workedWith } from './finish.js';
 import { externalizeImages, type Outgoing } from './input.js';
 import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
 import type { ParseOutput } from './parser.js';
@@ -120,6 +125,10 @@ interface Runtime {
   paused: boolean;
   /** The one queue for a paused agent, in arrival order. */
   held: Outgoing[];
+  /** Set when the agent finished: it sits on the Completed shelf, its process is stopped and nothing is delivered to it. */
+  finished: FinishedInfo | null;
+  /** The agent called `finish`: its report waits for the current turn to end, then the process is stopped. */
+  pendingFinish: { outcome: string; decisions: string[] } | null;
 }
 
 interface PendingMessage extends Outgoing {
@@ -158,11 +167,13 @@ export class AgentManager {
   private readonly log: (message: string) => void;
   private windows: UsageWindows = { fiveHour: null, sevenDay: null, updatedAt: null };
   private consoleHooks: ConsoleHooks | null = null;
+  private readonly journal: Journal;
 
   constructor(options: ManagerOptions) {
     this.opts = options;
     this.store = options.store;
     this.now = options.now ?? Date.now;
+    this.journal = new Journal(options.store, options.broadcast, this.now);
     this.log = options.log ?? (() => undefined);
 
     // Crash recovery: processes recorded as running died with the previous server.
@@ -190,6 +201,8 @@ export class AgentManager {
         milestones: row.milestones,
         paused: false,
         held: [],
+        finished: row.finished,
+        pendingFinish: null,
       });
     }
 
@@ -217,11 +230,23 @@ export class AgentManager {
     const policy = this.store.getSetting('messagePolicy');
     const max = Number(this.store.getSetting('maxConcurrentAgents'));
     return {
+      notifications: this.storedNotifications(),
       messagePolicy: MESSAGE_POLICIES.find((p) => p === policy) ?? DEFAULT_MESSAGE_POLICY,
       permissionMode: (permission as Settings['permissionMode'] | undefined) ?? 'bypassPermissions',
       workspaceDir: workspace ?? path.join(this.opts.dataDir, 'workspace'),
       maxConcurrentAgents: Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_CONCURRENT,
     };
+  }
+
+  /** The saved notification preferences; the defaults when nothing valid is stored. */
+  private storedNotifications(): NotificationSettings {
+    const raw = this.store.getSetting('notifications');
+    if (raw === undefined) return DEFAULT_NOTIFICATIONS;
+    try {
+      return parseNotifications(JSON.parse(raw));
+    } catch {
+      return DEFAULT_NOTIFICATIONS;
+    }
   }
 
   /** Who agents may message (ConsoleAgents). */
@@ -245,7 +270,7 @@ export class AgentManager {
    */
   updateSettings(patch: UpdateSettingsRequest): Settings {
     if (patch.workspaceDir !== undefined) fs.mkdirSync(patch.workspaceDir, { recursive: true });
-    for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, String(value));
+    for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' ? JSON.stringify(value) : String(value));
     if (patch.permissionMode !== undefined && isBypass(patch.permissionMode)) this.consoleHooks?.onBypassEnabled();
     this.drain();
     return this.getSettings();
@@ -300,6 +325,7 @@ export class AgentManager {
       systemPrompt: req.systemPrompt ?? '',
       reportsTo: req.reportsTo ?? null,
       cwd: null,
+      position: null,
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
     this.checkReportsTo(config.id, config.reportsTo);
@@ -323,6 +349,8 @@ export class AgentManager {
       milestones: null,
       paused: this.pauseAllActive, // an agent created during a pause-all joins it
       held: [],
+      finished: null,
+      pendingFinish: null,
     };
     if (rt.paused) this.pausedByAll.add(config.id);
     this.runtimes.set(config.id, rt);
@@ -330,16 +358,35 @@ export class AgentManager {
     return this.summary(rt);
   }
 
-  updateAgent(id: string, patch: UpdateAgentRequest): UpdateAgentResponse {
+  updateAgent(id: string, fullPatch: AgentPatch): UpdateAgentResponse {
     const rt = this.mustGet(id);
+    const { position, ...patch } = fullPatch;
     if (patch.customRole && rt.config.role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
     if (patch.reportsTo !== undefined) this.checkReportsTo(id, patch.reportsTo);
     if (patch.name !== undefined) this.checkNameFree(patch.name, id);
-    const next: AgentConfig = { ...rt.config, ...patch, ...(patch.name !== undefined ? { name: patch.name.trim() } : {}) };
-    this.store.updateAgentConfig(next);
-    rt.config = next;
+    if (position !== undefined) {
+      // UI-only: saved and broadcast, never part of the launch signature, so a running process is not restarted.
+      this.store.setPosition(id, position);
+      rt.config = { ...rt.config, position };
+    }
+    if (Object.keys(patch).length > 0) {
+      const next: AgentConfig = { ...rt.config, ...patch, ...(patch.name !== undefined ? { name: patch.name.trim() } : {}) };
+      this.store.updateAgentConfig(next);
+      rt.config = next;
+    }
     this.emitAgent(rt);
     return { agent: this.summary(rt), appliesOnNextMessage: this.isOutdated(rt) };
+  }
+
+  /** "Tidy up": forgets every dragged position, so the UI lays the graph out automatically again. Returns how many agents had one. */
+  resetPositions(): number {
+    const cleared = this.store.clearAllPositions();
+    for (const rt of this.runtimes.values()) {
+      if (rt.config.position == null) continue;
+      rt.config = { ...rt.config, position: null };
+      this.emitAgent(rt);
+    }
+    return cleared;
   }
 
   /** An agent can only report to an existing orchestrator other than itself. */
@@ -367,6 +414,10 @@ export class AgentManager {
    */
   sendMessage(id: string, text: string, options: { automated?: boolean; images?: ImageInput[] } = {}): { queued: boolean; agent: AgentSummary } {
     const rt = this.mustGet(id);
+    if (rt.finished) {
+      // Finished agents take nothing: the user must Revive first; the console service refuses agent messages before getting here.
+      throw new ApiError(409, 'finished', options.automated ? `${rt.config.name} has finished` : `${rt.config.name} has finished: revive it first to continue the conversation`);
+    }
     const msg: Outgoing = options.images && options.images.length > 0 ? { text, images: options.images } : { text };
     if (options.automated !== true && this.pauseAllActive) this.resumeAll(); // the user spoke: a pause-all is over
     if (rt.paused) {
@@ -420,6 +471,7 @@ export class AgentManager {
     const keptHeld = new Map<string, Outgoing[]>();
     const newlyPaused: Runtime[] = [];
     for (const rt of this.runtimes.values()) {
+      if (rt.finished) continue; // nothing to pause: no process, takes no messages
       if (rt.paused) {
         if (targets.includes(rt)) keptHeld.set(rt.config.id, rt.held);
         continue;
@@ -588,6 +640,127 @@ export class AgentManager {
       this.emitAgent(other);
     }
     this.opts.broadcast({ type: 'agent.removed', agentId: id });
+  }
+
+  // ---- finishing (phase 4) ----
+
+  isFinished(id: string): boolean {
+    return this.runtimes.get(id)?.finished != null;
+  }
+
+  /**
+   * The agent called `finish`. Its current turn ends normally (the tool reply, a last sign-off), then the process is
+   * stopped and the agent moves to the Completed shelf. An agent with no turn running finishes at once.
+   * Throws 409 when it already finished.
+   */
+  requestFinish(id: string, input: { outcome: string; decisions: string[] }): void {
+    const rt = this.mustGet(id);
+    if (rt.finished) throw new ApiError(409, 'finished', `${rt.config.name} has already finished`);
+    if (rt.pendingFinish) return;
+    if (rt.proc?.alive && this.isActive(rt)) {
+      rt.pendingFinish = input;
+      return;
+    }
+    void this.completeFinish(rt, { ...input, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
+  }
+
+  /**
+   * The user's "Mark as finished". A working agent needs `force`, which stops its current turn first (409 without it).
+   * The report is the free summary (no tokens): milestones, who it messaged, its last message.
+   */
+  async finishByUser(id: string, force: boolean): Promise<AgentSummary> {
+    const rt = this.mustGet(id);
+    if (rt.finished) throw new ApiError(409, 'already_finished', `${rt.config.name} has already finished`);
+    if (this.isActive(rt) && !force) {
+      throw new ApiError(409, 'working', `${rt.config.name} is working: stop its current work and finish? (send force: true)`);
+    }
+    await this.stop(id); // also drops queued and held messages
+    if (rt.finished) return this.summary(rt); // finished by its own `finish` call while we stopped it
+    rt.pendingFinish = null;
+    const report = buildSummaryReport({
+      milestones: rt.milestones,
+      workedWith: this.workedWithOf(id),
+      lastText: this.lastAssistantText(id),
+    });
+    await this.completeFinish(rt, report);
+    return this.summary(rt);
+  }
+
+  /** Back from the shelf: the same agent and session, stopped. The next user message resumes it with --resume. */
+  revive(id: string): AgentSummary {
+    const rt = this.mustGet(id);
+    if (!rt.finished) throw new ApiError(409, 'not_finished', `${rt.config.name} has not finished`);
+    rt.finished = null;
+    this.store.setFinished(id, null);
+    this.journal.event(id, 'revived', 'Revived');
+    if (rt.state === 'error') this.setState(rt, 'stopped', null);
+    else this.emitAgent(rt);
+    return this.summary(rt);
+  }
+
+  /** Archives every finished agent (history stays in the database). Returns how many. */
+  async removeFinished(): Promise<number> {
+    const ids = [...this.runtimes.values()].filter((rt) => rt.finished).map((rt) => rt.config.id);
+    for (const id of ids) await this.archiveAgent(id);
+    return ids.length;
+  }
+
+  /** Stops the process, drops what was waiting for the agent, expires its open requests and marks it finished. */
+  private async completeFinish(rt: Runtime, report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source'>): Promise<void> {
+    const id = rt.config.id;
+    rt.pendingFinish = null;
+    const hadQueue = this.pending.some((p) => p.agentId === id) || rt.held.length > 0 || rt.deferred.length > 0;
+    await this.stop(id);
+    if (rt.finished || !this.runtimes.has(id)) return;
+    rt.paused = false;
+    this.pausedByAll.delete(id);
+
+    const nowIso = this.iso();
+    const open = this.store.listInboxItems({ status: 'pending', agentId: id });
+    this.store.expirePendingForAgent(id, nowIso);
+    for (const item of open) {
+      const after = this.store.getInboxItem(item.id);
+      if (after) this.opts.broadcast({ type: 'inbox.updated', item: after });
+    }
+
+    const start = this.store.firstStartedAt(id);
+    const info: FinishedInfo = {
+      at: nowIso,
+      durationMs: Math.max(0, this.now() - (start ? Date.parse(start) : this.now())),
+      tokens: this.store.agentTotals(id).tokensUsed,
+      report: { outcome: report.outcome, workedWith: this.workedWithOf(id), decisions: report.decisions, source: report.source },
+    };
+    rt.finished = info;
+    this.store.setFinished(id, info);
+    this.record(rt, [{ kind: 'status', ts: nowIso, status: 'finished', ...(hadQueue ? { detail: 'messages waiting for it were dropped' } : {}) }]);
+    this.journal.event(id, 'finished', report.source === 'agent' ? `Finished: ${firstLine(report.outcome)}` : 'Marked as finished');
+    this.emitAgent(rt);
+  }
+
+  /** The distinct agents this one messaged or was messaged by, from the message log. */
+  private workedWithOf(id: string): CompletionReport['workedWith'] {
+    return workedWith(this.store.messagePartners(id), (other) => this.runtimes.get(other)?.config.name ?? this.store.getAgent(other)?.config.name ?? null);
+  }
+
+  /** The agent's last top-level assistant message, or null. Looks at the last 200 stored items. */
+  private lastAssistantText(id: string): string | null {
+    const items = this.store.listTranscriptBefore(id, Number.MAX_SAFE_INTEGER, 200);
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]!;
+      if (item.kind === 'assistant_text' && !item.parentToolUseId && item.text.trim() !== '') return item.text;
+    }
+    return null;
+  }
+
+  /** Agent-to-agent messages between `a` and `b` (both directions; all of a's when b is null), newest first. */
+  messages(a: string, b: string | null, limit: number) {
+    return this.store.listAgentMessages(a, b, limit);
+  }
+
+  /** An agent's timeline, newest first. Throws 404 for an unknown agent. */
+  timeline(agentId: string, limit: number) {
+    this.mustGet(agentId);
+    return this.store.listTimeline(agentId, limit);
   }
 
   /** "<name> 2", "<name> 3", ... the first that no live agent uses. */
@@ -862,6 +1035,7 @@ export class AgentManager {
     rt.error = null;
     this.setState(rt, 'starting', null);
     this.record(rt, [{ kind: 'status', ts: this.iso(), status: resume ? 'resumed' : 'started', detail: rt.config.model }]);
+    if (rt.restart === null) this.journal.event(agentId, 'started', resume ? 'Started again (resumed the conversation)' : 'Started');
     return proc;
   }
 
@@ -887,10 +1061,12 @@ export class AgentManager {
       return;
     }
     rt.deferred = [];
+    rt.pendingFinish = null; // it died before its turn ended: a crash does not finish an agent
     if (crashed) {
       const message = exit.stderrTail || `claude exited unexpectedly (code ${exit.code ?? exit.signal ?? 'unknown'})`;
       this.store.endSession(sessionId, 'crashed', nowIso);
       this.record(rt, [{ kind: 'error', ts: nowIso, message }]);
+      this.journal.event(rt.config.id, 'error', `Crashed: ${firstLine(message)}`);
       this.setState(rt, 'error', message);
     } else {
       this.store.endSession(sessionId, exit.requested ? 'stopped' : 'exited', nowIso);
@@ -939,6 +1115,11 @@ export class AgentManager {
     if (out.rateLimit) this.updateWindows(agentId, out.rateLimit.fiveHour, out.rateLimit.sevenDay);
     if (changed) this.emitAgent(rt);
     if (out.turnEnded || out.rateLimit) this.emitUsage();
+    if (out.turnEnded && rt.pendingFinish) {
+      // The agent called `finish` and its turn is over: stop the process (no more tokens) and move it to the shelf.
+      const pending = rt.pendingFinish;
+      void this.completeFinish(rt, { ...pending, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
+    }
   }
 
   private updateWindows(agentId: string, fiveHour: UsageWindows['fiveHour'], sevenDay: UsageWindows['sevenDay']): void {
@@ -975,7 +1156,7 @@ export class AgentManager {
   }
 
   private summary(rt: Runtime): AgentSummary {
-    return { config: rt.config, status: this.status(rt) };
+    return { config: { ...rt.config, position: rt.config.position ?? null }, status: this.status(rt), finished: rt.finished };
   }
 
   private status(rt: Runtime): AgentStatus {
@@ -1030,4 +1211,12 @@ function blankSession(agentId: string, sessionId: string, startedAt: string, mod
     agentId, gen: 1, sessionId, startedAt, endedAt: null, reason: null, model, confirmed: false,
     tokensUsed: 0, costUsd: 0, cumTokens: 0, cumCost: 0, contextTokens: 0, contextWindow: null,
   };
+}
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** First line of a text, cut to a short length, for timeline lines. */
+function firstLine(text: string): string {
+  const line = (text.split('\n').find((l) => l.trim() !== '') ?? '').trim();
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }

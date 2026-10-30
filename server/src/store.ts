@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AgentConfig,
+  AgentMessageRecord,
+  AgentPosition,
+  FinishedInfo,
+  TimelineEvent,
+  TimelineKind,
   InboxItem,
   InboxKind,
   InboxStatus,
@@ -160,10 +165,44 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       ALTER TABLE agents ADD COLUMN archived_at TEXT;
     `,
   },
+  {
+    id: 7,
+    name: 'graph-finish-messages-timeline',
+    // Phase 4. Existing agents keep everything: no saved position, not finished. pos_x/pos_y are UI-only (never part of
+    // the launch signature). finished_report holds the CompletionReport as JSON. agent_messages is the log of delivered
+    // agent-to-agent messages; timeline_events is the per-agent event list.
+    sql: `
+      ALTER TABLE agents ADD COLUMN pos_x REAL;
+      ALTER TABLE agents ADD COLUMN pos_y REAL;
+      ALTER TABLE agents ADD COLUMN finished_at TEXT;
+      ALTER TABLE agents ADD COLUMN finished_duration_ms INTEGER;
+      ALTER TABLE agents ADD COLUMN finished_tokens INTEGER;
+      ALTER TABLE agents ADD COLUMN finished_report TEXT;
+      CREATE TABLE agent_messages (
+        id TEXT PRIMARY KEY,
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        text TEXT NOT NULL
+      );
+      CREATE INDEX agent_messages_pair ON agent_messages (from_id, to_id, at);
+      CREATE INDEX agent_messages_to ON agent_messages (to_id, from_id);
+      CREATE TABLE timeline_events (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        other_agent_id TEXT
+      );
+      CREATE INDEX timeline_events_agent ON timeline_events (agent_id, at);
+    `,
+  },
 ];
 
 export interface AgentRow {
   config: AgentConfig;
+  finished: FinishedInfo | null;
   milestones: Milestones | null;
   state: AgentState;
   error: string | null;
@@ -310,6 +349,85 @@ export class Store {
     const row = this.get('SELECT COUNT(*) AS n FROM agents WHERE cwd IS NOT NULL AND archived_at IS NULL');
     this.run('UPDATE agents SET cwd = NULL WHERE cwd IS NOT NULL');
     return Number(row?.n ?? 0);
+  }
+
+  // ---- graph position, finishing (phase 4) ----
+
+  /** Saves where the user dragged the agent; null clears it (auto layout). UI-only: no effect on a running process. */
+  setPosition(id: string, position: AgentPosition | null): void {
+    this.run('UPDATE agents SET pos_x = ?, pos_y = ? WHERE id = ?', position?.x ?? null, position?.y ?? null, id);
+  }
+
+  /** Clears every saved position ("Tidy up"). Returns how many live agents had one. */
+  clearAllPositions(): number {
+    const row = this.get('SELECT COUNT(*) AS n FROM agents WHERE pos_x IS NOT NULL AND archived_at IS NULL');
+    this.run('UPDATE agents SET pos_x = NULL, pos_y = NULL WHERE pos_x IS NOT NULL');
+    return Number(row?.n ?? 0);
+  }
+
+  /** Marks the agent finished (with its report) or, with null, brings it back. */
+  setFinished(id: string, info: FinishedInfo | null): void {
+    this.run(
+      'UPDATE agents SET finished_at = ?, finished_duration_ms = ?, finished_tokens = ?, finished_report = ? WHERE id = ?',
+      info?.at ?? null, info?.durationMs ?? null, info?.tokens ?? null, info ? JSON.stringify(info.report) : null, id,
+    );
+  }
+
+  /** When the agent's first session started: the start of its duration. */
+  firstStartedAt(agentId: string): string | undefined {
+    const row = this.get('SELECT MIN(started_at) AS t FROM sessions WHERE agent_id = ?', agentId);
+    return row && row.t !== null && row.t !== undefined ? String(row.t) : undefined;
+  }
+
+  // ---- agent-to-agent message log ----
+
+  insertAgentMessage(m: AgentMessageRecord): void {
+    this.run('INSERT INTO agent_messages (id, from_id, to_id, at, text) VALUES (?, ?, ?, ?, ?)', m.id, m.from, m.to, m.at, m.text);
+  }
+
+  /** Messages between two agents in both directions, newest first. Without `b`: everything `a` sent or received. */
+  listAgentMessages(a: string, b: string | null, limit: number): AgentMessageRecord[] {
+    const rows =
+      b === null
+        ? this.all('SELECT * FROM agent_messages WHERE from_id = ? OR to_id = ? ORDER BY at DESC, rowid DESC LIMIT ?', a, a, limit)
+        : this.all(
+            'SELECT * FROM agent_messages WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?) ORDER BY at DESC, rowid DESC LIMIT ?',
+            a, b, b, a, limit,
+          );
+    return rows.map((r) => ({ id: String(r.id), from: String(r.from_id), to: String(r.to_id), at: String(r.at), text: String(r.text) }));
+  }
+
+  /** Every agent this one messaged or was messaged by, in the order they first appeared in the log. */
+  messagePartners(agentId: string): string[] {
+    return this.all(
+      `SELECT other FROM (
+         SELECT to_id AS other, rowid AS r FROM agent_messages WHERE from_id = ?
+         UNION ALL
+         SELECT from_id AS other, rowid AS r FROM agent_messages WHERE to_id = ?
+       ) GROUP BY other ORDER BY MIN(r)`,
+      agentId, agentId,
+    ).map((r) => String(r.other));
+  }
+
+  // ---- timeline ----
+
+  insertTimelineEvent(e: TimelineEvent): void {
+    this.run(
+      'INSERT INTO timeline_events (id, agent_id, at, kind, text, other_agent_id) VALUES (?, ?, ?, ?, ?, ?)',
+      e.id, e.agentId, e.at, e.kind, e.text, e.otherAgentId ?? null,
+    );
+  }
+
+  /** Newest first. */
+  listTimeline(agentId: string, limit: number): TimelineEvent[] {
+    return this.all('SELECT * FROM timeline_events WHERE agent_id = ? ORDER BY at DESC, rowid DESC LIMIT ?', agentId, limit).map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      at: String(r.at),
+      kind: String(r.kind) as TimelineKind,
+      text: String(r.text),
+      ...(r.other_agent_id === null ? {} : { otherAgentId: String(r.other_agent_id) }),
+    }));
   }
 
   /** Expires every pending inbox item of an agent (it was deleted, nobody can act on them). */
@@ -587,12 +705,23 @@ function toAgentRow(r: Row): AgentRow {
       systemPrompt: String(r.system_prompt),
       reportsTo: r.reports_to === null || r.reports_to === undefined ? null : String(r.reports_to),
       cwd: r.cwd === null || r.cwd === undefined ? null : String(r.cwd),
+      position: typeof r.pos_x === 'number' && typeof r.pos_y === 'number' ? { x: r.pos_x, y: r.pos_y } : null,
     },
+    finished: parseFinished(r),
     milestones: parseMilestones(r.milestones),
     state: String(r.state) as AgentState,
     error: r.error === null ? null : String(r.error),
     createdAt: String(r.created_at),
   };
+}
+
+function parseFinished(r: Row): FinishedInfo | null {
+  if (typeof r.finished_at !== 'string' || typeof r.finished_report !== 'string') return null;
+  try {
+    return { at: r.finished_at, durationMs: Number(r.finished_duration_ms ?? 0), tokens: Number(r.finished_tokens ?? 0), report: JSON.parse(r.finished_report) as FinishedInfo['report'] };
+  } catch {
+    return null;
+  }
 }
 
 function parseMilestones(raw: unknown): Milestones | null {
