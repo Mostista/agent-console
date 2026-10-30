@@ -4,6 +4,7 @@ export * from './api.js';
 export * from './attachments.js';
 export * from './cli-events.js';
 export * from './console.js';
+export * from './graph.js';
 export * from './inbox.js';
 export * from './models.js';
 export * from './roles.js';

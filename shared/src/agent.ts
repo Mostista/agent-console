@@ -1,3 +1,4 @@
+import type { AgentPosition, FinishedInfo } from './graph.js';
 import type { Milestones } from './inbox.js';
 
 /** Agent configuration and live status types. Later phases extend these. */
@@ -42,6 +43,8 @@ export interface AgentConfig {
   cwd: string | null;
   /** Role prompt: goes into --append-system-prompt (or into the short system prompt in ultra mode). Empty: the server uses the role's default prompt. */
   systemPrompt: string;
+  /** Where the user dragged it on the graph; null or missing: auto layout (phase 4). */
+  position?: AgentPosition | null;
 }
 
 /**
@@ -87,4 +90,6 @@ export interface AgentStatus {
 export interface AgentSummary {
   config: AgentConfig;
   status: AgentStatus;
+  /** Set when the agent finished: it sits on the Completed shelf instead of the graph. Null or missing: active (phase 4). */
+  finished?: FinishedInfo | null;
 }

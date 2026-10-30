@@ -1,4 +1,5 @@
 import type { AgentMode, AgentRole, AgentSummary, EffortLevel, PermissionMode } from './agent.js';
+import type { NotificationSettings } from './graph.js';
 import type { ImageInput } from './attachments.js';
 import type { TranscriptItem } from './transcript.js';
 
@@ -59,6 +60,8 @@ export interface Settings {
   workspaceDir: string;
   /** Concurrency cap on agents that are starting or working. */
   maxConcurrentAgents: number;
+  /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */
+  notifications?: NotificationSettings;
 }
 
 export type UpdateSettingsRequest = Partial<Settings>;

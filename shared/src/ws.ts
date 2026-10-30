@@ -1,4 +1,5 @@
 import type { AgentSummary } from './agent.js';
+import type { AgentMessageRecord, TimelineEvent } from './graph.js';
 import type { InboxItem } from './inbox.js';
 import type { TranscriptDelta, TranscriptItem } from './transcript.js';
 import type { UsageSummary } from './usage.js';
@@ -15,6 +16,10 @@ export type ServerMessage =
   /** A request was created or resolved. `item` is its new state. */
   | { type: 'inbox.updated'; item: InboxItem }
   | { type: 'usage.updated'; usage: UsageSummary }
+  /** One agent messaged another (phase 4): drives the talking animation on the graph. */
+  | { type: 'agent.message'; message: AgentMessageRecord }
+  /** A new event on an agent's timeline (phase 4). */
+  | { type: 'timeline.appended'; event: TimelineEvent }
   | { type: 'error'; message: string };
 
 export type ServerMessageType = ServerMessage['type'];
