@@ -3,6 +3,8 @@ import { renderMarkdown } from './markdown';
 
 const CWD = 'C:\\agent-console\\data\\workspace';
 const render = (text: string, cwd: string | null = CWD) => renderMarkdown(text, cwd);
+/** The same HTML without the line-break opportunities that path text carries. */
+const flat = (html: string) => html.replace(/<wbr>/g, '');
 const paths = (html: string) => [...html.matchAll(/<a class="fl[^"]*" [^>]*data-path="([^"]*)"/g)].map((m) => m[1]!.replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
 
 describe('file links', () => {
@@ -18,12 +20,27 @@ describe('file links', () => {
   it('links bare Windows paths, keeping backslash sequences that markdown would eat', () => {
     const { html } = render('Config is at C:\\Users\\moham\\.claude\\settings.json and C:/agent-console/data/workspace/notes.md.');
     expect(paths(html)).toEqual(['C:\\Users\\moham\\.claude\\settings.json', 'C:\\agent-console\\data\\workspace\\notes.md']);
-    expect(html).toContain('>C:\\Users\\moham\\.claude\\settings.json</a>');
+    expect(flat(html)).toContain('>C:\\Users\\moham\\.claude\\settings.json</a>');
   });
 
   it('links a bare path inside bold or a list', () => {
     expect(paths(render('**C:\\a\\b.txt**').html)).toEqual(['C:\\a\\b.txt']);
     expect(paths(render('- C:\\a\\b.txt\n- C:\\a\\c\\').html)).toEqual(['C:\\a\\b.txt', 'C:\\a\\c\\']);
+  });
+
+  it('lets a path wrap after its separators only (line-break opportunities, never inside a word)', () => {
+    const { html } = render(String.raw`Saved C:\Users\moham\annotated_notes\final-draft.docx and ` + '`src/lib/pathBreaks.ts` and [the notes](./docs/annotated-notes.md).');
+    expect(html).toContain(String.raw`>C:\<wbr>Users\<wbr>moham\<wbr>annotated_<wbr>notes\<wbr>final-<wbr>draft.docx</a>`);
+    expect(html).toContain('<code>src/<wbr>lib/<wbr>pathBreaks.ts</code>');
+    expect(html).toContain('>the notes</a>');
+    expect(flat(html)).toContain('annotated_notes');
+  });
+
+  it('breaks a long path-like word in prose that is not a link, and leaves other words alone', () => {
+    const text = String.raw`See some\very\long\unlinked\annotated-bibliography\folder\2026 for a normal sentence.`;
+    const { html } = render(text, null);
+    expect(html).toContain('<wbr>');
+    expect(flat(html)).toContain(text.replace('See ', ''));
   });
 
   it('marks folders', () => {
@@ -33,7 +50,7 @@ describe('file links', () => {
   it('links inline code that is a path, absolute or relative', () => {
     const { html } = render('Wrote `C:\\agent-console\\data\\workspace\\hello.docx` and `src/app.ts`.');
     expect(paths(html)).toEqual(['C:\\agent-console\\data\\workspace\\hello.docx', 'C:\\agent-console\\data\\workspace\\src\\app.ts']);
-    expect(html).toContain('<code>C:\\agent-console\\data\\workspace\\hello.docx</code>');
+    expect(flat(html)).toContain('<code>C:\\agent-console\\data\\workspace\\hello.docx</code>');
   });
 
   it('links relative paths in prose against the working folder, and only then', () => {
@@ -121,10 +138,10 @@ describe('code blocks and tables', () => {
 
   it('renders GFM tables inside their own scroll box', () => {
     const { html } = render('| a | b |\n|---|---|\n| 1 | 2 |');
-    expect(html).toContain('<div class="tbl"><table>');
+    expect(html).toContain('<div class="tbl"><div class="tbl-s"><table>');
     expect(html).toContain('<th>a</th>');
     expect(html).toContain('<td>2</td>');
-    expect(html).toContain('</table></div>');
+    expect(html).toContain('</table></div></div>');
   });
 
   it('keeps inline code simple', () => {

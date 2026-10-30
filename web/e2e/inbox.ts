@@ -88,7 +88,8 @@ async function main(): Promise<void> {
     // ---- 3. purpose-first cards ----
     const first = page.locator('article.card[data-item="i3"]');
     check((await first.locator('.c-purpose').textContent()) === 'Run the build', 'main line is the agent description');
-    check((await first.locator('.c-says-l').textContent()) === "agent's description", 'labelled as the agent\'s description');
+    check((await first.locator('.c-says-l').count()) === 0, 'no grey label beside the tool pill');
+    check((await first.locator('.c-info').getAttribute('title')) === 'Written by the agent. Check the command before approving.', "a quiet info glyph says it is the agent's own claim");
     check((await first.locator('.tool-pill').textContent()) === 'Bash', 'tool pill stays visible');
     check(await first.locator('.c-long').isVisible(), 'long-command warning shows while the command is collapsed');
     check((await first.locator('pre.cmd').count()) === 0, 'command is collapsed');
@@ -99,7 +100,7 @@ async function main(): Promise<void> {
     check((await first.getByRole('button', { name: 'Hide command' }).getAttribute('aria-expanded')) === 'true', 'toggle reports expanded');
     const second = page.locator('article.card[data-item="i2"]');
     check((await second.locator('.c-purpose').textContent()) === 'Edit web/src/App.tsx', 'no description: derived "Edit <file>"');
-    check((await second.locator('.c-says-l').textContent()) === 'summary of the command', 'derived line is labelled as not the agent\'s');
+    check((await second.locator('.c-info').getAttribute('title')) === 'Summary of the command', 'a derived line says it is a summary of the command');
     await shot(page, 'inbox-docked.png');
 
     // ---- 2. drag, snap, remember ----
