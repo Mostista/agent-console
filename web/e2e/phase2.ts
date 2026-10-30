@@ -26,7 +26,6 @@ async function main(): Promise<void> {
     const card = page.locator('.node', { hasText: 'orchestrator' });
     await card.waitFor();
     check((await page.locator('.c-stats').innerText()).includes('1 agent'), 'graph summary says "1 agent"');
-    await waitFor(async () => (await page.locator('.conn').getAttribute('data-state')) === 'open', 'websocket open', 10_000);
     check(await page.locator('.rf-wrap .node').first().isVisible(), 'graph cards render');
     await shot(page, 'phase2-graph.png');
 

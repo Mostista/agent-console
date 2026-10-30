@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { InboxItem } from '@console/shared';
 import {
-  floatHeight,
   handledItems,
   INBOX_NUDGE,
   needsUser,
@@ -12,7 +11,22 @@ import {
   sortNewestFirst,
   statusTag,
   type InboxPos,
+  type InboxSide,
 } from '../lib/inbox';
+import { beginDrag } from '../lib/dragResize';
+import {
+  INBOX_W_DEFAULT,
+  clampInboxHeight,
+  clampInboxWidth,
+  dragInboxWidth,
+  effectivePanelWidth,
+  inboxResizeEdge,
+  maxInboxHeight,
+  maxInboxWidth,
+  nudgeInboxWidth,
+  setLayoutPrefs,
+  useLayoutPrefs,
+} from '../lib/layoutPrefs';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -57,6 +71,75 @@ const DRAG_START = 4;
 /** How long the highlight from the "Requests" button stays. */
 const HIGHLIGHT_MS = 1400;
 
+/** Drag handle on the inbox's inner edge (the one facing the middle of the screen). Double-click or Home resets; arrow keys nudge. Same look and behaviour as the agent panel's. */
+function WidthHandle({ rootRef, side, width, area, panelW }: { rootRef: RefObject<HTMLElement | null>; side: InboxSide; width: number; area: number; panelW: number }) {
+  const set = (w: number, persist: boolean) => setLayoutPrefs({ inboxW: clampInboxWidth(w, area, panelW) }, { persist });
+  const onPointerDown = (e: ReactPointerEvent) => {
+    const start = rootRef.current?.getBoundingClientRect().width ?? width;
+    beginDrag(e, 'col-resize', (dx) => set(dragInboxWidth(start, dx, side), false), () => setLayoutPrefs({}));
+  };
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Home') {
+      set(INBOX_W_DEFAULT, true);
+    } else {
+      const next = nudgeInboxWidth(width, e.key, side, e.shiftKey ? 80 : 20);
+      if (next === null) return;
+      set(next, true);
+    }
+    e.preventDefault();
+  };
+  return (
+    <div
+      className={`in-resize on-${inboxResizeEdge(side)}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize inbox (double-click to reset)"
+      aria-valuemin={clampInboxWidth(0, area, panelW)}
+      aria-valuemax={maxInboxWidth(area, panelW)}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Drag to resize · double-click to reset"
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => set(INBOX_W_DEFAULT, true)}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
+/** Drag handle on the bottom edge of a floating inbox. Double-click or Home goes back to the default height. */
+function HeightHandle({ rootRef, area, value }: { rootRef: RefObject<HTMLElement | null>; area: number; value: number }) {
+  const height = () => rootRef.current?.getBoundingClientRect().height ?? 0;
+  const set = (h: number | null, persist: boolean) => setLayoutPrefs({ inboxH: h === null ? null : clampInboxHeight(h, area) }, { persist });
+  const onPointerDown = (e: ReactPointerEvent) => {
+    const start = height();
+    beginDrag(e, 'row-resize', (_dx, dy) => set(start + dy, false), () => setLayoutPrefs({}));
+  };
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 80 : 20;
+    if (e.key === 'ArrowDown') set(height() + step, true);
+    else if (e.key === 'ArrowUp') set(height() - step, true);
+    else if (e.key === 'Home') set(null, true);
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      className="in-resize-b"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize inbox height (double-click to reset)"
+      aria-valuemin={clampInboxHeight(0, area)}
+      aria-valuemax={maxInboxHeight(area)}
+      aria-valuenow={value}
+      tabIndex={0}
+      title="Drag to resize · double-click to reset"
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => set(null, true)}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
 interface Dragging {
   left: number;
   top: number;
@@ -96,6 +179,37 @@ export function InboxColumn() {
   const listRef = useRef<HTMLDivElement>(null);
   const start = useRef<DragStart | null>(null);
 
+  // Size: the width / height the user dragged, clamped to what the area and the open agent panel leave.
+  const prefs = useLayoutPrefs();
+  const panelOpen = useStore((s) => s.panel !== null && s.agents[s.panel] !== undefined);
+  const [area, setArea] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  useLayoutEffect(() => {
+    const parent = rootRef.current?.parentElement;
+    if (!parent) return;
+    const measure = () => {
+      const r = parent.getBoundingClientRect();
+      const w = Math.round(r.width);
+      const h = Math.round(r.height);
+      setArea((a) => (a.w === w && a.h === h ? a : { w, h }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(parent);
+    return () => ro.disconnect();
+  }, []);
+  const panelW = panelOpen ? effectivePanelWidth(window.innerWidth) : 0;
+  const width = clampInboxWidth(prefs.inboxW, area.w, panelW);
+  // The docked grid column on .main reads the same width, so publish it on <html> (like the agent panel does with --panel-w).
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty('--inbox-w', `${width}px`);
+  }, [width]);
+  useLayoutEffect(
+    () => () => {
+      document.documentElement.style.removeProperty('--inbox-w');
+    },
+    [],
+  );
+
   const shown = useMemo(() => sortNewestFirst(items).filter((i) => needsUser(i) || flash[i.id]), [items, flash]);
   const pending = items.filter(needsUser).length;
   const history = useMemo(() => handledItems(items).filter((i) => !flash[i.id]), [items, flash]);
@@ -132,7 +246,7 @@ export function InboxColumn() {
       left: m.rect.left - m.box.left,
       top: m.rect.top - m.box.top,
       width: m.rect.width,
-      height: collapsed ? m.rect.height : floatHeight(m.box.height),
+      height: collapsed ? m.rect.height : clampInboxHeight(prefs.inboxH, m.box.height),
       containerWidth: m.box.width,
       containerHeight: m.box.height,
       moved: false,
@@ -170,7 +284,7 @@ export function InboxColumn() {
   const onGripKey = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
     const m = metrics();
     if (!m) return;
-    const height = collapsed ? m.rect.height : floatHeight(m.box.height);
+    const height = collapsed ? m.rect.height : clampInboxHeight(prefs.inboxH, m.box.height);
     let next: InboxPos | null = null;
     if (e.key === 'ArrowLeft') next = { side: 'left', top: pos.top };
     else if (e.key === 'ArrowRight') next = { side: 'right', top: pos.top };
@@ -192,14 +306,18 @@ export function InboxColumn() {
   ]
     .filter(Boolean)
     .join(' ');
-  const style: CSSProperties | undefined = drag
+  const style: CSSProperties = drag
     ? { left: drag.left, top: drag.top, right: 'auto', bottom: 'auto', height: drag.height ?? undefined }
     : pos.top !== null
       ? ({ '--in-top': `${pos.top}px` } as CSSProperties)
-      : undefined;
+      : {};
+  if (prefs.inboxH !== null) (style as Record<string, string>)['--in-ph'] = `${clampInboxHeight(prefs.inboxH, area.h)}px`;
+  const floating = !docked;
 
   return (
     <aside ref={rootRef} className={className} style={style} aria-label="Inbox" data-side={pos.side} data-docked={docked || undefined}>
+      <WidthHandle rootRef={rootRef} side={pos.side} width={width} area={area.w} panelW={panelW} />
+      {floating && !collapsed && <HeightHandle rootRef={rootRef} area={area.h} value={clampInboxHeight(prefs.inboxH, area.h)} />}
       <div className="in-head" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => finish(e, true)} onPointerCancel={(e) => finish(e, false)}>
         <button type="button" className="in-grip" aria-label="Move inbox. Drag the header, or use the arrow keys: left and right pick a side, up and down move it." title="Drag to move the inbox" onKeyDown={onGripKey}>
           <svg viewBox="0 0 16 16" aria-hidden="true">

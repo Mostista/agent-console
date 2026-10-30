@@ -17,6 +17,7 @@ import {
   stepTopHeight,
   useLayoutPrefs,
 } from '../lib/layoutPrefs';
+import { beginDrag } from '../lib/dragResize';
 import { roleName } from '../lib/models';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
@@ -58,26 +59,6 @@ function ContextMeter({ agent }: { agent: AgentSummary }) {
       </div>
     </div>
   );
-}
-
-/** Runs `move(dx, dy)` for the pointer's travel since the press, until it is released. Listens on the window so a fast drag cannot outrun the handle. */
-function beginDrag(e: ReactPointerEvent, cursor: 'col-resize' | 'row-resize', move: (dx: number, dy: number) => void, end: () => void) {
-  if (e.button !== 0) return;
-  e.preventDefault();
-  const x0 = e.clientX;
-  const y0 = e.clientY;
-  document.body.dataset.resizing = cursor;
-  const onMove = (ev: PointerEvent) => move(ev.clientX - x0, ev.clientY - y0);
-  const stop = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', stop);
-    window.removeEventListener('pointercancel', stop);
-    delete document.body.dataset.resizing;
-    end();
-  };
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', stop);
-  window.addEventListener('pointercancel', stop);
 }
 
 /** Drag handle on the slide-over's left edge. Double-click (or Home) resets the width; arrow keys nudge it. */
@@ -211,33 +192,40 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
           <Sprite sprite={agent.config.sprite} size={32} working={busy} idle={!busy} />
           <div className="p-title">
             <div className="p-name-row">
-              <span className="p-name">{agent.config.name}</span>
+              <span className="p-name" title={agent.config.name}>
+                {agent.config.name}
+              </span>
               <span className="gen-pill" title="Generation: increments each time the agent hands off to a fresh session">
                 gen {agent.status.generation}
               </span>
             </div>
+            {/* Status first in the DOM on purpose: the row is laid out right-to-left and wraps, so when it is too narrow the role, then the model, drop out whole. */}
             <div className="p-sub">
-              <span className="role-tag" title="Role">
-                {roleName(agent.config)}
+              <span className="p-part p-status">
+                <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
+                <span className={p.waiting ? 'st-wait' : p.tone === 'error' ? 'st-err' : 'st'}>
+                  {p.label}
+                  {p.detail && ` · ${p.detail}`}
+                </span>
               </span>
-              <span className="sep" />
-              <span className="mono" title={agent.config.model}>
-                {shortModel(agent.config.model)}
+              <span className="p-part p-model">
+                <span className="mono" title={agent.config.model}>
+                  {shortModel(agent.config.model)}
+                </span>
               </span>
-              <span className="sep" />
-              <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
-              <span className={p.waiting ? 'st-wait' : p.tone === 'error' ? 'st-err' : 'st'}>
-                {p.label}
-                {p.detail && ` · ${p.detail}`}
+              <span className="p-part p-role">
+                <span className="role-tag" title="Role">
+                  {roleName(agent.config)}
+                </span>
               </span>
             </div>
             {bossName && <div className="p-reports">Reports to {bossName}</div>}
           </div>
           {variant === 'slide' && (
             <div className="p-act">
-              <button type="button" className="btn" title="Open in tab" onClick={onOpenInTab}>
+              <button type="button" className="btn p-open" title="Open in tab" aria-label="Open in tab" onClick={onOpenInTab}>
                 <Icon name="external" />
-                Open in tab
+                <span className="p-open-lbl">Open in tab</span>
               </button>
               <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={onClose}>
                 <Icon name="x" />
