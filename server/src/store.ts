@@ -92,6 +92,19 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       );
     `,
   },
+  {
+    id: 3,
+    name: 'agent-roles-fallback-fast',
+    // Existing rows keep their data: new columns default to "none set". The phase-1 placeholder orchestrator
+    // prompt is cleared so the role's default prompt (server/src/agent/roles.ts) applies instead.
+    sql: `
+      ALTER TABLE agents ADD COLUMN custom_role TEXT;
+      ALTER TABLE agents ADD COLUMN fallback_model TEXT;
+      ALTER TABLE agents ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0;
+      UPDATE agents SET system_prompt = ''
+        WHERE system_prompt = 'You are the orchestrator of a small team of coding agents. You talk to the user, break their goals into tasks, and keep answers short.';
+    `,
+  },
 ];
 
 export interface AgentRow {
@@ -203,9 +216,9 @@ export class Store {
 
   insertAgent(config: AgentConfig, createdAt: string): void {
     this.run(
-      `INSERT INTO agents (id, name, role, model, effort, mode, handoff_threshold, sprite, system_prompt, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
-      config.id, config.name, config.role, config.model, config.effort, config.mode,
+      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      config.id, config.name, config.role, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
       config.handoffThreshold, config.sprite, config.systemPrompt, createdAt,
     );
   }
@@ -221,8 +234,8 @@ export class Store {
 
   updateAgentConfig(config: AgentConfig): void {
     this.run(
-      `UPDATE agents SET name = ?, model = ?, effort = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ? WHERE id = ?`,
-      config.name, config.model, config.effort, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.id,
+      `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ? WHERE id = ?`,
+      config.name, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.id,
     );
   }
 
@@ -402,8 +415,11 @@ function toAgentRow(r: Row): AgentRow {
       id: String(r.id),
       name: String(r.name),
       role: String(r.role) as AgentRole,
+      customRole: r.custom_role === null || r.custom_role === undefined ? null : String(r.custom_role),
       model: String(r.model),
       effort: String(r.effort) as EffortLevel,
+      fallbackModel: r.fallback_model === null || r.fallback_model === undefined ? null : String(r.fallback_model),
+      fastMode: Number(r.fast_mode ?? 0) === 1,
       mode: String(r.mode) as AgentMode,
       handoffThreshold: Number(r.handoff_threshold),
       sprite: String(r.sprite),

@@ -17,6 +17,12 @@ afterEach(async () => {
 });
 
 const stateOf = (rt: TestRuntime, id: string) => rt.manager.getAgent(id).status.state;
+const modelArg = (rt: TestRuntime, id: string) => {
+  const args = rt.manager.inspect(id).launch!.args;
+  return args[args.indexOf('--model') + 1];
+};
+const transcriptTexts = (rt: TestRuntime, id: string) =>
+  rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' ? [i.text] : []));
 
 describe('AgentManager', () => {
   it('seeds one default orchestrator only when there are no agents', () => {
@@ -140,13 +146,16 @@ describe('AgentManager', () => {
     await until(() => stateOf(rt, config.id) === 'waiting');
 
     const r1 = rt.manager.updateAgent(config.id, { model: 'claude-sonnet-5-5', handoffThreshold: 50_000, name: 'renamed' });
-    expect(r1.appliesOnNextStart).toBe(true);
+    expect(r1.appliesOnNextMessage).toBe(true);
     expect(r1.agent.status.handoffThreshold).toBe(50_000);
     expect(r1.agent.config.name).toBe('renamed');
     const running = rt.manager.inspect(config.id).launch;
     expect(running?.args[(running?.args.indexOf('--model') ?? -2) + 1]).toBe('claude-haiku-5-5');
 
-    expect(rt.manager.updateAgent(config.id, { name: 'again' }).appliesOnNextStart).toBe(false);
+    // still outdated (the model differs from the running process), until the next message restarts it
+    expect(rt.manager.updateAgent(config.id, { name: 'again' }).appliesOnNextMessage).toBe(true);
+    expect(rt.manager.updateAgent(config.id, { model: 'claude-haiku-5-5' }).appliesOnNextMessage).toBe(false);
+    rt.manager.updateAgent(config.id, { model: 'claude-sonnet-5-5' });
 
     await rt.manager.stop(config.id);
     rt.manager.sendMessage(config.id, 'y');

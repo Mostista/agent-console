@@ -1,44 +1,12 @@
 import { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { AgentSummary } from '@console/shared';
-import { isBusy, present } from '../lib/agentView';
-import { formatTokens, shortModel } from '../lib/format';
+import { isBusy } from '../lib/agentView';
 import { useStore } from '../state/store';
 import { AgentPanel } from './AgentPanel';
+import { GraphCanvas } from './GraphCanvas';
 import { Icon } from './Icon';
 import { Sprite } from './Sprite';
-
-function AgentCard({ agent, selected, onOpen }: { agent: AgentSummary; selected: boolean; onOpen: () => void }) {
-  const activity = useStore((s) => s.activity[agent.config.id]);
-  const p = present(agent, activity);
-  const busy = isBusy(agent.status.state);
-  const gen = agent.status.generation;
-  return (
-    <button type="button" className={`node${selected ? ' selected' : ''}`} onClick={onOpen} data-agent={agent.config.id} aria-label={`${agent.config.name}, ${p.label}`}>
-      <div className="n-left">
-        <Sprite sprite={agent.config.sprite} size={48} working={busy} idle={!busy} />
-      </div>
-      <div className="n-text">
-        <div className="n-name">{agent.config.name}</div>
-        <div className="n-meta model" title={agent.config.model}>
-          {shortModel(agent.config.model)}
-        </div>
-        <div className="n-meta row">
-          <span>ctx {formatTokens(agent.status.contextTokens)}</span>
-          {gen > 1 && (
-            <span className="gen" title={`generation ${gen}`}>
-              g{gen}
-            </span>
-          )}
-        </div>
-      </div>
-      <div className="n-status">
-        <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
-        <span className={`st${p.tone === 'error' ? ' bad' : ''}`}>{p.label}</span>
-        {p.detail && <span className="n-detail">· {p.detail}</span>}
-      </div>
-    </button>
-  );
-}
 
 function Summary({ agents }: { agents: AgentSummary[] }) {
   const working = agents.filter((a) => isBusy(a.status.state)).length;
@@ -101,6 +69,8 @@ export function GraphView() {
   const setPanel = useStore((s) => s.setPanel);
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
 
+  // Stable while only agent contents change, so the graph does not rebuild its nodes on every live delta.
+  const ids = useStore(useShallow((st) => st.order.filter((id) => st.agents[id] !== undefined)));
   const list = order.map((id) => agents[id]).filter((a): a is AgentSummary => a !== undefined);
   const hasPanel = panel !== null && agents[panel] !== undefined;
 
@@ -120,18 +90,12 @@ export function GraphView() {
   } else if (list.length === 0) {
     center = <EmptyState />;
   } else {
-    center = (
-      <div className="cards">
-        {list.map((a) => (
-          <AgentCard key={a.config.id} agent={a} selected={panel === a.config.id} onOpen={() => setPanel(a.config.id)} />
-        ))}
-      </div>
-    );
+    center = <GraphCanvas ids={ids} />;
   }
 
   return (
     <main className={`main${hasPanel ? ' has-panel' : ''}`}>
-      <section className="canvas" aria-label="Agent graph">
+      <section className={`canvas${loaded && list.length > 0 ? ' has-flow' : ''}`} aria-label="Agent graph">
         <div className="c-top">
           <button type="button" className="btn lg" onClick={() => setNewAgentOpen(true)}>
             <Icon name="plus" />

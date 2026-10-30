@@ -1,18 +1,17 @@
-import type { AgentMode, EffortLevel, PermissionMode } from '@console/shared';
+import type { AgentMode, PermissionMode } from '@console/shared';
 import spriteList from '../../../assets/sprites.json';
 
-export const MODELS = [
-  { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-  { id: 'claude-opus-5-5', label: 'Opus 5.5' },
-  { id: 'claude-fable-5-1', label: 'Fable 5.1' },
-] as const;
+// Models, efforts and roles live in @console/shared (one list for server and UI).
+export { CURRENT_MODELS, EFFORT_OPTIONS, MODELS, OLDER_MODELS, PICKER_ROLES, ROLE_INFO, effortLabel, findModel, modelLabel, roleName, supportsFastMode } from '@console/shared';
+export type { ModelInfo } from '@console/shared';
 
-export function modelLabel(id: string): string {
-  return MODELS.find((m) => m.id === id)?.label ?? id;
-}
-
-export const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high'];
+/** Model and sprite a new agent of each role starts with. Mirrors server/src/agent/roles.ts. */
+export const ROLE_DEFAULTS: Record<'orchestrator' | 'worker' | 'reviewer' | 'none', { model: string; sprite: string }> = {
+  orchestrator: { model: 'claude-opus-5-5', sprite: 'wizard' },
+  worker: { model: 'claude-sonnet-5-5', sprite: 'knight' },
+  reviewer: { model: 'claude-sonnet-5-5', sprite: 'sage' },
+  none: { model: 'claude-sonnet-5-5', sprite: 'knight' },
+};
 
 export const TOKEN_MODES: ReadonlyArray<{ id: AgentMode; label: string; tag: string | null; text: string }> = [
   {
@@ -59,3 +58,32 @@ export function spriteUrl(id: string): string {
 export const HANDOFF_MIN = 50_000;
 export const HANDOFF_MAX = 300_000;
 export const HANDOFF_DEFAULT = 100_000;
+
+/** Plain one-line explanations for the composer's token-mode menu (the Settings tab has the long form). */
+export const MODE_SHORT: Record<AgentMode, string> = {
+  off: 'Full Claude Code: all tools, your skills and MCP servers. ~26k tokens of setup per step.',
+  lean: "Claude's normal instructions with 6 core tools. ~6k tokens per step. No web, skills or other MCP servers.",
+  ultra: 'Lean with a short instruction instead of the full one. ~5k per step. Experimental.',
+};
+
+export const MODE_LABEL: Record<AgentMode, string> = { off: 'full', lean: 'lean', ultra: 'ultra-lean' };
+
+/** Context window as "1M" / "200k". */
+export function formatWindow(tokens: number): string {
+  return tokens >= 1_000_000 ? `${tokens / 1_000_000}M` : `${Math.round(tokens / 1000)}k`;
+}
+
+/** Longest hint shown when a model change will re-read the conversation once at full price. */
+export const MODEL_SWITCH_NOTE = 'switching model re-reads the conversation once';
+
+/** Reasons the CLI gives for fast mode being off, in plain words. */
+export function fastModeReasonText(reason: string | null): string {
+  switch (reason) {
+    case 'extra_usage_disabled':
+      return 'Usage credits are off on your account (claude.ai Settings > Usage). Fast mode is billed from them.';
+    case null:
+      return 'The CLI reports fast mode is off.';
+    default:
+      return `The CLI reports fast mode is off (${reason}).`;
+  }
+}

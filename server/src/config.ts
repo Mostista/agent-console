@@ -9,7 +9,8 @@ export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const config = {
   /** Loopback only. Never bind to 0.0.0.0. */
   host: SERVER_HOST,
-  port: SERVER_PORT,
+  /** CONSOLE_PORT lets a second instance (verification runs) coexist with the user's dev server. */
+  port: Number(process.env.CONSOLE_PORT) || SERVER_PORT,
   version: '0.0.0',
   dataDir: process.env.CONSOLE_DATA_DIR ?? path.join(repoRoot, 'data'),
   /** Read-guard hook script, referenced by every lean/ultra agent's settings file. */

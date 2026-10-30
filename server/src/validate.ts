@@ -8,15 +8,17 @@ import type {
   UpdateAgentRequest,
   UpdateSettingsRequest,
 } from '@console/shared';
+import { MAX_CUSTOM_ROLE, PICKER_ROLES } from '@console/shared';
 import { badRequest } from './errors.js';
 
-export const ROLES: readonly AgentRole[] = ['orchestrator', 'governor', 'worker'];
+/** Roles a request may set. 'governor' is internal (phase 5) and not accepted from the API. */
+export const ROLES: readonly AgentRole[] = PICKER_ROLES;
 export const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const MODES: readonly AgentMode[] = ['off', 'lean', 'ultra'];
 export const PERMISSION_MODES: readonly PermissionMode[] = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
 
 /** Explicit model ids only: "claude-haiku-5-5" yes, aliases such as "haiku" no (an alias can resolve to an older model). */
-const MODEL_ID = /^claude-[a-z0-9][a-z0-9.-]*$/;
+const MODEL_ID = /^claude-[a-z0-9][a-z0-9.-]*(\[1m\])?$/;
 
 type Body = Record<string, unknown>;
 
@@ -52,10 +54,10 @@ function integer(field: string, value: unknown, min: number, max: number): numbe
   return value;
 }
 
-function model(value: unknown): string {
-  const v = text('model', value, 1, 100);
+function model(field: string, value: unknown): string {
+  const v = text(field, value, 1, 100);
   if (!MODEL_ID.test(v)) {
-    throw badRequest(`model must be an explicit model id such as "claude-haiku-5-5", not an alias (got "${v}")`);
+    throw badRequest(`${field} must be an explicit model id such as "claude-haiku-5-5", not an alias (got "${v}")`);
   }
   return v;
 }
@@ -64,7 +66,7 @@ function sprite(value: unknown, sprites: readonly string[]): string {
   return oneOf('sprite', value, sprites);
 }
 
-const AGENT_FIELDS = ['name', 'role', 'model', 'effort', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt'] as const;
+const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt'] as const;
 
 function agentFields(b: Body, sprites: readonly string[], partial: boolean): UpdateAgentRequest & { role?: AgentRole } {
   const out: UpdateAgentRequest & { role?: AgentRole } = {};
@@ -72,7 +74,13 @@ function agentFields(b: Body, sprites: readonly string[], partial: boolean): Upd
   if (has('name')) out.name = text('name', b.name, 1, 60);
   else if (!partial) throw badRequest('name is required');
   if (has('role')) out.role = oneOf('role', b.role, ROLES);
-  if (has('model')) out.model = model(b.model);
+  if (b.customRole !== undefined) out.customRole = b.customRole === null ? null : text('customRole', b.customRole, 1, MAX_CUSTOM_ROLE);
+  if (has('model')) out.model = model('model', b.model);
+  if (b.fallbackModel !== undefined) out.fallbackModel = b.fallbackModel === null ? null : model('fallbackModel', b.fallbackModel);
+  if (b.fastMode !== undefined) {
+    if (typeof b.fastMode !== 'boolean') throw badRequest('fastMode must be true or false');
+    out.fastMode = b.fastMode;
+  }
   if (has('effort')) out.effort = oneOf('effort', b.effort, EFFORTS);
   if (has('mode')) out.mode = oneOf('mode', b.mode, MODES);
   if (has('handoffThreshold')) out.handoffThreshold = integer('handoffThreshold', b.handoffThreshold, 1000, 2_000_000);

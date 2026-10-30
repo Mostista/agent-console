@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatClock, formatDuration, formatPercent, formatTokens, formatWeekday, plural, shortModel, toolArgSummary } from './format';
+import { formatClock, formatDuration, formatFiveHour, formatPercent, formatResetClock, formatTokens, pauseResultText, plural, shortModel, toolArgSummary } from './format';
 
 describe('formatTokens', () => {
   it('formats small, k and M values the way the mockup does', () => {
@@ -34,13 +34,31 @@ describe('formatDuration', () => {
   });
 });
 
+describe('five-hour usage text', () => {
+  const at = (h: number, m: number) => new Date(2026, 9, 30, h, m, 0);
+  it('shows the reset as a local 24h clock time, from an ISO string or epoch seconds', () => {
+    expect(formatResetClock(at(14, 0).toISOString())).toBe('resets 14:00');
+    expect(formatResetClock(Math.floor(at(9, 5).getTime() / 1000))).toBe('resets 09:05');
+    expect(formatResetClock(at(0, 7).getTime())).toBe('resets 00:07'); // epoch ms also works
+  });
+  it('is empty for missing or unparsable times', () => {
+    expect(formatResetClock(null)).toBe('');
+    expect(formatResetClock('')).toBe('');
+    expect(formatResetClock('nope')).toBe('');
+  });
+  it('builds the whole cell: "5h 32% · resets 14:00"', () => {
+    expect(formatFiveHour({ utilization: 0.32, resetsAt: at(14, 0).toISOString() })).toBe('5h 32% · resets 14:00');
+    expect(formatFiveHour({ utilization: 0.324, resetsAt: Math.floor(at(23, 45).getTime() / 1000) })).toBe('5h 32% · resets 23:45');
+    expect(formatFiveHour({ utilization: 1.2, resetsAt: null })).toBe('5h 100%');
+    expect(formatFiveHour(null)).toBe('5h --');
+  });
+});
+
 describe('time and names', () => {
-  it('formats local clock and weekday', () => {
+  it('formats the local clock', () => {
     const d = new Date(2026, 9, 26, 14, 2, 5); // Monday, local time
     expect(formatClock(d.toISOString())).toBe('14:02');
-    expect(formatWeekday(d.toISOString())).toBe('Mon');
     expect(formatClock('nope')).toBe('');
-    expect(formatWeekday(null)).toBe('');
   });
   it('clamps percent', () => {
     expect(formatPercent(0.624)).toBe(62);
@@ -69,5 +87,13 @@ describe('toolArgSummary', () => {
     expect(toolArgSummary('Custom', { q: 'hello' })).toBe('hello');
     expect(toolArgSummary('Custom', { n: 3 })).toBe('{"n":3}');
     expect(toolArgSummary('Custom', {})).toBe('');
+  });
+});
+
+describe('pauseResultText', () => {
+  it('names the count, or says there was nothing to pause', () => {
+    expect(pauseResultText(3)).toBe('Stopped 3 agents');
+    expect(pauseResultText(1)).toBe('Stopped 1 agent');
+    expect(pauseResultText(0)).toBe('Nothing to pause');
   });
 });

@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     await card.waitFor();
     check((await page.locator('.c-stats').innerText()).includes('1 agent'), 'graph summary says "1 agent"');
     await waitFor(async () => (await page.locator('.conn').getAttribute('data-state')) === 'open', 'websocket open', 10_000);
-    check(await page.locator('.cards').isVisible(), 'graph cards render');
+    check(await page.locator('.rf-wrap .node').first().isVisible(), 'graph cards render');
     await shot(page, 'phase2-graph.png');
 
     // ---- slide-over + hash ----
@@ -85,7 +85,7 @@ async function main(): Promise<void> {
     await page.locator('.main.tab-view .agent-panel.is-tab').waitFor();
     check((await page.locator('.tabbar .tab.active').innerText()).includes('orchestrator'), 'Open in tab activates the agent tab');
     await page.keyboard.press('Control+1');
-    await page.locator('.cards').waitFor();
+    await page.locator('.rf-wrap .node').first().waitFor();
     await page.keyboard.press('Control+2');
     await page.locator('.agent-panel.is-tab').waitFor();
     check(true, 'Ctrl+1 / Ctrl+2 switch tabs');

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   AgentSummary,
   CreateAgentRequest,
+  PauseAllResponse,
   ServerMessage,
   Settings,
   TranscriptDelta,
@@ -69,7 +70,8 @@ interface Actions {
   retryPending(id: string, localId: string): Promise<void>;
   dismissPending(id: string, localId: string): void;
   stopAgent(id: string): Promise<void>;
-  pauseAll(): Promise<void>;
+  /** Stops every working, starting or queued agent on the server. Throws the server's error. */
+  pauseAll(): Promise<PauseAllResponse>;
   updateAgent(id: string, patch: UpdateAgentRequest): Promise<UpdateAgentResponse | null>;
   createAgent(req: CreateAgentRequest): Promise<AgentSummary>;
   updateSettings(patch: UpdateSettingsRequest): Promise<void>;
@@ -118,11 +120,16 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
   const patchTranscript = (id: string, fn: (t: TranscriptState) => TranscriptState) =>
     set((s) => ({ transcripts: { ...s.transcripts, [id]: fn(s.transcripts[id] ?? emptyTranscript()) } }));
 
+  /** Newest wins: a slow PATCH/stop response must not overwrite a websocket update that is already newer. */
   const upsertAgent = (agent: AgentSummary) =>
-    set((s) => ({
-      agents: { ...s.agents, [agent.config.id]: agent },
-      order: s.order.includes(agent.config.id) ? s.order : [...s.order, agent.config.id],
-    }));
+    set((s) => {
+      const existing = s.agents[agent.config.id];
+      if (existing && existing.status.updatedAt > agent.status.updatedAt) return s;
+      return {
+        agents: { ...s.agents, [agent.config.id]: agent },
+        order: s.order.includes(agent.config.id) ? s.order : [...s.order, agent.config.id],
+      };
+    });
 
   const flushDeltas = () => {
     const queue = deltaQueue;
@@ -353,8 +360,8 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     },
 
     async pauseAll() {
-      const busy = Object.values(get().agents).filter((a) => isBusy(a.status.state));
-      await Promise.all(busy.map((a) => get().stopAgent(a.config.id)));
+      // Agent states follow over the websocket as each process exits.
+      return api.pauseAll();
     },
 
     async updateAgent(id, patch) {

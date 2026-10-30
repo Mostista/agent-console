@@ -6,8 +6,8 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SHOTS = path.join(ROOT, 'docs', 'screens');
-export const WEB = 'http://127.0.0.1:5173';
-export const API = 'http://127.0.0.1:4318';
+export const WEB = `http://127.0.0.1:${process.env.CONSOLE_WEB_PORT ?? 5173}`;
+export const API = `http://127.0.0.1:${process.env.CONSOLE_PORT ?? 4318}`;
 const CHROME = process.env.CHROME_EXE ?? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 export interface AgentSummary {

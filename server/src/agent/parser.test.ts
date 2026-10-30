@@ -432,6 +432,17 @@ describe('result handling', () => {
     expect(c.parser.contextWindow).toBe(200000);
     expect(c.outputs[0]?.init).toEqual({ sessionId: 's1', model: 'claude-haiku-5-5' });
   });
+
+  it('reads fast_mode_state / fast_mode_disabled_reason from init and result (none when absent)', () => {
+    const c = run([
+      j({ type: 'system', subtype: 'init', session_id: 's1', model: 'claude-opus-5-5', fast_mode_state: 'off', fast_mode_disabled_reason: 'extra_usage_disabled' }),
+      result({ fast_mode_state: 'on' }),
+      j({ type: 'system', subtype: 'init', session_id: 's1', model: 'claude-opus-5-5' }),
+    ]);
+    expect(c.outputs[0]?.fastMode).toEqual({ state: 'off', reason: 'extra_usage_disabled' });
+    expect(c.outputs[1]?.fastMode).toEqual({ state: 'on', reason: null });
+    expect(c.outputs[2]?.fastMode).toBeUndefined();
+  });
 });
 
 describe('rate limits', () => {

@@ -34,19 +34,26 @@ export function formatClock(iso: string | null | undefined): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-
-/** Short local weekday ("Mon") of an ISO timestamp; empty when unparsable. */
-export function formatWeekday(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const t = Date.parse(iso);
-  return Number.isNaN(t) ? '' : WEEKDAYS[new Date(t).getDay()]!;
-}
-
 /** Utilization 0..1 as a whole percent, clamped to 0..100. */
 export function formatPercent(fraction: number): number {
   if (!Number.isFinite(fraction)) return 0;
   return Math.max(0, Math.min(100, Math.round(fraction * 100)));
+}
+
+/** Reset time of the 5-hour window as a local 24h clock time: "resets 14:00". Empty when the time is unknown. */
+export function formatResetClock(resetsAt: string | number | null | undefined): string {
+  if (resetsAt === null || resetsAt === undefined || resetsAt === '') return '';
+  // Epoch seconds (what the CLI reports) are accepted next to the ISO strings the server sends.
+  const ms = typeof resetsAt === 'number' ? (resetsAt < 1e12 ? resetsAt * 1000 : resetsAt) : Date.parse(resetsAt);
+  if (Number.isNaN(ms)) return '';
+  return `resets ${formatClock(new Date(ms).toISOString())}`;
+}
+
+/** Whole text of the 5-hour usage cell: "5h 32% · resets 14:00" ("5h --" without data, no reset part without a time). */
+export function formatFiveHour(window: { utilization: number; resetsAt: string | number | null } | null | undefined): string {
+  if (!window) return '5h --';
+  const reset = formatResetClock(window.resetsAt);
+  return `5h ${formatPercent(window.utilization)}%${reset ? ` · ${reset}` : ''}`;
 }
 
 /** "claude-opus-5-5" -> "opus-5.5". Unknown shapes only lose the "claude-" prefix. */
@@ -54,6 +61,11 @@ export function shortModel(id: string): string {
   const m = /^claude-(.+?)-(\d+)-(\d+)$/.exec(id);
   if (m) return `${m[1]}-${m[2]}.${m[3]}`;
   return id.replace(/^claude-/, '');
+}
+
+/** Result line after Pause all: "Stopped 3 agents" or "Nothing to pause". */
+export function pauseResultText(stopped: number): string {
+  return stopped > 0 ? `Stopped ${plural(stopped, 'agent')}` : 'Nothing to pause';
 }
 
 /** "1 agent", "3 agents". */

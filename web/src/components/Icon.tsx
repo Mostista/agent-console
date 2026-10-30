@@ -12,6 +12,8 @@ const PATHS: Record<string, ReactNode> = {
   ),
   x: <path d="M4 4l8 8M12 4l-8 8" />,
   plus: <path d="M8 3v10M3 8h10" />,
+  minus: <path d="M3 8h10" />,
+  fit: <path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3" />,
   sliders: (
     <>
       <path d="M2.5 5h11M2.5 11h11" />
