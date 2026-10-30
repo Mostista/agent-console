@@ -58,7 +58,7 @@ function agent(
       effort: 'medium',
       fallbackModel: null,
       fastMode: false,
-      mode: 'normal',
+      mode: 'off',
       handoffThreshold: 150000,
       reportsTo: null,
       sprite,

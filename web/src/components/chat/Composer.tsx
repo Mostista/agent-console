@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { MAX_IMAGES_PER_MESSAGE, type AgentFileEntry, type AgentSummary, type ImageInput, type ModelImageType } from '@console/shared';
 import { isBusy } from '../../lib/agentView';
 import { resumeOne } from '../../lib/agentActions';
@@ -9,6 +9,7 @@ import {
   applySlash,
   classifyAttachment,
   composeMessage,
+  configChips,
   findMention,
   formatSize,
   slashMatches,
@@ -467,17 +468,18 @@ export function Composer({ agent }: { agent: AgentSummary }) {
         />
         <div className="cbar">
           <span className="chips">
-            <ChipMenu label="Model" value={shortModel(c.model)} title="Change model (applies from your next message)">
-              {(close) => <ModelMenu agent={agent} close={close} />}
-            </ChipMenu>
-            <span className="chip-dot">·</span>
-            <ChipMenu label="Effort" value={effortLabel(c.effort)} title="Change effort (applies from your next message)">
-              {(close) => <EffortMenu agent={agent} close={close} />}
-            </ChipMenu>
-            <span className="chip-dot">·</span>
-            <ChipMenu label="Token mode" value={MODE_LABEL[c.mode]} title="Change token mode (applies from your next message)">
-              {(close) => <ModeMenu agent={agent} close={close} />}
-            </ChipMenu>
+            {configChips([
+              { key: 'model', label: 'Model', value: shortModel(c.model) },
+              { key: 'effort', label: 'Effort', value: effortLabel(c.effort) },
+              { key: 'mode', label: 'Token mode', value: MODE_LABEL[c.mode] ?? c.mode },
+            ]).map((chip, i) => (
+              <Fragment key={chip.key}>
+                {i > 0 && <span className="chip-dot">·</span>}
+                <ChipMenu label={chip.label} value={chip.value} title={`Change ${chip.label.toLowerCase()} (applies from your next message)`}>
+                  {(close) => (chip.key === 'model' ? <ModelMenu agent={agent} close={close} /> : chip.key === 'effort' ? <EffortMenu agent={agent} close={close} /> : <ModeMenu agent={agent} close={close} />)}
+                </ChipMenu>
+              </Fragment>
+            ))}
           </span>
           <span className="cbar-r">
             {agent.status.paused && (

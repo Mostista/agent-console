@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMention, applySlash, classifyAttachment, composeMessage, findMention, formatSize, slashMatches } from './composer';
+import { applyMention, applySlash, classifyAttachment, composeMessage, configChips, findMention, formatSize, slashMatches } from './composer';
 
 describe('classifyAttachment', () => {
   it('sends png/jpeg/gif/webp up to 5 MB as images', () => {
@@ -98,5 +98,25 @@ describe('slash commands', () => {
   });
   it('completes to the command plus a space for an optional focus', () => {
     expect(applySlash({ name: 'compact', description: '' })).toEqual({ text: '/compact ', caret: 9 });
+  });
+});
+
+describe('configChips', () => {
+  it('keeps the chips that have a value, in order', () => {
+    const chips = configChips([
+      { key: 'model', label: 'Model', value: 'haiku-5.5' },
+      { key: 'effort', label: 'Effort', value: 'medium' },
+      { key: 'mode', label: 'Token mode', value: 'lean' },
+    ]);
+    expect(chips.map((c) => c.value)).toEqual(['haiku-5.5', 'medium', 'lean']);
+  });
+  it('drops empty, blank and missing values so no separator is left dangling', () => {
+    const chips = configChips([
+      { key: 'model', label: 'Model', value: 'haiku-5.5' },
+      { key: 'effort', label: 'Effort', value: 'medium' },
+      { key: 'mode', label: 'Token mode', value: undefined },
+    ]);
+    expect(chips.map((c) => c.key)).toEqual(['model', 'effort']);
+    expect(configChips([{ key: 'model', label: 'Model', value: '  ' }])).toEqual([]);
   });
 });

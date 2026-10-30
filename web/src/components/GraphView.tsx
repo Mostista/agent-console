@@ -26,10 +26,25 @@ function Summary({ agents, done }: { agents: AgentSummary[]; done: number }) {
   const rows = 2 + (failed > 0 ? 1 : 0) + (done > 0 ? 1 : 0);
   const h = rows * 13 + (rows - 1) * 6;
   const ys = Array.from({ length: rows }, (_, i) => 6.5 + i * 19);
+  const summary = `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}: ${working} working, ${idle} idle${failed > 0 ? `, ${failed} ${failed === 1 ? 'error' : 'errors'}` : ''}${done > 0 ? `, ${done} done` : ''}`;
   return (
     <span className="c-stats">
       <span className="c-total">
         <b>{agents.length}</b> {agents.length === 1 ? 'agent' : 'agents'}
+      </span>
+      {/* Where the top bar is too narrow for the tree, this one token stands in for it (see inbox.css): the total, then the working count. */}
+      <span className="c-compact" title={summary}>
+        <b>{agents.length}</b>
+        <span className="c-cw">
+          {' · '}
+          <b>{working}</b> working
+          {failed > 0 && (
+            <span className="bad">
+              {' · '}
+              <b>{failed}</b> {failed === 1 ? 'error' : 'errors'}
+            </span>
+          )}
+        </span>
       </span>
       <svg className="c-branch" width="22" height={h} viewBox={`0 0 22 ${h}`} aria-hidden="true">
         <path d={`M0 ${h / 2} H8 M8 ${ys[0]} V${ys[rows - 1]}${ys.map((y) => ` M8 ${y} H20`).join('')}`} />
@@ -161,9 +176,9 @@ export function GraphView() {
     <main className={`main with-inbox${dock}${hasPanel ? ' has-panel' : ''}`}>
       <section className={`canvas${loaded && list.length > 0 ? ' has-flow' : ''}`} aria-label="Agent graph">
         <div className="c-top">
-          <button type="button" className="btn lg" onClick={() => setNewAgentOpen(true)}>
+          <button type="button" className="btn lg c-new" aria-label="New agent" title="New agent" onClick={() => setNewAgentOpen(true)}>
             <Icon name="plus" />
-            New agent
+            <span className="c-new-l">New agent</span>
           </button>
           {loaded && (list.length > 0 || doneCount > 0) && <Summary agents={list} done={doneCount} />}
         </div>

@@ -119,17 +119,47 @@ export function TimelinePane({ agent }: { agent: AgentSummary }) {
     };
   }, [id, attempt]);
 
+  // The chip row is one line that scrolls sideways: fade the edge that has more.
+  const chips = useRef<HTMLDivElement>(null);
+  const [edge, setEdge] = useState({ l: false, r: false });
+  const measure = () => {
+    const el = chips.current;
+    if (!el) return;
+    const l = el.scrollLeft > 2;
+    const r = el.scrollWidth - el.scrollLeft - el.clientWidth > 2;
+    setEdge((e) => (e.l === l && e.r === r ? e : { l, r }));
+  };
+  useEffect(() => {
+    const el = chips.current;
+    if (!el) return;
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const shown = applyFilter(events, filter);
   const label = TIMELINE_FILTERS.find((f) => f.id === filter)?.label ?? '';
 
   return (
     <div className="tl-wrap">
-      <div className="tl-chips" role="group" aria-label="Filter events">
-        {TIMELINE_FILTERS.map((f) => (
-          <button key={f.id} type="button" className={`tl-chip${f.id === filter ? ' on' : ''}`} aria-pressed={f.id === filter} onClick={() => setFilter(f.id)}>
-            {f.label}
-          </button>
-        ))}
+      <div className={`tl-bar${edge.l ? ' fade-l' : ''}${edge.r ? ' fade-r' : ''}`}>
+        <div ref={chips} className="tl-chips" role="group" aria-label="Filter events" onScroll={measure}>
+          {TIMELINE_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`tl-chip${f.id === filter ? ' on' : ''}`}
+              aria-pressed={f.id === filter}
+              onClick={(e) => {
+                setFilter(f.id);
+                e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+              }}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       </div>
       {shown.length > 0 ? (
         <ul className="tl-list">
