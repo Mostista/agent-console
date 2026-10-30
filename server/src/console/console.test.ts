@@ -128,17 +128,27 @@ describe('messages between agents', () => {
     expect(userTexts(rt, w1)[0]).toBe('[message from boss] good, next');
   });
 
-  it('enforces who may talk to whom', () => {
-    const { svc, orch, w1, w2, free, rev } = team();
+  it('enforces who may talk to whom (team policy)', () => {
+    const { rt, svc, orch, w1, w2, free, rev } = team();
+    rt.manager.updateSettings({ messagePolicy: 'team' });
     expect(svc.message(w1, { to: 'tester', text: 'hi' })).toBe('ok'); // same orchestrator
     expect(svc.message(w1, { to: 'loner', text: 'hi' })).toMatch(/^error: not allowed/);
-    expect(svc.message(w1, { to: 'judge', text: 'hi' })).toMatch(/^error: not allowed/);
-    expect(svc.message(free, { to: 'boss', text: 'hi' })).toMatch(/no orchestrator/);
+    expect(svc.message(w1, { to: 'judge', text: 'hi' })).toMatch(/^error: not allowed/); // an unlinked reviewer is not on the team
+    expect(svc.message(free, { to: 'boss', text: 'hi' })).toMatch(/Reports to/);
     expect(svc.message(rev, { to: 'loner', text: 'hi' })).toBe('ok'); // reviewer: anyone
-    expect(svc.message(orch, { to: 'loner', text: 'hi' })).toBe('ok'); // orchestrator: anyone
+    expect(svc.message(orch, { to: 'loner', text: 'hi' })).toMatch(/^error: not allowed/); // not on its team
     expect(svc.message(w2, { to: 'nobody', text: 'hi' })).toMatch(/^error: no agent/);
     expect(svc.message(w2, { to: 'tester', text: 'hi' })).toMatch(/yourself/);
     expect(svc.message(w2, { to: 'boss', text: ' ' })).toMatch(/text is required/);
+  });
+
+  it('defaults to anyone, and follows the orchestrator-only policy', () => {
+    const { rt, svc, w1, free } = team();
+    expect(rt.manager.getSettings().messagePolicy).toBe('anyone');
+    expect(svc.message(free, { to: 'tester', text: 'hi' })).toBe('ok');
+    rt.manager.updateSettings({ messagePolicy: 'orchestrator' });
+    expect(svc.message(w1, { to: 'tester', text: 'hi' })).toMatch(/^error: not allowed/);
+    expect(svc.message(w1, { to: 'boss', text: 'hi' })).toBe('ok');
   });
 
   it('answers "rate limited" past 6 messages in 5 minutes and logs one quiet system card', () => {

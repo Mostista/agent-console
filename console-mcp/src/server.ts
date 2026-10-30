@@ -41,7 +41,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'message',
-    description: 'Send a message to another agent.',
+    description: 'Message another agent by name or id. The user limits who you may message.',
     inputSchema: { type: 'object', properties: { to: str, text: str }, required: ['to', 'text'] },
   },
   {
