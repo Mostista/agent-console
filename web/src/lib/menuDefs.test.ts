@@ -18,7 +18,7 @@ function agent(id: string, over: Partial<AgentSummary['config']> = {}, status: P
 function fakeActions(): MenuActions & Record<keyof MenuActions, ReturnType<typeof vi.fn>> {
   const names: Array<keyof MenuActions> = [
     'openChat', 'openInTab', 'talk', 'teamMessage', 'askStatus', 'setReportsTo', 'changeFolder', 'setModel', 'setEffort', 'setMode', 'editPrompt', 'rename', 'changeSprite',
-    'pause', 'resume', 'freshSession', 'duplicate', 'stop', 'remove', 'messageAll', 'newAgent', 'selectAll', 'changeFolderForAll', 'fitView',
+    'pause', 'resume', 'freshSession', 'finish', 'revive', 'removeFinished', 'duplicate', 'stop', 'remove', 'messageAll', 'newAgent', 'selectAll', 'changeFolderForAll', 'fitView',
   ];
   return Object.fromEntries(names.map((n) => [n, vi.fn()])) as never;
 }
@@ -36,6 +36,61 @@ const find = (entries: Entry[], id: string): Item => {
   throw new Error(`no item ${id}`);
 };
 
+describe('finishing from the menus', () => {
+  const finishedInfo = { at: '2026-10-31T10:00:00Z', durationMs: 1, tokens: 1, report: { outcome: 'x', workedWith: [], decisions: [], source: 'agent' as const } };
+
+  it('Mark as finished sits in the Session group and runs finish with the agent id', () => {
+    const a = agent('w1');
+    const actions = fakeActions();
+    const menu = buildAgentMenu({ agent: a, agents: [a], source: 'node', actions });
+    const item = find(menu, 'session-finish');
+    expect(item.hint).toBeUndefined();
+    item.onSelect!();
+    expect(actions.finish).toHaveBeenCalledWith(['w1']);
+  });
+
+  it('hints that a working agent is stopped first', () => {
+    const a = agent('w1', {}, { state: 'working' });
+    expect(find(buildAgentMenu({ agent: a, agents: [a], source: 'node', actions: fakeActions() }), 'session-finish').hint).toBe('stops its work');
+  });
+
+  it('the batch menu has Mark as finished for all selected', () => {
+    const a = agent('a');
+    const b = agent('b', {}, { state: 'working' });
+    const actions = fakeActions();
+    const menu = buildBatchMenu({ ids: ['a', 'b'], agents: [a, b], actions });
+    const item = find(menu, 'batch-finish');
+    expect(item.hint).toBe('stops working ones');
+    item.onSelect!();
+    expect(actions.finish).toHaveBeenCalledWith(['a', 'b']);
+  });
+
+  it('a finished agent gets a short menu: open chat, open in tab, Revive, Remove', () => {
+    const a = { ...agent('w1'), finished: finishedInfo };
+    const actions = fakeActions();
+    const menu = buildAgentMenu({ agent: a, agents: [a], source: 'node', actions });
+    expect(menu.map((e) => (e.type === 'sep' ? '--' : e.label))).toEqual(['Open chat', 'Open in new tab', '--', 'Revive', '--', 'Remove']);
+    find(menu, 'revive').onSelect!();
+    expect(actions.revive).toHaveBeenCalledWith('w1');
+    find(menu, 'remove-finished').onSelect!();
+    expect(actions.removeFinished).toHaveBeenCalledWith(['w1']);
+    expect(find(menu, 'remove-finished').danger).toBe(true);
+  });
+
+  it('finished agents are not offered as Reports to, as talk partners or in canvas-wide actions', () => {
+    const boss = { ...agent('boss', { role: 'orchestrator', name: 'Boss' }), finished: finishedInfo };
+    const live = agent('live', { role: 'orchestrator', name: 'Live' });
+    const w = agent('w');
+    const menu = buildAgentMenu({ agent: w, agents: [boss, live, w], source: 'node', actions: fakeActions() });
+    expect((find(menu, 'organise-reports').submenu as Entry[]).filter(isItem).map((i) => i.label)).toEqual(['Nobody', 'Live']);
+    // the only other agent is finished: nobody to talk to
+    const alone = buildAgentMenu({ agent: w, agents: [boss, w], source: 'node', actions: fakeActions() });
+    expect(find(alone, 'talk-other').disabled).toBeTruthy();
+    const canvas = buildCanvasMenu({ agents: [boss], actions: fakeActions() });
+    expect(find(canvas, 'canvas-select').disabled).toBeTruthy();
+  });
+});
+
 describe('agent menu', () => {
   it('has the groups in order: open, talk / organise / configure / session, then duplicate, stop, delete', () => {
     const a = agent('w1');
@@ -46,7 +101,7 @@ describe('agent menu', () => {
     expect(items(menu).filter((i) => i.danger).map((i) => i.label)).toEqual(['Delete…']); // danger colour only for Delete
     expect((find(menu, 'configure').submenu as Entry[]).filter(isItem).map((i) => i.label)).toEqual(['Model', 'Effort', 'Mode', 'Edit role & prompt…', 'Rename…', 'Change sprite…']);
     expect(isConfigPanel(find(menu, 'config-model').submenu)).toBe(true);
-    expect((find(menu, 'session').submenu as Entry[]).filter(isItem).map((i) => i.label)).toEqual(['Pause', 'Start fresh session…']); // Hand off / Mark as finished: phase 6
+    expect((find(menu, 'session').submenu as Entry[]).filter(isItem).map((i) => i.label)).toEqual(['Pause', 'Start fresh session…', 'Mark as finished']); // Hand off: phase 6
   });
 
   it('hides "Message its team" for workers; orchestrators get it, disabled until someone reports to them', () => {
@@ -134,7 +189,7 @@ describe('batch menu', () => {
     const c = agent('c');
     const actions = fakeActions();
     const menu = buildBatchMenu({ ids: ['a', 'b'], agents: [a, b, c], actions });
-    expect(menu.filter(isItem).map((i) => i.label)).toEqual(['Pause all', 'Resume all', 'Stop all', 'Model', 'Effort', 'Mode', 'Reports to', 'Change working folder…', 'Message all…', 'Delete…']);
+    expect(menu.filter(isItem).map((i) => i.label)).toEqual(['Pause all', 'Resume all', 'Stop all', 'Model', 'Effort', 'Mode', 'Reports to', 'Change working folder…', 'Message all…', 'Mark as finished', 'Delete…']);
     expect(menu[0]).toMatchObject({ type: 'heading', label: '2 agents selected' });
     expect(find(menu, 'batch-model').submenu).toEqual({ panel: 'model', ids: ['a', 'b'] });
     for (const id of ['batch-pause', 'batch-resume', 'batch-stop', 'batch-folder', 'batch-message', 'batch-delete']) find(menu, id).onSelect!();

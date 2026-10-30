@@ -1,8 +1,11 @@
 import type { BatchAction, BatchResult, UpdateAgentRequest } from '@console/shared';
 import { useMenu } from '../state/menuStore';
 import { GRAPH_TAB, useStore } from '../state/store';
+import { useShelf } from '../state/shelfStore';
 import { api, ApiRequestError } from './api';
 import type { MenuActions } from './menuDefs';
+import { shelfApi } from './shelfApi';
+import { finishNeedsConfirm, finishedAgents, isFinished } from './shelfLogic';
 
 const errText = (e: unknown): string => (e instanceof ApiRequestError || e instanceof Error ? e.message : String(e));
 
@@ -97,12 +100,15 @@ export const menuActions: MenuActions = {
   pause: (ids) => void runBatch(ids, { action: 'pause' }, 'Pausing'),
   resume: (ids) => void runBatch(ids, { action: 'resume' }, 'Resuming'),
   freshSession: (id) => menu().openDialog({ kind: 'confirmFresh', agentId: id }),
+  finish: (ids) => requestFinish(ids),
+  revive: (id) => void reviveAgent(id),
+  removeFinished: (ids) => void removeFinished(ids),
   duplicate: (id) => void duplicateAgent(id),
   stop: (ids) => void runBatch(ids, { action: 'stop' }, 'Stopping'),
   remove: (ids) => menu().openDialog({ kind: 'confirmDelete', ids }),
   messageAll: (ids) => menu().openDialog({ kind: 'messageAll', ids }),
   newAgent: () => store().setNewAgentOpen(true),
-  selectAll: () => menu().setSelected(store().order.filter((id) => store().agents[id] !== undefined)),
+  selectAll: () => menu().setSelected(store().order.filter((id) => store().agents[id] !== undefined && !isFinished(store().agents[id]))),
   changeFolderForAll: () => menu().openDialog({ kind: 'cwdAll' }),
   fitView: () => menu().graphApi?.fitView(),
 };
@@ -143,4 +149,82 @@ export async function renameAgent(id: string, name: string): Promise<string | nu
 
 export function resumeOne(id: string): void {
   void runBatch([id], { action: 'resume' }, 'Resuming');
+}
+
+// ---- finishing, reviving and the Completed shelf ----
+
+/** "Mark as finished": idle agents finish at once, working ones ask first ("Stop its current work and finish?"). */
+export function requestFinish(ids: readonly string[]): void {
+  const picked = ids.map((id) => store().agents[id]).filter((a) => a !== undefined && !isFinished(a));
+  if (picked.length === 0) return;
+  if (picked.some((a) => a !== undefined && finishNeedsConfirm(a))) {
+    useShelf.getState().askFinish(picked.map((a) => a!.config.id));
+    return;
+  }
+  void finishAgents(
+    picked.map((a) => a!.config.id),
+    false,
+  );
+}
+
+/** Finishes the agents one by one (the route takes one agent). `force` stops a working agent's turn first. */
+export async function finishAgents(ids: readonly string[], force: boolean): Promise<void> {
+  const failed: string[] = [];
+  let done = 0;
+  for (const id of ids) {
+    const name = nameOf(id);
+    useShelf.getState().setBusy(id, true);
+    try {
+      const res = await shelfApi.finish(id, force ? { force: true } : {});
+      store().handleMessage({ type: 'agent.updated', agent: res.agent });
+      done += 1;
+    } catch (e) {
+      // It started working between the click and the request: ask the way a working agent is asked.
+      if (!force && e instanceof ApiRequestError && e.status === 409) {
+        useShelf.getState().askFinish([id]);
+        continue;
+      }
+      failed.push(`${name}: ${errText(e)}`);
+    } finally {
+      useShelf.getState().setBusy(id, false);
+    }
+  }
+  if (failed.length > 0) store().showToast(`Could not finish ${failed.slice(0, 2).join('; ')}${failed.length > 2 ? ` and ${failed.length - 2} more` : ''}`);
+  // The agent just left the graph: open the shelf and flash it, so it is clear where it went.
+  if (done > 0) useShelf.getState().reveal();
+}
+
+/** Back on the graph, same conversation. */
+export async function reviveAgent(id: string): Promise<void> {
+  const shelf = useShelf.getState();
+  if (id in shelf.busy) return;
+  const name = nameOf(id);
+  shelf.setBusy(id, true);
+  try {
+    const res = await shelfApi.revive(id);
+    store().handleMessage({ type: 'agent.updated', agent: res.agent });
+    shelf.closeReport();
+  } catch (e) {
+    store().showToast(`Could not revive ${name}: ${errText(e)}`);
+  } finally {
+    shelf.setBusy(id, false);
+  }
+}
+
+/** Removes finished agents from the shelf (their history stays saved on the server). */
+export async function removeFinished(ids: readonly string[]): Promise<void> {
+  const results = await runBatch(ids, { action: 'delete' }, 'Removing');
+  for (const r of results) if (r.ok) store().handleMessage({ type: 'agent.removed', agentId: r.id });
+}
+
+/** The shelf's "Remove all". */
+export async function removeAllFinished(): Promise<void> {
+  const ids = finishedAgents(store().agents, store().order).map((a) => a.config.id);
+  try {
+    await shelfApi.removeAll();
+    for (const id of ids) store().handleMessage({ type: 'agent.removed', agentId: id });
+    useShelf.getState().closeReport();
+  } catch (e) {
+    store().showToast(`Could not remove the finished agents: ${errText(e)}`);
+  }
 }
