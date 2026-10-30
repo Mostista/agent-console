@@ -10,7 +10,7 @@ import type {
   UpdateAgentRequest,
   UpdateSettingsRequest,
 } from '@console/shared';
-import { MAX_CUSTOM_ROLE, PICKER_ROLES } from '@console/shared';
+import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, PICKER_ROLES } from '@console/shared';
 import { badRequest } from './errors.js';
 
 /** Roles a request may set. 'governor' is internal (phase 5) and not accepted from the API. */
@@ -138,9 +138,10 @@ export function parseInboxQuery(query: unknown): { status?: InboxStatus; snapsho
 
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'workspaceDir', 'maxConcurrentAgents']);
+  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents']);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
+  if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
   if (b.workspaceDir !== undefined) {
     const dir = text('workspaceDir', b.workspaceDir, 1, 500);
     if (!path.isAbsolute(dir)) throw badRequest('workspaceDir must be an absolute path');

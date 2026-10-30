@@ -8,6 +8,7 @@ import {
   type BatchResult,
   type CwdCheckResponse,
   type SetWorkspaceAllResponse,
+  type MessagePolicy,
   type StatusRequestResponse,
   type UpdateAgentResponse,
 } from '@console/shared';
@@ -48,11 +49,13 @@ const errMessage = (e: unknown): string => (e instanceof Error ? e.message : Str
  * Why `me` may not message `target`, worded for the person looking at the dialog (the routing rules' own text is
  * addressed to the agent). Null when the rules allow it. The decision itself is messageDenial's.
  */
-export function talkDenial(me: RoutingAgent, target: RoutingAgent): string | null {
-  if (messageDenial(me, target) === null) return null;
+export function talkDenial(me: RoutingAgent, target: RoutingAgent, policy: MessagePolicy, agents: readonly RoutingAgent[]): string | null {
+  if (messageDenial(me, target, policy, agents) === null) return null;
   return me.reportsTo === null
     ? `${me.name} has no orchestrator to talk through. Set one with Organise > Reports to.`
-    : `${me.name} can only message its own orchestrator and workers who report to the same one.`;
+    : policy === 'orchestrator'
+      ? `${me.name} can only message the orchestrator it reports to.`
+      : `${me.name} can only message its own team (its orchestrator and agents under the same one).`;
 }
 
 /**
@@ -189,11 +192,13 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
   /** Everyone this agent may message, with the routing rule's reason when it may not. */
   app.get<{ Params: { id: string } }>('/api/agents/:id/talk-targets', async (req) => {
     const me = manager.getAgent(req.params.id).config;
+    const policy = manager.getSettings().messagePolicy;
+    const all = manager.listAgents().map((a) => a.config);
     return manager
       .listAgents()
       .filter((a) => a.config.id !== me.id)
       .map((a) => {
-        const denial = talkDenial(me, a.config);
+        const denial = talkDenial(me, a.config, policy, all);
         return { id: a.config.id, name: a.config.name, allowed: denial === null, reason: denial };
       });
   });
@@ -204,7 +209,7 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
     const topic = str(b, 'topic', 2000);
     const me = manager.getAgent(req.params.id).config;
     const target = manager.getAgent(targetId).config;
-    const denial = talkDenial(me, target);
+    const denial = talkDenial(me, target, manager.getSettings().messagePolicy, manager.listAgents().map((a) => a.config));
     if (denial !== null) throw new ApiError(409, 'not_allowed', denial);
     send(me.id, formatTalkInstruction(target.name, topic));
     return { ok: true };

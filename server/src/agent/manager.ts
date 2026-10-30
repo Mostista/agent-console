@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONSOLE_SERVER, consoleToolName, supportsFastMode } from '@console/shared';
+import { CONSOLE_SERVER, DEFAULT_MESSAGE_POLICY, MESSAGE_POLICIES, consoleToolName, supportsFastMode } from '@console/shared';
 import type {
   AgentConfig,
+  MessagePolicy,
   Milestones,
   PermissionMode,
   AgentState,
@@ -212,12 +213,19 @@ export class AgentManager {
   getSettings(): Settings {
     const permission = this.store.getSetting('permissionMode');
     const workspace = this.store.getSetting('workspaceDir');
+    const policy = this.store.getSetting('messagePolicy');
     const max = Number(this.store.getSetting('maxConcurrentAgents'));
     return {
+      messagePolicy: MESSAGE_POLICIES.find((p) => p === policy) ?? DEFAULT_MESSAGE_POLICY,
       permissionMode: (permission as Settings['permissionMode'] | undefined) ?? 'bypassPermissions',
       workspaceDir: workspace ?? path.join(this.opts.dataDir, 'workspace'),
       maxConcurrentAgents: Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_CONCURRENT,
     };
+  }
+
+  /** Who agents may message (ConsoleAgents). */
+  messagePolicy(): MessagePolicy {
+    return this.getSettings().messagePolicy;
   }
 
   /** The global permission switch (ConsoleAgents). */

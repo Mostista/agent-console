@@ -43,8 +43,15 @@ export interface TranscriptResponse {
   lastSeq: number;
 }
 
+/** Who agents may message with the `message` tool: any agent, their own team, or only the orchestrator they report to. */
+export type MessagePolicy = 'anyone' | 'team' | 'orchestrator';
+export const MESSAGE_POLICIES: readonly MessagePolicy[] = ['anyone', 'team', 'orchestrator'];
+export const DEFAULT_MESSAGE_POLICY: MessagePolicy = 'anyone';
+
 export interface Settings {
   permissionMode: PermissionMode;
+  /** Who agents may message. Unset in the store means 'anyone'. */
+  messagePolicy: MessagePolicy;
   workspaceDir: string;
   /** Concurrency cap on agents that are starting or working. */
   maxConcurrentAgents: number;
