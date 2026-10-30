@@ -196,7 +196,7 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
     const all = manager.listAgents().map((a) => a.config);
     return manager
       .listAgents()
-      .filter((a) => a.config.id !== me.id)
+      .filter((a) => a.config.id !== me.id && !a.finished)
       .map((a) => {
         const denial = talkDenial(me, a.config, policy, all);
         return { id: a.config.id, name: a.config.name, allowed: denial === null, reason: denial };

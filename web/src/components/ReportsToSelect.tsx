@@ -12,7 +12,7 @@ interface Props {
 /** "Reports to": none, or one of the orchestrators. Decides where the agent's requests and messages go. */
 export function ReportsToSelect({ id, value, selfId, onChange }: Props) {
   // Ids first (strings compare by value, so useShallow is stable); names are read from the agents map below.
-  const ids = useStore(useShallow((s) => s.order.filter((aid) => s.agents[aid]?.config.role === 'orchestrator' && aid !== selfId)));
+  const ids = useStore(useShallow((s) => s.order.filter((aid) => s.agents[aid]?.config.role === 'orchestrator' && !s.agents[aid]?.finished && aid !== selfId)));
   const agents = useStore((s) => s.agents);
   const orchestrators = ids.map((aid) => ({ id: aid, name: agents[aid]?.config.name ?? aid }));
   // An orchestrator that no longer exists still shows up, so the select never lies about the stored value.
