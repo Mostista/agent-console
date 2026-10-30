@@ -1,8 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { AgentSummary } from '@console/shared';
 import { isBusy, present } from '../lib/agentView';
 import { hasBlockingPending } from '../lib/inbox';
 import { formatTokens, shortModel } from '../lib/format';
+import {
+  PANEL_W_DEFAULT,
+  TOP_H_DEFAULT,
+  TOP_H_FULL,
+  TOP_H_MIN,
+  clampPanelWidth,
+  clampTopHeight,
+  isCompactTop,
+  maxPanelWidth,
+  setLayoutPrefs,
+  snapTopHeight,
+  stepTopHeight,
+  useLayoutPrefs,
+} from '../lib/layoutPrefs';
 import { roleName } from '../lib/models';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
@@ -46,8 +60,130 @@ function ContextMeter({ agent }: { agent: AgentSummary }) {
   );
 }
 
+/** Runs `move(dx, dy)` for the pointer's travel since the press, until it is released. Listens on the window so a fast drag cannot outrun the handle. */
+function beginDrag(e: ReactPointerEvent, cursor: 'col-resize' | 'row-resize', move: (dx: number, dy: number) => void, end: () => void) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const x0 = e.clientX;
+  const y0 = e.clientY;
+  document.body.dataset.resizing = cursor;
+  const onMove = (ev: PointerEvent) => move(ev.clientX - x0, ev.clientY - y0);
+  const stop = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', stop);
+    window.removeEventListener('pointercancel', stop);
+    delete document.body.dataset.resizing;
+    end();
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', stop);
+  window.addEventListener('pointercancel', stop);
+}
+
+/** Drag handle on the slide-over's left edge. Double-click (or Home) resets the width; arrow keys nudge it. */
+function WidthHandle({ width, vw }: { width: number; vw: number }) {
+  const onPointerDown = (e: ReactPointerEvent) => {
+    const start = width;
+    beginDrag(
+      e,
+      'col-resize',
+      (dx) => setLayoutPrefs({ panelW: clampPanelWidth(start - dx, window.innerWidth) }, { persist: false }),
+      () => setLayoutPrefs({}),
+    );
+  };
+  const nudge = (to: number) => setLayoutPrefs({ panelW: clampPanelWidth(to, window.innerWidth) });
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 80 : 20;
+    if (e.key === 'ArrowLeft') nudge(width + step);
+    else if (e.key === 'ArrowRight') nudge(width - step);
+    else if (e.key === 'Home') nudge(PANEL_W_DEFAULT);
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      className="p-resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize panel (double-click to reset)"
+      aria-valuemin={clampPanelWidth(0, vw)}
+      aria-valuemax={maxPanelWidth(vw)}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Drag to resize · double-click to reset"
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => nudge(PANEL_W_DEFAULT)}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
+/** Horizontal splitter between the header / context meter and the tabs: dragging it down shows more of the header, up gives the chat room. */
+function TopSplitter({ topRef, height }: { topRef: RefObject<HTMLDivElement | null>; height: number }) {
+  const onPointerDown = (e: ReactPointerEvent) => {
+    const start = topRef.current?.offsetHeight ?? height;
+    beginDrag(
+      e,
+      'row-resize',
+      (_dx, dy) => setLayoutPrefs({ topH: snapTopHeight(start + dy) }, { persist: false }),
+      () => setLayoutPrefs({}),
+    );
+  };
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'ArrowDown') setLayoutPrefs({ topH: stepTopHeight(height, 1) });
+    else if (e.key === 'ArrowUp') setLayoutPrefs({ topH: stepTopHeight(height, -1) });
+    else if (e.key === 'Home') setLayoutPrefs({ topH: TOP_H_DEFAULT });
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      className="p-split"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize header (double-click to reset)"
+      aria-valuemin={TOP_H_MIN}
+      aria-valuemax={TOP_H_FULL}
+      aria-valuenow={height}
+      tabIndex={0}
+      title="Drag to give the chat more room · double-click to reset"
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => setLayoutPrefs({ topH: TOP_H_DEFAULT })}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
 export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelProps) {
   const [tab, setTab] = useState<PaneTab>('chat');
+  const prefs = useLayoutPrefs();
+  const topRef = useRef<HTMLDivElement>(null);
+  const [vw, setVw] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setVw(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const width = clampPanelWidth(prefs.panelW, vw);
+  const topH = clampTopHeight(prefs.topH);
+  const full = topH >= TOP_H_FULL;
+  const slideOpen = useStore((s) => s.panel !== null);
+  // Publish the slide-over's on-screen width for other components: --panel-w is 0px when no panel is open,
+  // --panel-width is the width the aside itself uses (kept while it slides out). Layout effects, so there is no frame at the old width.
+  useLayoutEffect(() => {
+    if (variant !== 'slide') return;
+    document.documentElement.style.setProperty('--panel-width', `${width}px`);
+  }, [variant, width]);
+  useLayoutEffect(() => {
+    if (variant !== 'slide') return;
+    document.documentElement.style.setProperty('--panel-w', slideOpen ? `${width}px` : '0px');
+  }, [variant, slideOpen, width]);
+  useLayoutEffect(() => {
+    if (variant !== 'slide') return;
+    return () => {
+      document.documentElement.style.setProperty('--panel-w', '0px');
+    };
+  }, [variant]);
   // "Edit role & prompt…" from the right-click menu: open Settings and put the cursor in the prompt.
   const intent = useMenu((s) => s.settingsIntent);
   useEffect(() => {
@@ -69,46 +205,50 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
 
   return (
     <div className={`agent-panel is-${variant}`}>
-      <div className="p-head">
-        <Sprite sprite={agent.config.sprite} size={32} working={busy} idle={!busy} />
-        <div className="p-title">
-          <div className="p-name-row">
-            <span className="p-name">{agent.config.name}</span>
-            <span className="gen-pill" title="Generation: increments each time the agent hands off to a fresh session">
-              gen {agent.status.generation}
-            </span>
+      {variant === 'slide' && <WidthHandle width={width} vw={vw} />}
+      <div className={`p-top${isCompactTop(topH) ? ' compact' : ''}`} ref={topRef} style={full ? undefined : { height: topH }}>
+        <div className="p-head">
+          <Sprite sprite={agent.config.sprite} size={32} working={busy} idle={!busy} />
+          <div className="p-title">
+            <div className="p-name-row">
+              <span className="p-name">{agent.config.name}</span>
+              <span className="gen-pill" title="Generation: increments each time the agent hands off to a fresh session">
+                gen {agent.status.generation}
+              </span>
+            </div>
+            <div className="p-sub">
+              <span className="role-tag" title="Role">
+                {roleName(agent.config)}
+              </span>
+              <span className="sep" />
+              <span className="mono" title={agent.config.model}>
+                {shortModel(agent.config.model)}
+              </span>
+              <span className="sep" />
+              <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
+              <span className={p.waiting ? 'st-wait' : p.tone === 'error' ? 'st-err' : 'st'}>
+                {p.label}
+                {p.detail && ` · ${p.detail}`}
+              </span>
+            </div>
+            {bossName && <div className="p-reports">Reports to {bossName}</div>}
           </div>
-          <div className="p-sub">
-            <span className="role-tag" title="Role">
-              {roleName(agent.config)}
-            </span>
-            <span className="sep" />
-            <span className="mono" title={agent.config.model}>
-              {shortModel(agent.config.model)}
-            </span>
-            <span className="sep" />
-            <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
-            <span className={p.waiting ? 'st-wait' : p.tone === 'error' ? 'st-err' : 'st'}>
-              {p.label}
-              {p.detail && ` · ${p.detail}`}
-            </span>
-          </div>
-          {bossName && <div className="p-reports">Reports to {bossName}</div>}
+          {variant === 'slide' && (
+            <div className="p-act">
+              <button type="button" className="btn" title="Open in tab" onClick={onOpenInTab}>
+                <Icon name="external" />
+                Open in tab
+              </button>
+              <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={onClose}>
+                <Icon name="x" />
+              </button>
+            </div>
+          )}
         </div>
-        {variant === 'slide' && (
-          <div className="p-act">
-            <button type="button" className="btn" title="Open in tab" onClick={onOpenInTab}>
-              <Icon name="external" />
-              Open in tab
-            </button>
-            <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close" onClick={onClose}>
-              <Icon name="x" />
-            </button>
-          </div>
-        )}
-      </div>
 
-      <ContextMeter agent={agent} />
+        <ContextMeter agent={agent} />
+      </div>
+      <TopSplitter topRef={topRef} height={full ? TOP_H_FULL : topH} />
 
       <div className="p-tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === 'chat'} className={`p-tab${tab === 'chat' ? ' on' : ''}`} onClick={() => setTab('chat')}>

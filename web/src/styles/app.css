@@ -9,6 +9,22 @@ body,
 #root {
   height: 100%;
 }
+/* width of the open agent side panel, published live by AgentPanel; 0px when none is open */
+:root {
+  --panel-w: 0px;
+}
+/* while a panel splitter is dragged: keep the resize cursor and do not select text */
+body[data-resizing] {
+  user-select: none;
+}
+body[data-resizing='col-resize'],
+body[data-resizing='col-resize'] * {
+  cursor: col-resize !important;
+}
+body[data-resizing='row-resize'],
+body[data-resizing='row-resize'] * {
+  cursor: row-resize !important;
+}
 body {
   margin: 0;
   background: var(--bg);
