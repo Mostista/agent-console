@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { AgentSummary } from '@console/shared';
 import { isBusy } from '../lib/agentView';
+import { needsUser } from '../lib/inbox';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { AgentPanel } from './AgentPanel';
@@ -11,11 +12,12 @@ import { InboxColumn } from './InboxColumn';
 import { Sprite } from './Sprite';
 
 function Summary({ agents }: { agents: AgentSummary[] }) {
-  const requests = useStore((s) => Object.values(s.inbox).filter((i) => i.status === 'pending').length);
+  const requests = useStore((s) => Object.values(s.inbox).filter(needsUser).length);
   const working = agents.filter((a) => isBusy(a.status.state)).length;
   const failed = agents.filter((a) => a.status.state === 'error').length;
   const idle = agents.length - working - failed;
   const picked = useMenu((s) => s.selected.length);
+  const showInbox = useStore((s) => s.showInbox);
   return (
     <span className="c-stats">
       <b>{agents.length}</b> {agents.length === 1 ? 'agent' : 'agents'} · <b>{working}</b> working · <b>{idle}</b> idle
@@ -31,14 +33,16 @@ function Summary({ agents }: { agents: AgentSummary[] }) {
           · <span className="sel" title="Press Esc to clear the selection"><b>{picked}</b> selected</span>
         </>
       )}
-      {requests > 0 && (
-        <>
-          <span className="div" />
-          <span className="amb">
-            <b>{requests}</b> {requests === 1 ? 'request' : 'requests'}
-          </span>
-        </>
-      )}
+      <span className="div" />
+      <button
+        type="button"
+        className={`c-req${requests > 0 ? ' amb' : ' none'}`}
+        aria-label={requests === 0 ? 'Requests: none pending. Open the inbox' : `Requests: ${requests} pending. Open the inbox`}
+        title="Show the inbox"
+        onClick={showInbox}
+      >
+        <b>{requests}</b> {requests === 1 ? 'request' : 'requests'}
+      </button>
     </span>
   );
 }
@@ -91,6 +95,10 @@ export function GraphView() {
   const ids = useStore(useShallow((st) => st.order.filter((id) => st.agents[id] !== undefined)));
   const list = order.map((id) => agents[id]).filter((a): a is AgentSummary => a !== undefined);
   const hasPanel = panel !== null && agents[panel] !== undefined;
+  const inboxPos = useStore((s) => s.inboxPos);
+  const inboxCollapsed = useStore((s) => s.inboxCollapsed);
+  // A docked, expanded inbox keeps its column (the graph does not slide under it); a floating or collapsed one overlays the canvas.
+  const dock = inboxPos.top === null && !inboxCollapsed ? ` dock-${inboxPos.side}` : '';
 
   let center;
   if (bootError && !loaded) {
@@ -112,7 +120,7 @@ export function GraphView() {
   }
 
   return (
-    <main className={`main with-inbox${hasPanel ? ' has-panel' : ''}`}>
+    <main className={`main with-inbox${dock}${hasPanel ? ' has-panel' : ''}`}>
       <section className={`canvas${loaded && list.length > 0 ? ' has-flow' : ''}`} aria-label="Agent graph">
         <div className="c-top">
           <button type="button" className="btn lg" onClick={() => setNewAgentOpen(true)}>

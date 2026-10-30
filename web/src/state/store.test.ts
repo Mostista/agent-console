@@ -122,6 +122,22 @@ describe('store: inbox', () => {
     createdAt: '2026-10-30T10:00:00.000Z', resolvedAt: null, blocking: false, agentSays: null, longInput: false, deliveryFailed: false, ...over,
   });
 
+  it('showInbox expands a collapsed inbox, leaves an agent tab for the graph, and bumps the focus counter each time', () => {
+    useStore.setState({ inboxCollapsed: true, active: 'agent-tab', tabs: ['agent-tab'], inboxFocus: 0 });
+    useStore.getState().showInbox();
+    expect(useStore.getState()).toMatchObject({ inboxCollapsed: false, active: GRAPH_TAB, inboxFocus: 1 });
+    useStore.getState().showInbox();
+    expect(useStore.getState().inboxFocus).toBe(2);
+  });
+
+  it('remembers where the inbox is without needing localStorage', () => {
+    useStore.getState().setInboxPos({ side: 'left', top: 80 });
+    useStore.getState().setInboxCollapsed(true);
+    expect(useStore.getState()).toMatchObject({ inboxPos: { side: 'left', top: 80 }, inboxCollapsed: true });
+    useStore.getState().setInboxCollapsed(false);
+    expect(useStore.getState().inboxCollapsed).toBe(false);
+  });
+
   it('keeps items from inbox.updated, replacing an item by id', () => {
     const { handleMessage } = useStore.getState();
     handleMessage({ type: 'inbox.updated', item: item('x') });
