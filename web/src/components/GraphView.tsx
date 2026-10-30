@@ -3,23 +3,27 @@ import { useShallow } from 'zustand/react/shallow';
 import type { AgentSummary } from '@console/shared';
 import { isBusy } from '../lib/agentView';
 import { needsUser } from '../lib/inbox';
+import { isFinished } from '../lib/shelfLogic';
 import { useMenu } from '../state/menuStore';
+import { useShelf } from '../state/shelfStore';
 import { useStore } from '../state/store';
 import { AgentPanel } from './AgentPanel';
+import { CompletedShelf } from './CompletedShelf';
 import { GraphCanvas } from './GraphCanvas';
 import { Icon } from './Icon';
 import { InboxColumn } from './InboxColumn';
 import { Sprite } from './Sprite';
 
-function Summary({ agents }: { agents: AgentSummary[] }) {
+/** `agents` are the ones on the graph; `done` counts the finished ones on the shelf (not part of the agent total). */
+function Summary({ agents, done }: { agents: AgentSummary[]; done: number }) {
   const requests = useStore((s) => Object.values(s.inbox).filter(needsUser).length);
   const working = agents.filter((a) => isBusy(a.status.state)).length;
   const failed = agents.filter((a) => a.status.state === 'error').length;
   const idle = agents.length - working - failed;
   const picked = useMenu((s) => s.selected.length);
   const showInbox = useStore((s) => s.showInbox);
-  // The total branches like a tree into one row per state; the error row only appears when an agent failed.
-  const rows = failed > 0 ? 3 : 2;
+  // The total branches like a tree into one row per state; the error row only appears when an agent failed, the done row once something finished.
+  const rows = 2 + (failed > 0 ? 1 : 0) + (done > 0 ? 1 : 0);
   const h = rows * 13 + (rows - 1) * 6;
   const ys = Array.from({ length: rows }, (_, i) => 6.5 + i * 19);
   return (
@@ -45,6 +49,14 @@ function Summary({ agents }: { agents: AgentSummary[] }) {
             <b>{failed}</b> {failed === 1 ? 'error' : 'errors'}
           </span>
         )}
+        {done > 0 && (
+          <button type="button" className="c-done-row" title="Show the Completed shelf" onClick={() => useShelf.getState().reveal()}>
+            <span className="tick">
+              <Icon name="check" />
+            </span>
+            <b>{done}</b> done
+          </button>
+        )}
       </span>
       {picked > 0 && (
         <span className="sel" title="Press Esc to clear the selection">
@@ -65,13 +77,13 @@ function Summary({ agents }: { agents: AgentSummary[] }) {
   );
 }
 
-function EmptyState() {
+function EmptyState({ finished }: { finished: number }) {
   const open = useStore((s) => s.setNewAgentOpen);
   return (
     <div className="empty">
       <Sprite sprite="wizard" size={48} idle />
-      <h2>No agents yet</h2>
-      <p>Create an agent, then click it to chat with it.</p>
+      <h2>{finished > 0 ? 'Nothing on the graph' : 'No agents yet'}</h2>
+      <p>{finished > 0 ? 'Everyone has finished. Revive an agent from Completed below, or create a new one.' : 'Create an agent, then click it to chat with it.'}</p>
       <button type="button" className="btn lg" onClick={() => open(true)}>
         <Icon name="plus" />
         New agent
@@ -110,9 +122,17 @@ export function GraphView() {
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
 
   // Stable while only agent contents change, so the graph does not rebuild its nodes on every live delta.
-  const ids = useStore(useShallow((st) => st.order.filter((id) => st.agents[id] !== undefined)));
-  const list = order.map((id) => agents[id]).filter((a): a is AgentSummary => a !== undefined);
+  // Finished agents are on the Completed shelf, not on the graph.
+  const ids = useStore(useShallow((st) => st.order.filter((id) => st.agents[id] !== undefined && !isFinished(st.agents[id]))));
+  const list = order.map((id) => agents[id]).filter((a): a is AgentSummary => a !== undefined && !isFinished(a));
+  const doneCount = useStore((st) => st.order.filter((id) => isFinished(st.agents[id])).length);
   const hasPanel = panel !== null && agents[panel] !== undefined;
+  // An agent that finished while selected is no longer on the graph: drop it from the selection.
+  useEffect(() => {
+    const selected = useMenu.getState().selected;
+    const live = selected.filter((id) => !isFinished(agents[id]));
+    if (live.length !== selected.length) useMenu.getState().setSelected(live);
+  }, [agents]);
   const inboxPos = useStore((s) => s.inboxPos);
   const inboxCollapsed = useStore((s) => s.inboxCollapsed);
   // A docked, expanded inbox keeps its column (the graph does not slide under it); a floating or collapsed one overlays the canvas.
@@ -132,7 +152,7 @@ export function GraphView() {
   } else if (!loaded) {
     center = <div className="empty dim">Loading agents…</div>;
   } else if (list.length === 0) {
-    center = <EmptyState />;
+    center = <EmptyState finished={doneCount} />;
   } else {
     center = <GraphCanvas ids={ids} />;
   }
@@ -145,9 +165,12 @@ export function GraphView() {
             <Icon name="plus" />
             New agent
           </button>
-          {loaded && list.length > 0 && <Summary agents={list} />}
+          {loaded && (list.length > 0 || doneCount > 0) && <Summary agents={list} done={doneCount} />}
         </div>
-        {center}
+        <div className="c-stage">
+          <div className="c-view">{center}</div>
+          {loaded && <CompletedShelf />}
+        </div>
       </section>
       <InboxColumn />
       <SlideOver />
