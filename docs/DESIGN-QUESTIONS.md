@@ -98,6 +98,20 @@ The lead resolves entries and updates the mockup.
 - Options I see: Keep, or move model/effort/mode into one combined menu.
 - Status: open
 
+### Composer: Stop replaces Send, attachments, @ and / menus
+- Phase / file: phase 3 fix / chat/Composer.tsx, styles/composer.css
+- What the mockup doesn't cover: A stop control in the composer, attached images and files, and suggestion lists above the box. The mockup's composer is a textarea, a chip line and one send button.
+- What I did meanwhile (closest mockup pattern): The "Enter to send / Shift+Enter" hint and the separate "Stop" text button are gone. While the agent works and the box is empty, the 26px send button (same spot, same fill) turns into a stop button with a square icon, accessible name "Stop", tooltip "Stop this agent's current work". If you type while it works, the slot is Send again (the message queues, as before) and a second 26px outlined stop button appears to its left, so stop stays one click away. (Claude Code desktop does the same; the alternative, "send when there is text, stop when empty", hides stop whenever a draft exists.) A paperclip (same 26px size, muted, raised on hover) sits left of it. Pasted or dropped images are 52px thumbnails (border-hi, 6px radius) with a small round x on the corner; other files are mono xs chips with the name (cut with an ellipsis), the size or "uploading…", and an x. They sit above the text inside the box. Dropping shows the box with the accent border and tint and a mono "Drop to attach". Errors are one inline danger-coloured line at the top of the box with a dismiss x, gone after 7 s. Typing @ or / opens a list above the box, as wide as the box, in the chip menus' surface (panel background, border-hi, 8px radius, menu shadow); rows are a mono name with a muted folder or description; the highlighted row uses --raised. Up/Down move, Enter or Tab choose, Esc closes. The bar wraps instead of overlapping if it ever runs out of room (it fits at 360px, also with Resume).
+- Options I see: show the stop icon in --danger; a visible "queued" hint on the send button while the agent works; list recently attached files.
+- Status: open
+
+### Slash commands offered in the composer
+- Phase / file: phase 3 fix / lib/composer.ts
+- What the mockup doesn't cover: Which commands the `/` list shows.
+- What I did meanwhile (closest mockup pattern): Only /compact, because it is the one verified over stream-json (docs/research/mcp-overhead.md 2.4) and the console already shows its result. /context needs a terminal, /clear would desync the console's generation bookkeeping (use "Fresh session" in the agent menu), /model and /effort are the chips under the box.
+- Options I see: add /status-style commands once the server can answer them itself.
+- Status: open
+
 ### Graph zoom controls and navigation
 - Phase / file: phase 2 feedback / GraphCanvas.tsx
 - What the mockup doesn't cover: Edges and the legend arrive in phase 4. The mockup puts zoom controls bottom-left beside the legend.

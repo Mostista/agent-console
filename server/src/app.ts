@@ -19,17 +19,22 @@ import { config } from './config.js';
 import { ApiError } from './errors.js';
 import type { Hub } from './hub.js';
 import { registerAgentActions } from './routes/agent-actions.js';
+import { registerFileRoutes, type OpenCommand } from './routes/files.js';
 import {
   parseInboxQuery,
   parseResolve,
   parseCreateAgent,
-  parseSendMessage,
+  parseUserMessage,
   parseTranscriptQuery,
   parseUpdateAgent,
   parseUpdateSettings,
 } from './validate.js';
 
+const MESSAGE_BODY_LIMIT = 48 * 1024 * 1024;
+
 export interface AppDeps {
+  /** Starts the process behind POST /api/open (tests replace it so nothing real opens). */
+  launchOpen?: (command: OpenCommand) => Promise<void>;
   manager: AgentManager;
   console: ConsoleService;
   hub: Hub;
@@ -42,7 +47,21 @@ export interface AppDeps {
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { manager, hub, sprites, console: consoleSvc } = deps;
   const auth = new UserAuth(deps.auth ?? { apiPort: config.port, webPort: config.webPort });
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
+  const app = Fastify({
+    logger: {
+      level: process.env.LOG_LEVEL ?? 'info',
+      // GET /api/file carries the session secret in `s` (an <img> cannot send headers): keep it out of the logs.
+      serializers: {
+        req: (req: { method?: string; url?: string; host?: string; remoteAddress?: string; remotePort?: number }) => ({
+          method: req.method,
+          url: req.url?.replace(/([?&]s=)[^&]*/, '$1[hidden]'),
+          host: req.host,
+          remoteAddress: req.remoteAddress,
+          remotePort: req.remotePort,
+        }),
+      },
+    },
+  });
   await app.register(websocket);
   app.addHook('onClose', async () => {
     await manager.shutdown();
@@ -111,9 +130,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req) =>
     manager.updateAgent(req.params.id, parseUpdateAgent(req.body, sprites)),
   );
-  app.post<{ Params: { id: string } }>('/api/agents/:id/messages', async (req, reply) => {
-    const text = parseSendMessage(req.body);
-    const result: SendMessageResponse = manager.sendMessage(req.params.id, text);
+  // Images ride along as base64 (up to 6 x 5 MB), so this route takes a bigger body than the 1 MB default.
+  app.post<{ Params: { id: string } }>('/api/agents/:id/messages', { bodyLimit: MESSAGE_BODY_LIMIT }, async (req, reply) => {
+    const { text, images } = parseUserMessage(req.body);
+    const result: SendMessageResponse = manager.sendMessage(req.params.id, text, { images });
     consoleSvc.noteUserMessage(req.params.id);
     return reply.status(202).send(result);
   });
@@ -124,6 +144,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   await registerAgentActions(app, { manager, console: consoleSvc, sprites });
+  await registerFileRoutes(app, { manager, auth, launch: deps.launchOpen });
 
   // ---- inbox ----
   app.get('/api/inbox', async (req) => {

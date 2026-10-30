@@ -1,4 +1,5 @@
 import type { AgentMode, AgentRole, AgentSummary, EffortLevel, PermissionMode } from './agent.js';
+import type { ImageInput } from './attachments.js';
 import type { TranscriptItem } from './transcript.js';
 
 export interface CreateAgentRequest {
@@ -28,7 +29,10 @@ export interface UpdateAgentResponse {
 }
 
 export interface SendMessageRequest {
+  /** May be empty when images are attached. */
   text: string;
+  /** Sent to the model as image content blocks in the same user message. */
+  images?: ImageInput[];
 }
 
 export interface SendMessageResponse {
