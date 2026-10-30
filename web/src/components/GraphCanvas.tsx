@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -30,6 +30,7 @@ import {
   leaderOfStack,
   resolvePositions,
   routeBetween,
+  teamOf,
   type Box,
   type Positions,
   type XY,
@@ -94,6 +95,7 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
   const picked = useMenu((s) => s.selected.includes(id));
   const toggle = useGraph((s) => s.toggleCollapsed);
+  const renaming = useMenu((s) => s.renaming === id);
   if (!agent) return null;
   const p = present(agent, activity, waiting);
   const busy = isBusy(agent.status.state);
@@ -110,7 +112,7 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   // Clicking is handled by ReactFlow's onNodeClick, which does not fire after a drag.
   return (
     <div
-      className={`node${selected ? ' selected' : ''}${picked ? ' picked' : ''}${paused ? ' paused' : ''}`}
+      className={`node${selected ? ' selected' : ''}${picked ? ' picked' : ''}${paused ? ' paused' : ''}${renaming ? ' renaming' : ''}`}
       role="button"
       tabIndex={0}
       data-agent={id}
@@ -147,13 +149,18 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
         <span className={`st${p.tone === 'error' ? ' bad' : ''}`}>{p.label}</span>
         {p.detail && <span className="n-detail">· {p.detail}</span>}
       </div>
+      {/* Below ~75% zoom the card above is too small to read: this compact form (sprite, name, status dot) replaces it (see graph.css). */}
+      <div className="n-compact" aria-hidden="true">
+        {paused ? <Icon name="pause" className="pause-glyph" /> : <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />}
+        <span className="n-cname">{agent.config.name}</span>
+      </div>
       {data.leader && (
         <button
           type="button"
           className={`fold nodrag nopan${data.folded ? ' folded' : ''}`}
-          aria-label={data.folded ? `Show ${agent.config.name}'s team` : `Fold ${agent.config.name}'s team`}
+          aria-label={data.folded ? `Unfold ${agent.config.name}'s team` : `Fold ${agent.config.name}'s team`}
           aria-expanded={!data.folded}
-          title={data.folded ? "Show this team's agents" : 'Fold the team into one card'}
+          title={data.folded ? 'Unfold team' : 'Fold team'}
           {...stopAll}
           onClick={(e) => {
             e.stopPropagation();
@@ -187,7 +194,8 @@ function StackNode({ data }: NodeProps<StackNodeType>) {
   );
   const n = data.members.length;
   const leaderName = useStore((s) => s.agents[data.leaderId]?.config.name ?? '');
-  const label = `${n} ${n === 1 ? 'worker' : 'workers'} · ${info.working} working`;
+  const count = `${n} ${n === 1 ? 'worker' : 'workers'}`;
+  const label = `${count} · ${info.working} working`;
   const unfold = () => toggle(data.leaderId);
   return (
     <div
@@ -212,7 +220,11 @@ function StackNode({ data }: NodeProps<StackNodeType>) {
       </div>
       <div className="stack-label">
         <span className={`sdot${info.working > 0 ? ' work' : ''}${info.errors > 0 ? ' err' : ''}`} />
-        {label}
+        <span>
+          {count}
+          {/* the working count drops out of the compact (low zoom) form */}
+          <span className="stack-working"> · {info.working} working</span>
+        </span>
       </div>
       <div className="stack-hint">Click to show</div>
     </div>
@@ -222,15 +234,26 @@ function StackNode({ data }: NodeProps<StackNodeType>) {
 const NODE_TYPES = { agent: AgentNode, stack: StackNode };
 const EDGE_TYPES = { link: LinkEdgeView };
 const MIN_ZOOM = 0.25;
-/** Automatic fits never zoom out past this: smaller than that the cards cannot be read. */
+/** Automatic fits never zoom out past this: the compact cards (below) are still readable here, anything smaller is a blur. */
 const AUTO_MIN_ZOOM = 0.4;
+/** Below this zoom the card's text would be under ~8px, so every card switches to its compact form (sprite, name, status dot at a readable size). */
+const COMPACT_ZOOM = 0.75;
 const FIT_PAD = 24;
 /** Space reserved at the top (New agent + stats) and bottom (zoom controls) of the canvas when fitting. */
 const FIT_TOP = 56;
 const FIT_BOTTOM = 52;
 const TWEEN_MS = 250;
-const MINIMAP_W = 168;
-const MINIMAP_H = 112;
+const MINIMAP_W = 120;
+const MINIMAP_H = 80;
+/** Free canvas narrower than this: the overview map sits above the zoom controls instead of beside them. */
+const MINIMAP_BESIDE_MIN = 560;
+
+/** The part of the canvas nothing floats over, as inset from the canvas edges (px) and the canvas width. */
+interface Area {
+  left: number;
+  right: number;
+  width: number;
+}
 
 /**
  * The part of the canvas nothing floats over, in canvas pixels: the slide-over panel and a floating inbox cover the
@@ -251,12 +274,12 @@ function freeArea(wrap: HTMLElement): Box {
   return { x: left, y: FIT_TOP, w: Math.max(0, right - left), h: Math.max(0, r.height - FIT_TOP - FIT_BOTTOM) };
 }
 
-/** True while some node is (partly) outside the part of the canvas nothing floats over (`free`, canvas pixels; the whole canvas until it is measured). */
-function useSomeOutside(free: { left: number; right: number } | null): boolean {
+/** True while some node is (partly) outside the part of the canvas nothing floats over (canvas pixels; the whole canvas until it is measured). */
+function useSomeOutside(area: Area | null): boolean {
   return useFlowStore((s) => {
     const [tx, ty, z] = s.transform;
-    const left = free?.left ?? 0;
-    const right = free?.right ?? s.width;
+    const left = area?.left ?? 0;
+    const right = area ? area.width - area.right : s.width;
     for (const n of s.nodeLookup.values()) {
       const x = n.internals.positionAbsolute.x * z + tx;
       const y = n.internals.positionAbsolute.y * z + ty;
@@ -268,14 +291,15 @@ function useSomeOutside(free: { left: number; right: number } | null): boolean {
   });
 }
 
-/** The overview map, only while some agents are out of view. It keeps clear of the open panel and a floating inbox. */
-function Overview({ free, rightInset }: { free: { left: number; right: number } | null; rightInset: number }) {
-  const outside = useSomeOutside(free);
+/** The overview map, only while some agents are out of view. It keeps clear of the open panel, a floating inbox and (in a narrow strip) the zoom controls. */
+function Overview({ area }: { area: Area | null }) {
+  const outside = useSomeOutside(area);
   if (!outside) return null;
+  const narrow = area !== null && area.width - area.left - area.right < MINIMAP_BESIDE_MIN;
   return (
     <MiniMap
       className="rf-minimap"
-      style={{ width: MINIMAP_W, height: MINIMAP_H, right: rightInset, bottom: 12, margin: 0 }}
+      style={{ width: MINIMAP_W, height: MINIMAP_H, right: (area?.right ?? 0) + 12, bottom: narrow ? 52 : 12, margin: 0 }}
       position="bottom-right"
       pannable
       zoomable
@@ -303,26 +327,50 @@ function TidyIcon() {
   );
 }
 
-/** Zoom controls bottom-left, as in the mockup: out, percent (click: 100%), in, fit, tidy up; then the legend. */
-function ZoomControls({ onFit, onTidy }: { onFit: () => void; onTidy: () => void }) {
+/**
+ * Keeps two CSS variables on the canvas in step with the zoom, for the compact cards (graph.css): `--iz` (1 / zoom) and the
+ * sizes that keep their sprite and name at a readable size on screen. `data-compact` marks the zoom range where they apply.
+ */
+function ZoomVars() {
+  const dom = useFlowStore((s) => s.domNode);
+  const zoom = useFlowStore((s) => s.transform[2]);
+  useLayoutEffect(() => {
+    if (!dom) return;
+    const z = Math.max(zoom, 0.05);
+    dom.style.setProperty('--iz', (1 / z).toFixed(3));
+    // name: 11px on screen, never more than 28px in the card; sprite: grows up to 1.3x so it stays about 26px on screen
+    dom.style.setProperty('--nf', `${Math.min(11 / z, 28).toFixed(2)}px`);
+    dom.style.setProperty('--sc', Math.min(1.3, Math.max(1, 0.8 / z)).toFixed(3));
+    if (zoom < COMPACT_ZOOM) dom.setAttribute('data-compact', '');
+    else dom.removeAttribute('data-compact');
+  }, [dom, zoom]);
+  return null;
+}
+
+/**
+ * Zoom controls bottom-left, as in the mockup: out, percent (click: 100%), in, fit, tidy up; then the legend. They stay inside the
+ * part of the canvas nothing floats over (`area`): the legend is dropped when that strip is too narrow for it.
+ */
+function ZoomControls({ area, onFit, onTidy }: { area: Area | null; onFit: () => void; onTidy: () => void }) {
   const rf = useReactFlow();
   const zoom = useFlowStore((s) => s.transform[2]);
+  const pct = Math.round(zoom * 100);
   return (
-    <div className="zoom">
+    <div className="zoom" style={area ? { left: area.left, right: area.right } : undefined}>
       <div className="zgroup" role="group" aria-label="Zoom and layout">
-        <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => void rf.zoomOut({ duration: 150 })}>
+        <button type="button" data-tip="Zoom out" aria-label="Zoom out" onClick={() => void rf.zoomOut({ duration: 150 })}>
           <Icon name="minus" />
         </button>
-        <button type="button" className="pct" title="Reset zoom to 100%" onClick={() => void rf.zoomTo(1, { duration: 150 })}>
-          {Math.round(zoom * 100)}%
+        <button type="button" className="pct" data-tip="Reset zoom to 100%" aria-label={`Zoom ${pct}%, reset to 100%`} onClick={() => void rf.zoomTo(1, { duration: 150 })}>
+          {pct}%
         </button>
-        <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => void rf.zoomIn({ duration: 150 })}>
+        <button type="button" data-tip="Zoom in" aria-label="Zoom in" onClick={() => void rf.zoomIn({ duration: 150 })}>
           <Icon name="plus" />
         </button>
-        <button type="button" title="Fit to screen" aria-label="Fit to screen" onClick={onFit}>
+        <button type="button" data-tip="Fit to screen" aria-label="Fit to screen" onClick={onFit}>
           <Icon name="fit" />
         </button>
-        <button type="button" className="tidy" title="Tidy up: put every agent back in the automatic layout" aria-label="Tidy up" onClick={onTidy}>
+        <button type="button" className="tidy" data-tip="Tidy up: reset to the automatic layout" aria-label="Tidy up" onClick={onTidy}>
           <TidyIcon />
         </button>
       </div>
@@ -551,7 +599,16 @@ function Flow({ ids }: { ids: string[] }) {
       closeMenu();
       const pair = (edge.data as LinkEdge['data'] | undefined)?.pair;
       if (!pair) return;
-      setPopover({ a: pair[0], b: pair[1], x: e.clientX, y: e.clientY });
+      // The popover opens beside the click, inside the part of the canvas nothing floats over, and keeps off the cards.
+      const el = wrap.current;
+      const origin = el?.getBoundingClientRect();
+      const free = el ? freeArea(el) : null;
+      const bounds: Box = origin && free ? { x: origin.left + free.x, y: origin.top, w: free.w, h: origin.height } : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+      const avoid = [...document.querySelectorAll('.rf-wrap .react-flow__node')].map((n) => {
+        const r = n.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height };
+      });
+      setPopover({ a: pair[0], b: pair[1], x: e.clientX, y: e.clientY, bounds, avoid });
     },
     [closeMenu],
   );
@@ -615,26 +672,36 @@ function Flow({ ids }: { ids: string[] }) {
   );
 
   // ---- fitting the agents into the part of the canvas nobody floats over ----
-  const [rightInset, setRightInset] = useState(12);
-  const [freeX, setFreeX] = useState<{ left: number; right: number } | null>(null);
+  const [area, setArea] = useState<Area | null>(null);
   const panelRef = useRef(panel);
   panelRef.current = panel;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   /**
    * 'all' (the Fit button, Fit view in the menu): everyone, however small that gets.
-   * 'auto' (first load, the panel or inbox moving, a fold, tidy up): everyone at a readable size; a team too wide for that
-   * keeps the open agent in the middle, and the overview map shows the rest.
+   * 'auto' (first load, the panel or inbox moving, a fold, tidy up): everyone at a size the compact cards can show; when that is
+   * not possible, the open agent's whole team (else its card in the middle), and the overview map shows the rest.
    */
   const fitToFree = useCallback(
     (duration: number, mode: 'all' | 'auto' = 'auto') => {
       const el = wrap.current;
       if (!el) return;
       const free = freeArea(el);
-      setRightInset(Math.max(12, el.getBoundingClientRect().width - (free.x + free.w) + 12));
-      setFreeX((cur) => (cur && cur.left === free.x && cur.right === free.x + free.w ? cur : { left: free.x, right: free.x + free.w }));
-      const boxes = Object.values(posRef.current).map((p) => ({ x: p.x, y: p.y, w: NODE_W, h: NODE_H }));
-      const open = panelRef.current ? posRef.current[panelRef.current] : undefined;
-      const focus = mode === 'auto' && open ? { x: open.x, y: open.y, w: NODE_W, h: NODE_H } : undefined;
-      const t = fitTransform(boxes, free, { minZoom: mode === 'all' ? MIN_ZOOM : AUTO_MIN_ZOOM, maxZoom: 1, pad: FIT_PAD, focus });
+      const width = el.getBoundingClientRect().width;
+      setArea((cur) => {
+        const next = { left: free.x, right: Math.max(0, width - (free.x + free.w)), width };
+        return cur && cur.left === next.left && cur.right === next.right && cur.width === next.width ? cur : next;
+      });
+      const at = posRef.current;
+      const boxes = Object.values(at).map((p) => ({ x: p.x, y: p.y, w: NODE_W, h: NODE_H }));
+      let focus: Box[] | undefined;
+      const open = panelRef.current;
+      if (mode === 'auto' && open && layoutRef.current.shownBy[open] !== undefined) {
+        // the open agent's card first, then the rest of its team
+        const mine = layoutRef.current.shownBy[open]!;
+        focus = [mine, ...teamOf(layoutRef.current, open).filter((id) => id !== mine)].filter((id) => at[id] !== undefined).map((id) => ({ x: at[id]!.x, y: at[id]!.y, w: NODE_W, h: NODE_H }));
+      }
+      const t = fitTransform(boxes, free, { minZoom: mode === 'all' ? MIN_ZOOM : AUTO_MIN_ZOOM, maxZoom: 1, pad: FIT_PAD, focus, focusMaxZoom: COMPACT_ZOOM });
       if (t) void rf.setViewport({ x: t.x, y: t.y, zoom: t.zoom }, { duration: reduced ? 0 : duration });
     },
     [rf, reduced],
@@ -835,9 +902,10 @@ function Flow({ ids }: { ids: string[] }) {
         aria-label="Agent graph"
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={2} color="#23262b" />
-        <Overview free={freeX} rightInset={rightInset} />
+        <ZoomVars />
+        <Overview area={area} />
       </ReactFlow>
-      <ZoomControls onFit={() => fitToFree(220, 'all')} onTidy={tidy} />
+      <ZoomControls area={area} onFit={() => fitToFree(220, 'all')} onTidy={tidy} />
       {popover && <EdgePopover key={`${popover.a}|${popover.b}`} target={popover} onClose={closePopover} />}
     </div>
   );
