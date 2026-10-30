@@ -59,10 +59,14 @@ describe('AgentProcess: messages injected into a running turn', () => {
   it('stays working until the result that answers both, then goes back to waiting', async () => {
     const h = start();
     h.proc.send('merge');
-    await new Promise((r) => setTimeout(r, 80));
+    // Wait for the fake to report the turn has started (its first output); it keeps that turn open until the next message.
+    await until(() => h.outputs.length > 0);
+    expect(h.outputs.some((o) => o.turnEnded)).toBe(false);
     h.proc.send('second'); // arrives mid-turn: the CLI injects it, so only ONE result follows
     await until(() => h.statuses.at(-1) === 'waiting' && h.outputs.some((o) => o.turnEnded));
     expect(h.outputs.filter((o) => o.turnEnded)).toHaveLength(1);
+    const texts = h.outputs.flatMap((o) => o.items).flatMap((i) => (i.kind === 'assistant_text' ? [i.text] : []));
+    expect(texts).toEqual(['echo: merge+second']); // the one answer covers both messages
     expect(h.proc.status).toBe('waiting');
     await h.proc.stop();
     const exit = await h.exit;

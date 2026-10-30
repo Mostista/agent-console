@@ -18,6 +18,7 @@ import { UserAuth, type UserAuthOptions } from './auth.js';
 import { config } from './config.js';
 import { ApiError } from './errors.js';
 import type { Hub } from './hub.js';
+import { registerAgentActions } from './routes/agent-actions.js';
 import {
   parseInboxQuery,
   parseResolve,
@@ -105,7 +106,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // Registered before the :id routes. Stops every working, starting or queued agent.
   app.post('/api/agents/pause-all', async (): Promise<PauseAllResponse> => manager.pauseAll());
   // Ends a pause-all without sending a message: messages agents sent meanwhile are delivered.
-  app.post('/api/agents/resume', async (): Promise<ResumeResponse> => ({ released: manager.resume() }));
+  app.post('/api/agents/resume', async (): Promise<ResumeResponse> => ({ released: manager.resumeAll() }));
   app.get<{ Params: { id: string } }>('/api/agents/:id', async (req) => manager.getAgent(req.params.id));
   app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req) =>
     manager.updateAgent(req.params.id, parseUpdateAgent(req.body, sprites)),
@@ -121,6 +122,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const { after, before, limit } = parseTranscriptQuery(req.query);
     return manager.transcript(req.params.id, after, limit, before);
   });
+
+  await registerAgentActions(app, { manager, console: consoleSvc, sprites });
 
   // ---- inbox ----
   app.get('/api/inbox', async (req) => {

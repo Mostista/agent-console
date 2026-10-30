@@ -1,7 +1,10 @@
 import type {
   AgentSummary,
   ApiErrorBody,
+  BatchRequest,
+  BatchResponse,
   CreateAgentRequest,
+  CwdCheckResponse,
   InboxDecision,
   InboxItem,
   InboxStatus,
@@ -10,7 +13,10 @@ import type {
   ResumeResponse,
   SendMessageResponse,
   SessionResponse,
+  SetWorkspaceAllResponse,
   Settings,
+  StatusRequestResponse,
+  TalkTarget,
   TranscriptResponse,
   UpdateAgentRequest,
   UpdateAgentResponse,
@@ -112,6 +118,17 @@ export const api = {
   pauseAll: () => request<PauseAllResponse>('POST', '/api/agents/pause-all'),
   /** Ends a pause-all without sending a message. */
   resume: () => request<ResumeResponse>('POST', '/api/agents/resume'),
+  // ---- right-click menu actions (server/src/routes/agent-actions.ts) ----
+  batch: (req: BatchRequest) => request<BatchResponse>('POST', '/api/agents/batch', req),
+  duplicate: (id: string) => request<AgentSummary>('POST', `/api/agents/${id}/duplicate`),
+  freshSession: (id: string) => request<AgentSummary>('POST', `/api/agents/${id}/fresh-session`),
+  statusRequest: (id: string) => request<StatusRequestResponse>('POST', `/api/agents/${id}/status-request`),
+  talkTargets: (id: string) => request<TalkTarget[]>('GET', `/api/agents/${id}/talk-targets`),
+  talk: (id: string, targetId: string, topic: string) => request<{ ok: true }>('POST', `/api/agents/${id}/talk`, { targetId, topic }),
+  teamMessage: (id: string, text: string) => request<{ ok: true; recipients: number }>('POST', `/api/agents/${id}/team-message`, { text }),
+  checkCwd: (path: string) => request<CwdCheckResponse>('POST', '/api/cwd/check', { path }),
+  setCwd: (id: string, path: string | null, create = false) => request<UpdateAgentResponse>('POST', `/api/agents/${id}/cwd`, { path, create }),
+  workspaceAll: (path: string, create = false) => request<SetWorkspaceAllResponse>('POST', '/api/workspace/all', { path, create }),
   stop: (id: string) => request<AgentSummary>('POST', `/api/agents/${id}/stop`),
   /** `before`: the newest `limit` items below that seq. `after`: items above that seq (catch-up). */
   transcript: (id: string, q: { before?: number; after?: number; limit?: number }) => {

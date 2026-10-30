@@ -77,3 +77,18 @@ export function layoutPositions(ids: readonly string[], manual: Positions): Posi
   });
   return out;
 }
+
+/**
+ * A free spot for a copy of the node at `origin`: just right of it, moving right (then down) until it overlaps nothing.
+ * `taken` holds the top-left of every other node.
+ */
+export function freeSpotNextTo(origin: XY, taken: readonly XY[], gap = 24): XY {
+  const overlaps = (p: XY) => taken.some((t) => Math.abs(t.x - p.x) < NODE_W + 8 && Math.abs(t.y - p.y) < NODE_H + 8);
+  for (let row = 0; row < 12; row++) {
+    for (let col = 1; col <= 12; col++) {
+      const p = { x: origin.x + col * (NODE_W + gap), y: origin.y + row * (NODE_H + gap) };
+      if (!overlaps(p)) return p;
+    }
+  }
+  return { x: origin.x + NODE_W + gap, y: origin.y };
+}
