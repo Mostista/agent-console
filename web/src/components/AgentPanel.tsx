@@ -25,6 +25,7 @@ import { roleName } from '../lib/models';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { Composer } from './chat/Composer';
+import { FinishedBar } from './FinishedBar';
 import { Transcript } from './chat/Transcript';
 import { Icon } from './Icon';
 import { MilestonesPane } from './MilestonesPane';
@@ -264,7 +265,7 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
         {tab === 'chat' ? (
           <section className="pane chat">
             <Transcript agent={agent} />
-            <Composer agent={agent} />
+            {agent.finished ? <FinishedBar agent={agent} /> : <Composer agent={agent} />}
           </section>
         ) : tab === 'requests' ? (
           <section className="pane">

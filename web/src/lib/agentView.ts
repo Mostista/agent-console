@@ -31,6 +31,7 @@ export function isBusy(state: AgentState): boolean {
  */
 export function present(agent: AgentSummary, activity: string | undefined, waiting = false): AgentPresentation {
   const { state, queued, error } = agent.status;
+  if (agent.finished) return { tone: 'idle', label: 'Finished', detail: '', waiting: false };
   if (agent.status.paused) {
     // Pause lets the current turn finish, then holds incoming messages until Resume.
     const detail = state === 'working' || state === 'starting' ? 'finishing turn' : '';
