@@ -15,6 +15,7 @@ import type {
 } from '@console/shared';
 import { activityFor, isBusy } from '../lib/agentView';
 import { api, ApiRequestError, LATEST } from '../lib/api';
+import { DEFAULT_INBOX_POS, parseInboxPos, type InboxPos } from '../lib/inbox';
 import { useMenu } from './menuStore';
 import type { ConnectionState } from '../lib/ws';
 import {
@@ -31,6 +32,8 @@ export const GRAPH_TAB = 'graph';
 const FIRST_PAGE = 200;
 const OLDER_PAGE = 100;
 const TABS_KEY = 'console.tabs';
+const INBOX_POS_KEY = 'console.inbox.pos';
+const INBOX_COLLAPSED_KEY = 'console.inbox.collapsed';
 /** How long an answered card stays in the inbox as a compact "Accepted" card. */
 const FLASH_MS = 1600;
 
@@ -68,6 +71,12 @@ export interface ConsoleState {
   flash: Record<string, true>;
   /** Answers sent from this page that the server has not confirmed yet. The card shows them at once. */
   answering: Record<string, { decision: InboxDecision; comment: string | null }>;
+  /** Where the user left the inbox: the side it snaps to and how far from the top (null = docked full height). Remembered in localStorage. */
+  inboxPos: InboxPos;
+  /** The inbox shows only its header. Remembered in localStorage. */
+  inboxCollapsed: boolean;
+  /** Bumps each time something asks to bring the inbox forward (the "Requests" button in the stats line). The inbox scrolls to the top and highlights itself. */
+  inboxFocus: number;
 }
 
 interface Actions {
@@ -82,6 +91,10 @@ interface Actions {
   setActive(tab: string): void;
   activateIndex(n: number): void;
   setNewAgentOpen(open: boolean): void;
+  setInboxPos(pos: InboxPos): void;
+  setInboxCollapsed(collapsed: boolean): void;
+  /** Makes the inbox visible and expanded (from the Graph tab or an agent tab) and asks it to scroll to the pending list and highlight. */
+  showInbox(): void;
   showToast(message: string | null): void;
 
   loadTranscript(id: string): Promise<void>;
@@ -141,6 +154,30 @@ function scheduleFlush(flush: () => void): void {
     flush();
   };
   deltaTimer = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+}
+
+function loadInboxPos(): InboxPos {
+  try {
+    return parseInboxPos(localStorage.getItem(INBOX_POS_KEY));
+  } catch {
+    return DEFAULT_INBOX_POS;
+  }
+}
+
+function loadInboxCollapsed(): boolean {
+  try {
+    return localStorage.getItem(INBOX_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function remember(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable: the inbox just won't remember */
+  }
 }
 
 const initialTabs = loadTabs();
@@ -214,6 +251,9 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     inbox: {},
     flash: {},
     answering: {},
+    inboxPos: loadInboxPos(),
+    inboxCollapsed: loadInboxCollapsed(),
+    inboxFocus: 0,
 
     async boot() {
       set({ bootError: null });
@@ -345,6 +385,24 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
 
     setNewAgentOpen(open) {
       set({ newAgentOpen: open });
+    },
+
+    setInboxPos(pos) {
+      remember(INBOX_POS_KEY, JSON.stringify(pos));
+      set({ inboxPos: pos });
+    },
+
+    setInboxCollapsed(collapsed) {
+      remember(INBOX_COLLAPSED_KEY, collapsed ? '1' : '0');
+      set({ inboxCollapsed: collapsed });
+    },
+
+    showInbox() {
+      remember(INBOX_COLLAPSED_KEY, '0');
+      set((s) => {
+        saveTabs(s.tabs, GRAPH_TAB);
+        return { active: GRAPH_TAB, inboxCollapsed: false, inboxFocus: s.inboxFocus + 1 };
+      });
     },
 
     showToast(message) {

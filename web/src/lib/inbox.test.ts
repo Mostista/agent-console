@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxItem } from '@console/shared';
-import { decisionButtons, handledItems, hasBlockingPending, kindVerb, pendingCounts, pendingItems, relativeTime, sortNewestFirst, statusTag } from './inbox';
+import {
+  clampTop,
+  DEFAULT_INBOX_POS,
+  decisionButtons,
+  floatHeight,
+  handledItems,
+  hasBlockingPending,
+  kindVerb,
+  parseInboxPos,
+  pendingCounts,
+  pendingItems,
+  relativeTime,
+  requestPurpose,
+  settleTop,
+  snapSide,
+  sortNewestFirst,
+  statusTag,
+  summarizeToolUse,
+} from './inbox';
 
 const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
   id,
@@ -92,4 +110,77 @@ describe('inbox wording', () => {
     expect(relativeTime(null, now)).toBe('');
   });
 
+});
+
+describe('summarizeToolUse', () => {
+  it('names a Bash command on one line, with a cap', () => {
+    expect(summarizeToolUse('Bash', 'mkdir data/bats')).toBe('Run: mkdir data/bats');
+    expect(summarizeToolUse('Bash', 'echo a\n// other input: {"timeout":5}')).toBe('Run: echo a');
+    const long = summarizeToolUse('Bash', `echo ${'x'.repeat(300)}`);
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(long.endsWith('…')).toBe(true);
+    expect(summarizeToolUse('Bash', null)).toBe('Run a command');
+  });
+  it('names the file for file tools, from a plain path or from JSON', () => {
+    expect(summarizeToolUse('Edit', JSON.stringify({ file_path: 'web/src/App.tsx', old_string: 'a', new_string: 'b' }, null, 2))).toBe('Edit web/src/App.tsx');
+    expect(summarizeToolUse('Write', 'notes/bats.md')).toBe('Write notes/bats.md');
+    expect(summarizeToolUse('Read', 'a.txt')).toBe('Read a.txt');
+    expect(summarizeToolUse('Edit', null)).toBe('Edit a file');
+  });
+  it('still finds the file when long JSON was cut in the middle', () => {
+    const cut = '{\n  "file_path": "src/a.ts",\n  "old_string": "aaaa\n…\nzzz';
+    expect(summarizeToolUse('Edit', cut)).toBe('Edit src/a.ts');
+  });
+  it('covers search, web and MCP tools and falls back to the tool name', () => {
+    expect(summarizeToolUse('Grep', JSON.stringify({ pattern: 'foo', path: 'src' }))).toBe('Search files: foo');
+    expect(summarizeToolUse('WebFetch', JSON.stringify({ url: 'https://x.test', prompt: 'p' }))).toBe('Fetch https://x.test');
+    expect(summarizeToolUse('mcp__console__request', null)).toBe('Use request (console)');
+    expect(summarizeToolUse('Weird', null)).toBe('Use Weird');
+    expect(summarizeToolUse('Weird', 'do it\nnow')).toBe('Use Weird: do it');
+    expect(summarizeToolUse(null, null)).toBe('Use tool');
+  });
+});
+
+describe('requestPurpose', () => {
+  it("prefers the agent's description, marked as the agent's", () => {
+    expect(requestPurpose({ tool: 'Bash', detail: 'mkdir x', agentSays: ' Create the folder ' })).toEqual({ text: 'Create the folder', byAgent: true });
+  });
+  it('derives a summary when the agent said nothing', () => {
+    expect(requestPurpose({ tool: 'Bash', detail: 'mkdir x', agentSays: null })).toEqual({ text: 'Run: mkdir x', byAgent: false });
+    expect(requestPurpose({ tool: 'Bash', detail: 'mkdir x', agentSays: '   ' }).byAgent).toBe(false);
+  });
+});
+
+describe('inbox placement', () => {
+  it('snaps to the side nearest the middle of the inbox', () => {
+    expect(snapSide(100, 1000)).toBe('left');
+    expect(snapSide(499, 1000)).toBe('left');
+    expect(snapSide(500, 1000)).toBe('right');
+    expect(snapSide(900, 1000)).toBe('right');
+  });
+  it('keeps the top inside the viewport', () => {
+    expect(clampTop(-50, 800, 500)).toBe(12);
+    expect(clampTop(100, 800, 500)).toBe(100);
+    expect(clampTop(700, 800, 500)).toBe(288);
+    expect(clampTop(10, 300, 500)).toBe(12);
+  });
+  it('docks again near the top edge and clamps everywhere else', () => {
+    expect(settleTop(0, 800, 500)).toBeNull();
+    expect(settleTop(20, 800, 500)).toBeNull();
+    expect(settleTop(21, 800, 500)).toBe(21);
+    expect(settleTop(790, 800, 500)).toBe(288);
+  });
+  it('floats at the area height, up to a maximum', () => {
+    expect(floatHeight(900)).toBe(620);
+    expect(floatHeight(500)).toBe(476);
+    expect(floatHeight(10)).toBe(0);
+  });
+  it('reads a stored position and falls back to the default', () => {
+    expect(parseInboxPos(JSON.stringify({ side: 'left', top: 120.4 }))).toEqual({ side: 'left', top: 120 });
+    expect(parseInboxPos(JSON.stringify({ side: 'right', top: null }))).toEqual({ side: 'right', top: null });
+    expect(parseInboxPos(JSON.stringify({ side: 'right', top: -5 }))).toEqual({ side: 'right', top: null });
+    for (const bad of [null, '', 'nope', '[]', '{}', JSON.stringify({ side: 'top', top: 1 }), JSON.stringify({ top: 3 })]) {
+      expect(parseInboxPos(bad)).toEqual(DEFAULT_INBOX_POS);
+    }
+  });
 });

@@ -38,6 +38,32 @@
 .c-stats .amb b {
   color: var(--accent);
 }
+/* "N requests" beside the stats: a button that opens the inbox. Quiet at zero, amber when something waits. */
+.c-stats .c-req {
+  margin: -2px -6px;
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  font: inherit;
+  color: var(--muted);
+}
+.c-stats .c-req b {
+  color: inherit;
+}
+.c-stats .c-req.none {
+  opacity: 0.65;
+}
+.c-stats .c-req.amb,
+.c-stats .c-req.amb b {
+  color: var(--accent);
+}
+.c-stats .c-req:hover {
+  background: var(--raised);
+  opacity: 1;
+}
+.c-stats .c-req.amb:hover,
+.c-stats .c-req.amb:hover b {
+  color: var(--accent-hi);
+}
 .c-stats .div {
   display: inline-block;
   width: 1px;
@@ -123,15 +149,97 @@
 }
 
 /* ---------- the graph view's right column ---------- */
-.main.with-inbox {
+/*
+ * The inbox is positioned over the canvas, not a grid column of its own, so it can be dragged. Docked (the default) it keeps the
+ * column the mockup shows: the canvas reserves the space. Floating, or collapsed, it overlays the canvas.
+ * Above the agent panel (z 10), and beside it: the panel publishes its width as --panel-w on <html> (0px when closed).
+ * While a panel is open and nothing has published --panel-w, the panel's default width stands in.
+ */
+.main.with-inbox.dock-right {
   grid-template-columns: minmax(0, 1fr) var(--w-inbox);
 }
+.main.with-inbox.dock-left {
+  grid-template-columns: var(--w-inbox) minmax(0, 1fr);
+}
+.main.with-inbox.dock-left > .canvas {
+  grid-column: 2;
+}
 .inbox {
+  position: absolute;
+  z-index: 12;
+  width: var(--w-inbox);
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: var(--panel);
+  transition:
+    right 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.3s;
+}
+.inbox.dock {
+  top: 0;
+  bottom: 0;
+}
+.inbox.dock.collapsed {
+  bottom: auto;
+  border-bottom: 1px solid var(--border);
+}
+.inbox.dock.right {
+  right: var(--panel-w, 0px);
   border-left: 1px solid var(--border);
+}
+.inbox.dock.left {
+  left: 0;
+  border-right: 1px solid var(--border);
+}
+/* floating: a card with the same size limits, kept inside the area whatever the window does (the CSS clamp mirrors clampTop) */
+.inbox.float {
+  --in-h: min(calc(100% - 24px), 620px);
+  height: var(--in-h);
+  top: clamp(12px, var(--in-top, 12px), calc(100% - var(--in-h) - 12px));
+  overflow: hidden;
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.inbox.float.collapsed {
+  --in-h: 41px;
+  height: auto;
+}
+.inbox.float.right {
+  right: calc(var(--panel-w, 0px) + 12px);
+}
+.inbox.float.left {
+  left: 12px;
+}
+.main.has-panel .inbox.dock.right {
+  right: var(--panel-w, var(--w-panel));
+}
+.main.has-panel .inbox.float.right {
+  right: calc(var(--panel-w, var(--w-panel)) + 12px);
+}
+.inbox.dragging {
+  transition: none;
+  user-select: none;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+/* the brief highlight after "Requests" is clicked */
+.inbox.hl {
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    inset 0 0 0 4px var(--accent-bg);
+}
+.inbox.float.hl {
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    inset 0 0 0 4px var(--accent-bg),
+    0 8px 24px rgba(0, 0, 0, 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+  .inbox {
+    transition: none;
+  }
 }
 .in-head {
   height: 40px;
@@ -139,8 +247,66 @@
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  padding: 0 var(--sp-7);
+  padding: 0 var(--sp-4) 0 var(--sp-5);
   border-bottom: 1px solid var(--border);
+  cursor: grab;
+  touch-action: none;
+}
+.inbox.dragging .in-head {
+  cursor: grabbing;
+}
+.in-head button {
+  cursor: pointer;
+}
+/* the drag handle: six quiet dots; the whole header drags, the grip is also the keyboard handle */
+.in-grip {
+  width: 16px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: grab !important;
+}
+.in-grip svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+.in-head:hover .in-grip,
+.in-grip:focus-visible {
+  opacity: 1;
+}
+.inbox.dragging .in-grip {
+  cursor: grabbing !important;
+  opacity: 1;
+}
+.in-fold {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+}
+.in-fold:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.in-fold .ico {
+  width: 12px;
+  height: 12px;
+  transform: rotate(90deg);
+  transition: transform 0.15s;
+}
+.inbox.collapsed .in-fold .ico {
+  transform: none;
+}
+.in-list:focus {
+  outline: 0;
 }
 .in-head h2 {
   margin: 0;
@@ -274,14 +440,35 @@
   font-weight: 500;
   color: var(--danger);
 }
-.c-says {
-  margin: var(--sp-3) 0 0;
-  font-size: var(--fs-xs2);
-  color: var(--muted);
-  overflow-wrap: anywhere;
+/* permission cards: the tool pill and whose words the line below is, then the purpose, then the command behind a toggle */
+.c-tool {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+}
+.c-tool .tool-pill {
+  margin-right: 0;
+  vertical-align: baseline;
 }
 .c-says-l {
+  font-size: var(--fs-xs2);
   font-weight: 500;
+  color: var(--muted);
+}
+.c-purpose {
+  margin-top: var(--sp-2);
+}
+.show-cmd {
+  margin: var(--sp-3) 0 0 -6px;
+}
+.show-cmd .ico {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.15s;
+}
+.show-cmd[aria-expanded='true'] .ico {
+  transform: rotate(90deg);
 }
 .c-fail {
   margin-top: var(--sp-3);
