@@ -18,20 +18,38 @@ function Summary({ agents }: { agents: AgentSummary[] }) {
   const idle = agents.length - working - failed;
   const picked = useMenu((s) => s.selected.length);
   const showInbox = useStore((s) => s.showInbox);
+  // The total branches like a tree into one row per state; the error row only appears when an agent failed.
+  const rows = failed > 0 ? 3 : 2;
+  const h = rows * 13 + (rows - 1) * 6;
+  const ys = Array.from({ length: rows }, (_, i) => 6.5 + i * 19);
   return (
     <span className="c-stats">
-      <b>{agents.length}</b> {agents.length === 1 ? 'agent' : 'agents'} · <b>{working}</b> working · <b>{idle}</b> idle
-      {failed > 0 && (
-        <>
-          {' '}
-          · <span className="bad"><b>{failed}</b> {failed === 1 ? 'error' : 'errors'}</span>
-        </>
-      )}
+      <span className="c-total">
+        <b>{agents.length}</b> {agents.length === 1 ? 'agent' : 'agents'}
+      </span>
+      <svg className="c-branch" width="22" height={h} viewBox={`0 0 22 ${h}`} aria-hidden="true">
+        <path d={`M0 ${h / 2} H8 M8 ${ys[0]} V${ys[rows - 1]}${ys.map((y) => ` M8 ${y} H20`).join('')}`} />
+      </svg>
+      <span className="c-rows">
+        <span>
+          <i className="sdot work" />
+          <b>{working}</b> working
+        </span>
+        <span>
+          <i className="sdot" />
+          <b>{idle}</b> idle
+        </span>
+        {failed > 0 && (
+          <span className="bad">
+            <i className="sdot err" />
+            <b>{failed}</b> {failed === 1 ? 'error' : 'errors'}
+          </span>
+        )}
+      </span>
       {picked > 0 && (
-        <>
-          {' '}
-          · <span className="sel" title="Press Esc to clear the selection"><b>{picked}</b> selected</span>
-        </>
+        <span className="sel" title="Press Esc to clear the selection">
+          <b>{picked}</b> selected
+        </span>
       )}
       <span className="div" />
       <button

@@ -9,8 +9,33 @@
   z-index: 5;
 }
 .c-stats {
-  font: var(--fs-xs2) var(--mono);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font: var(--fs-xs2) / 13px var(--mono);
   color: var(--muted);
+}
+/* The total branches like a tree into one row per state (working / idle / error). */
+.c-branch {
+  flex: none;
+}
+.c-branch path {
+  fill: none;
+  stroke: var(--border-hi);
+  stroke-width: 1;
+}
+.c-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.c-rows > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.c-stats .sel {
+  margin-left: 10px;
 }
 .c-stats b {
   font-weight: 500;

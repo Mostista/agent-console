@@ -38,39 +38,41 @@
 .c-stats .amb b {
   color: var(--accent);
 }
-/* "N requests" beside the stats: a button that opens the inbox. Quiet at zero, amber when something waits. */
+/* "N requests" beside the stats: a pill button that opens the inbox. Quiet at zero, amber when something waits. */
 .c-stats .c-req {
-  margin: -2px -6px;
-  padding: 2px 6px;
-  border-radius: var(--r-sm);
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid var(--border-hi);
+  border-radius: 999px;
+  background: var(--raised);
   font: inherit;
   color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
 }
 .c-stats .c-req b {
   color: inherit;
 }
-.c-stats .c-req.none {
-  opacity: 0.65;
-}
 .c-stats .c-req.amb,
 .c-stats .c-req.amb b {
+  border-color: var(--accent-line);
+  background: var(--accent-bg);
   color: var(--accent);
 }
 .c-stats .c-req:hover {
-  background: var(--raised);
-  opacity: 1;
+  border-color: var(--muted);
+  color: var(--text);
 }
 .c-stats .c-req.amb:hover,
 .c-stats .c-req.amb:hover b {
+  border-color: var(--accent);
   color: var(--accent-hi);
 }
 .c-stats .div {
-  display: inline-block;
   width: 1px;
-  height: 12px;
-  margin: 0 10px;
+  height: 14px;
+  margin: 0 10px 0 14px;
   background: var(--border-hi);
-  vertical-align: -2px;
 }
 .rq-chip {
   position: absolute;
