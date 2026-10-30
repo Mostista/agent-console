@@ -92,31 +92,34 @@
   }
 }
 
-/* fold chevron: a small knob where the leader's lines leave the card */
+/* fold knob where the leader's lines leave the card: quiet at rest, clearly a button on hover (title: "Fold team" / "Unfold team") */
 .node .fold {
   position: absolute;
   left: 50%;
-  bottom: -10px;
-  width: 20px;
-  height: 20px;
-  margin-left: -10px;
+  bottom: -13px;
+  width: 26px;
+  height: 26px;
+  margin-left: -13px;
   padding: 0;
   display: grid;
   place-items: center;
   border-radius: 50%;
   background: var(--panel);
   border: 1px solid var(--border-hi);
-  color: var(--muted);
+  /* a ring in the canvas colour keeps the lines that leave from here from running into the knob */
+  box-shadow: 0 0 0 3px var(--bg);
+  color: color-mix(in srgb, var(--text) 62%, var(--muted));
   cursor: pointer;
   z-index: 2;
   transition:
     background 0.12s,
     color 0.12s,
-    border-color 0.12s;
+    border-color 0.12s,
+    box-shadow 0.12s;
 }
 .node .fold .ico {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   stroke-width: 2;
   transform: rotate(90deg);
   transition: transform 0.15s;
@@ -127,8 +130,11 @@
 .node .fold:hover,
 .node .fold:focus-visible {
   background: var(--raised);
-  color: var(--text);
-  border-color: var(--muted);
+  color: var(--accent);
+  border-color: var(--accent-line);
+  box-shadow:
+    0 0 0 3px var(--bg),
+    0 0 0 4px var(--accent-bg);
   outline: 0;
 }
 
@@ -193,6 +199,31 @@
 .stack-hint {
   font-size: var(--fs-xs);
   color: var(--muted);
+}
+/* compact form at low zoom (see graph.css): sprites and the head count, at a readable size */
+.react-flow[data-compact] .stack-card {
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--nf) * 0.3);
+  padding: 6px 8px;
+}
+.react-flow[data-compact] .stack-card .sw.s32 {
+  --s: calc(32px * var(--sc));
+}
+.react-flow[data-compact] .stack-sprites {
+  height: auto;
+}
+.react-flow[data-compact] .stack-label {
+  font-size: var(--nf);
+  line-height: 1.2;
+  gap: calc(var(--nf) * 0.4);
+}
+.react-flow[data-compact] .stack-label .sdot {
+  width: calc(var(--nf) * 0.5);
+  height: calc(var(--nf) * 0.5);
+}
+.react-flow[data-compact] :is(.stack-hint, .stack-working) {
+  display: none;
 }
 
 /* overview map: only drawn while some agents are out of view */
@@ -382,13 +413,15 @@
   min-width: 0;
   max-width: 100%;
   height: 26px;
-  padding: 0 8px 0 4px;
+  padding: 0 9px 0 5px;
+  border: 1px solid var(--border-hi);
   border-radius: var(--r-md);
   font-size: var(--fs-xs2);
-  color: var(--muted);
+  /* normal text colour: a muted one reads as disabled */
+  color: var(--text);
   transition:
     background 0.12s,
-    color 0.12s;
+    border-color 0.12s;
 }
 .ep-open > span {
   min-width: 0;
@@ -396,10 +429,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ep-open:hover {
+.ep-open:hover,
+.ep-open:focus-visible {
   background: var(--raised);
-  color: var(--text);
+  border-color: var(--muted);
+  outline: 0;
 }
 .ep-open-n {
-  color: var(--text);
+  font-weight: 500;
 }

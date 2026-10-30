@@ -229,23 +229,38 @@
 }
 
 /* zoom controls (mockup .zoom / .zgroup), bottom-left of the canvas */
+/* It spans the part of the canvas nothing floats over (GraphCanvas sets left / right), so nothing in it ever runs under the panel or inbox. */
 .zoom {
   position: absolute;
   left: 0;
+  right: 0;
   bottom: var(--graph-bottom, 0px);
   z-index: 5;
   display: flex;
   align-items: center;
   gap: 14px;
   padding: 0 12px 12px;
+  container: zoom / inline-size;
+  pointer-events: none;
+}
+.zoom > * {
+  pointer-events: auto;
 }
 .legend {
   display: flex;
   gap: 14px;
-  font-size: var(--fs-xs2);
-  color: var(--muted);
+  font: var(--fs-xs2) / 16px var(--mono);
+  /* a little brighter than the muted grey, so the two lines are named clearly */
+  color: color-mix(in srgb, var(--text) 62%, var(--muted));
   align-items: center;
   white-space: nowrap;
+  min-width: 0;
+}
+/* a strip too narrow for the legend drops it whole (never half of it) */
+@container zoom (max-width: 400px) {
+  .legend {
+    display: none;
+  }
 }
 .legend span {
   display: flex;
@@ -257,13 +272,14 @@
   height: 8px;
 }
 .zgroup {
+  flex: none;
   display: flex;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--panel);
-  overflow: hidden;
 }
 .zgroup button {
+  position: relative;
   height: 28px;
   min-width: 28px;
   display: grid;
@@ -272,6 +288,45 @@
   transition:
     background 0.12s,
     color 0.12s;
+}
+.zgroup button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.zgroup button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+/* the same instant tooltip on every control of the group (a native title would wait a second and look different) */
+.zgroup button[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-md);
+  background: var(--raised);
+  color: var(--text);
+  font: 400 var(--fs-xs2) / 14px var(--sans);
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.1s;
+  z-index: 6;
+}
+.zgroup button:first-child[data-tip]::after {
+  left: 0;
+  transform: none;
+}
+.zgroup button[data-tip]:hover::after,
+.zgroup button[data-tip]:focus-visible::after {
+  opacity: 1;
+  transition-delay: 0.25s;
+}
+.zgroup button:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: -2px;
 }
 .zgroup button:hover {
   background: var(--raised);
@@ -284,4 +339,64 @@
   font: var(--fs-xs2) var(--mono);
   color: var(--text);
   min-width: 52px;
+}
+
+/*
+ * Compact cards. Below ~75% zoom the card's text would be 8px or less on screen, so every card switches to sprite, name and
+ * status dot, drawn larger inside the card so they stay readable on screen. GraphCanvas keeps these in step with the zoom on the
+ * canvas element: --iz (1 / zoom), --nf (name size, ~11px on screen) and --sc (sprite scale, ~26px on screen); data-compact marks the range.
+ * A card that is being renamed keeps its full form, so the field is visible.
+ */
+.n-compact {
+  display: none;
+}
+.react-flow[data-compact] .node:not(.renaming) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--nf) * 0.3);
+  padding: 6px 8px;
+}
+.react-flow[data-compact] .node:not(.renaming) :is(.n-text, .n-status, .mbar) {
+  display: none;
+}
+.react-flow[data-compact] .node:not(.renaming) .sw.s48 {
+  --s: calc(48px * var(--sc));
+}
+.react-flow[data-compact] .node:not(.renaming) .n-compact {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--nf) * 0.4);
+  max-width: 100%;
+  font-size: var(--nf);
+  line-height: 1.2;
+  font-weight: 500;
+  color: var(--text);
+}
+.n-compact .n-cname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.react-flow[data-compact] .n-compact .sdot {
+  width: calc(var(--nf) * 0.5);
+  height: calc(var(--nf) * 0.5);
+}
+.react-flow[data-compact] .n-compact .pause-glyph {
+  width: var(--nf);
+  height: var(--nf);
+  flex: none;
+  color: var(--muted);
+}
+/* the small pills and the fold knob grow back to a readable size (up to 2x) */
+.react-flow[data-compact] .rq-chip {
+  transform: scale(min(var(--iz), 2));
+  transform-origin: 100% 100%;
+}
+.react-flow[data-compact] .node .fold {
+  /* grown knob hangs below the card, off the name row */
+  transform: translateY(calc(min(var(--iz), 2) * 11px)) scale(min(var(--iz), 2));
 }
