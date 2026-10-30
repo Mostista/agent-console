@@ -34,7 +34,7 @@ The lead resolves entries and updates the mockup.
 
 ### Token mode: plain-language rows
 - Phase / file: phase 2 / SettingsPane.tsx
-- What the mockup doesn't cover: The mockup's mode hints are terse mono lines ("~9k · keeps default system prompt").
+- What the mockup doesn't cover: The mockup's mode hints are terse mono lines ("~9k ï¿½ keeps default system prompt").
 - What I did meanwhile (closest mockup pattern): Kept the mockup's segmented control and clickable hint rows, but each row now carries the full plain-language explanation as sans text (12px), with a small mono "recommended" / "experimental" tag under the name. Label column widened from 68px to 88px. Numbers follow the brief (26k / 6k / 5k), not the mockup (27k / 9k / 6k).
 - Options I see: Keep as is, or decide whether the figures in the mockup should be updated.
 - Status: open
@@ -49,7 +49,7 @@ The lead resolves entries and updates the mockup.
 ### Graph tab layout (placeholder until phase 4)
 - Phase / file: phase 2 / GraphView.tsx
 - What the mockup doesn't cover: Phase 4 draws the hierarchy with edges. Until then there is no layout data.
-- What I did meanwhile (closest mockup pattern): Node cards from the mockup in a centred, wrapping row, 28/32px gaps, no edges, no milestone bar, no request chips, no inbox column, no zoom controls, no Completed shelf. Opening the slide-over shifts the cards left by half the panel width (the mockup shifts 90px, but its cards fill more of the canvas). Header summary reads "N agents · W working · I idle" and appends "E errors" only when there are some, so the parts always add up to the total.
+- What I did meanwhile (closest mockup pattern): Node cards from the mockup in a centred, wrapping row, 28/32px gaps, no edges, no milestone bar, no request chips, no inbox column, no zoom controls, no Completed shelf. Opening the slide-over shifts the cards left by half the panel width (the mockup shifts 90px, but its cards fill more of the canvas). Header summary reads "N agents ï¿½ W working ï¿½ I idle" and appends "E errors" only when there are some, so the parts always add up to the total.
 - Options I see: Replaced wholesale by phase 4.
 - Status: open
 - Phase 3 update: the inbox column, request chips, the amber "!" and milestone bars are built. Edges, legend and the Completed shelf are still phase 4.
@@ -208,6 +208,27 @@ The lead resolves entries and updates the mockup.
 - What the mockup doesn't cover: How an MCP tool is named on a tool card.
 - What I did meanwhile (closest mockup pattern): "console.message" instead of "mcp__console__message", with a one-line summary ("to scraper: ...", "question: ...", "set 4 milestones").
 - Options I see: keep the raw name.
+- Status: open
+
+### Name field in an agent's Settings
+- Phase / file: phase 3 review fixes / components/SettingsPane.tsx
+- What the mockup doesn't cover: Renaming an agent. Names must now be unique, and the review asked for the 409 error to show in Settings, which had no name field.
+- What I did meanwhile (closest mockup pattern): A "Name" text field at the top of Settings, built like the custom role field (saved on blur or Enter). A refused name shows the server message in red under the field.
+- Options I see: leave renaming to the API only.
+- Status: open
+
+### Permission card: long command warning and "agent says"
+- Phase / file: phase 3 review fixes / components/InboxCard.tsx
+- What the mockup doesn't cover: A command too long to show in full, and the agent's own description of a tool call.
+- What I did meanwhile (closest mockup pattern): The tool name is the title (the .tool-pill). A long command shows its start and end in the .cmd box, which gets a red border, with a red one-line "Long command, read carefully" above it. The agent's description is a muted line under the box starting "agent says:".
+- Options I see: a modal with the full command.
+- Status: open
+
+### Failed delivery card and a resume control
+- Phase / file: phase 3 review fixes / components/InboxCard.tsx, UsageBar.tsx
+- What the mockup doesn't cover: An accepted or vetoed card whose answer did not reach the agent; ending a pause-all without sending a message.
+- What I did meanwhile (closest mockup pattern): A pending-style card with a red line and a primary "Delivery failed â€” retry" button. For the pause, the server has POST /api/agents/resume and any message you send also ends the pause, but there is no resume button yet. Agent messages sent during a pause show in that agent's chat as a "queued while paused" divider.
+- Options I see: a "Resume" button replacing "Pause all" while paused.
 - Status: open
 
 ## Resolved

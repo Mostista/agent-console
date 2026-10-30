@@ -12,20 +12,46 @@ export const CONSOLE_TOOLS = ['milestones', 'request', 'message', 'handoff_note'
 const MESSAGE_FROM = /^\[message from (.+?)\] ([\s\S]*)$/;
 const CONSOLE_NOTE = /^\[console\] ([\s\S]*)$/;
 
-/** "[message from tester] text": an agent-to-agent message, as the recipient reads it. */
-export function formatAgentMessage(fromName: string, text: string): string {
-  return `[message from ${fromName}] ${text}`;
+/** Zero-width and bidi control characters: invisible, so they could hide a forged prefix from a reader. */
+// eslint-disable-next-line no-misleading-character-class
+const INVISIBLE = /[​-‏‪-‮⁠-⁤﻿]/g;
+/** A line that starts (after optional spaces) like something only the console writes. */
+const FORGEABLE = /^([ \t]*)\[(console\]|message from|request from)/gim;
+
+/**
+ * Makes text written by an agent safe to place in another agent's stream: at the start of ANY line the console's
+ * own prefixes ("[console]", "[message from", "[request from") get a visible backslash ("\[console]"), so an agent
+ * cannot pose as the console or as another agent. Invisible characters are removed first so they cannot be used to
+ * split a prefix. The text is otherwise unchanged.
+ */
+export function neutralizeAgentText(text: string): string {
+  return text.replace(INVISIBLE, '').replace(FORGEABLE, (_m, indent: string, rest: string) => `${indent}\\[${rest}`);
 }
 
-/** "[console] Your request "<title>" was ACCEPTED. Comment: ...": the user's answer to a request. */
+/** A name or title that goes inside the console's own brackets or quotes: one line, no forged prefixes. */
+function oneLine(text: string): string {
+  return neutralizeAgentText(text.replace(/\s+/g, ' ').trim());
+}
+
+/** A name that sits inside "[message from <name>]": one line and without brackets so it cannot close the bracket early. */
+function nameInBrackets(name: string): string {
+  return oneLine(name).replace(/[[\]]/g, '');
+}
+
+/** "[message from tester] text": an agent-to-agent message, as the recipient reads it. The text is agent-written and neutralised. */
+export function formatAgentMessage(fromName: string, text: string): string {
+  return `[message from ${nameInBrackets(fromName)}] ${neutralizeAgentText(text)}`;
+}
+
+/** "[console] Your request "<title>" was ACCEPTED. Comment: ...": the user's answer to a request. The title came from an agent. */
 export function formatRequestAnswer(title: string, accepted: boolean, comment: string | null): string {
   const c = comment?.trim();
-  return `[console] Your request "${title}" was ${accepted ? 'ACCEPTED' : 'VETOED'}.${c ? ` Comment: ${c}` : ''}`;
+  return `[console] Your request "${oneLine(title)}" was ${accepted ? 'ACCEPTED' : 'VETOED'}.${c ? ` Comment: ${c}` : ''}`;
 }
 
-/** "[request from worker] ...": a worker's request, delivered to its orchestrator. */
+/** "[request from worker] ...": a worker's request, delivered to its orchestrator. Title and detail are agent-written and neutralised. */
 export function formatRoutedRequest(fromName: string, kind: string, title: string, detail: string | null): string {
-  return `[request from ${fromName}] (${kind}) ${title}${detail ? ` - ${detail}` : ''}`;
+  return `[request from ${nameInBrackets(fromName)}] (${oneLine(kind)}) ${oneLine(title)}${detail ? ` - ${neutralizeAgentText(detail)}` : ''}`;
 }
 
 export type ParsedUserText =

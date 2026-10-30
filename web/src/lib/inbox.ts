@@ -8,15 +8,18 @@ export function sortNewestFirst(items: Iterable<InboxItem>): InboxItem[] {
 
 export const isPending = (i: InboxItem): boolean => i.status === 'pending';
 
+/** Still needs the user: unanswered, or answered but the answer never reached the agent (the card offers a retry). */
+export const needsUser = (i: InboxItem): boolean => i.status === 'pending' || i.deliveryFailed;
+
 /** What still needs the user: pending items, newest first. */
 export function pendingItems(items: Iterable<InboxItem>): InboxItem[] {
-  return sortNewestFirst(items).filter(isPending);
+  return sortNewestFirst(items).filter(needsUser);
 }
 
 /** Handled items (answered, expired, system notes), most recently handled first. */
 export function handledItems(items: Iterable<InboxItem>): InboxItem[] {
   return [...items]
-    .filter((i) => !isPending(i))
+    .filter((i) => !needsUser(i))
     .sort((a, b) => {
       const ta = a.resolvedAt ?? a.createdAt;
       const tb = b.resolvedAt ?? b.createdAt;
@@ -27,7 +30,7 @@ export function handledItems(items: Iterable<InboxItem>): InboxItem[] {
 /** Pending items per agent. */
 export function pendingCounts(items: Iterable<InboxItem>): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const i of items) if (isPending(i)) out[i.agentId] = (out[i.agentId] ?? 0) + 1;
+  for (const i of items) if (needsUser(i)) out[i.agentId] = (out[i.agentId] ?? 0) + 1;
   return out;
 }
 
@@ -90,8 +93,9 @@ const STATUS_LABEL: Record<InboxStatus, string> = {
 };
 
 /** Tag on a handled item. System notes read "Note" (they are stored as expired because nothing can be answered). */
-export function statusTag(item: Pick<InboxItem, 'status' | 'kind'>): { label: string; tone: 'ok' | 'no' | 'muted' } {
+export function statusTag(item: Pick<InboxItem, 'status' | 'kind'> & { deliveryFailed?: boolean }): { label: string; tone: 'ok' | 'no' | 'muted' } {
   if (item.kind === 'system') return { label: 'Note', tone: 'muted' };
+  if (item.deliveryFailed) return { label: 'Delivery failed', tone: 'no' };
   const tone = item.status === 'vetoed' || item.status === 'denied' ? 'no' : item.status === 'expired' ? 'muted' : 'ok';
   return { label: STATUS_LABEL[item.status], tone };
 }

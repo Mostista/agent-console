@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { AgentSummary, InboxItem } from '@console/shared';
-import { handledItems, relativeTime, sortNewestFirst, statusTag } from '../lib/inbox';
+import { handledItems, needsUser, relativeTime, sortNewestFirst, statusTag } from '../lib/inbox';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
 import { InboxCard } from './InboxCard';
@@ -30,8 +30,8 @@ export function RequestsPane({ agent }: { agent: AgentSummary }) {
   const id = agent.config.id;
   const mine = useStore(useShallow((s) => Object.values(s.inbox).filter((i) => i.agentId === id)));
   const flash = useStore((s) => s.flash);
-  const pending = useMemo(() => sortNewestFirst(mine).filter((i) => i.status === 'pending' || flash[i.id]), [mine, flash]);
-  const pendingCount = mine.filter((i) => i.status === 'pending').length;
+  const pending = useMemo(() => sortNewestFirst(mine).filter((i) => needsUser(i) || flash[i.id]), [mine, flash]);
+  const pendingCount = mine.filter(needsUser).length;
   const past = useMemo(() => handledItems(mine).filter((i) => !flash[i.id]), [mine, flash]);
 
   return (

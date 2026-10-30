@@ -264,6 +264,30 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }
+.cmd.long {
+  max-height: 260px;
+  border-color: var(--danger);
+}
+.c-long {
+  margin-top: var(--sp-3);
+  font-size: var(--fs-xs2);
+  font-weight: 500;
+  color: var(--danger);
+}
+.c-says {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.c-says-l {
+  font-weight: 500;
+}
+.c-fail {
+  margin-top: var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--danger);
+}
 .cmd i {
   font-style: normal;
   color: var(--muted);

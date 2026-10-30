@@ -30,6 +30,24 @@ export interface InboxItem {
   resolvedAt: string | null;
   /** True for a permission prompt: the agent's tool call waits for the answer. Everything else never blocks. */
   blocking: boolean;
+  /** Permission prompts: the agent's own `description` of what it is doing. Shown apart from the real input, labelled "agent says:". */
+  agentSays: string | null;
+  /** Permission prompts: the input was longer than the card shows (`detail` has the head and the tail with the middle cut). */
+  longInput: boolean;
+  /** The user accepted or vetoed, but handing the answer to the agent failed. The card offers a retry. */
+  deliveryFailed: boolean;
+}
+
+/** Longest input a permission card shows in full. Longer input shows the start and the end, with the size of the cut in between. */
+export const APPROVAL_DISPLAY_LIMIT = 1600;
+/** Characters kept at each end of a long input. */
+export const APPROVAL_DISPLAY_EDGE = 700;
+
+/** What a permission card shows for `input`: all of it when short, else the head and the tail around "… N chars hidden …". */
+export function displayLongInput(input: string): { text: string; long: boolean } {
+  if (input.length <= APPROVAL_DISPLAY_LIMIT) return { text: input, long: false };
+  const hidden = input.length - 2 * APPROVAL_DISPLAY_EDGE;
+  return { text: `${input.slice(0, APPROVAL_DISPLAY_EDGE)}\n… ${hidden} chars hidden …\n${input.slice(-APPROVAL_DISPLAY_EDGE)}`, long: true };
 }
 
 export interface ResolveInboxRequest {

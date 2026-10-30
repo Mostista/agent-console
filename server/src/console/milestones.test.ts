@@ -50,11 +50,22 @@ describe('applyMilestones', () => {
 
   it('rejects bad indexes and calls without a list', () => {
     const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    expect(applyMilestones(m, { done: 3 })).toMatchObject({ ok: false });
+    expect(applyMilestones(m, { done: 4 })).toMatchObject({ ok: false, error: expect.stringContaining('indexes start at 0') });
     expect(applyMilestones(m, { done: -1 })).toMatchObject({ ok: false });
     expect(applyMilestones(m, { current: 1.5 })).toMatchObject({ ok: false });
     expect(applyMilestones(null, { done: 0 })).toMatchObject({ ok: false, error: expect.stringContaining('set first') });
     expect(applyMilestones(m, {})).toMatchObject({ ok: false });
+  });
+
+  it('clamps done equal to the count (1-based by mistake) to the last index, with a warning', () => {
+    let m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
+    m = ok(applyMilestones(m, { done: 0 }));
+    const res = applyMilestones(m, { done: 3 });
+    expect(res.ok && res.milestones).toEqual({ items: ['a', 'b', 'c'], done: [0, 2], current: 1 });
+    expect(res.ok && res.warning).toMatch(/indexes start at 0.*marked 2/);
+    // a normal call has no warning
+    const fine = applyMilestones(m, { done: 1 });
+    expect(fine.ok && fine.warning).toBeUndefined();
   });
 
   it('a new set clears earlier progress', () => {

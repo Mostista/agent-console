@@ -17,6 +17,7 @@ export function InboxCard({ item, where }: Props) {
   const agent = useStore((s) => s.agents[item.agentId]);
   const flashing = useStore((s) => s.flash[item.id] === true);
   const resolve = useStore((s) => s.resolveInbox);
+  const retry = useStore((s) => s.retryDelivery);
   const now = useNow();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
@@ -24,6 +25,39 @@ export function InboxCard({ item, where }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   const name = agent?.config.name ?? 'an agent';
+
+  // Answered, but the answer never reached the agent: say so and offer a retry, instead of showing "Accepted".
+  if (item.status !== 'pending' && item.deliveryFailed) {
+    const again = async () => {
+      if (busy) return;
+      setBusy(item.status === 'accepted' ? 'accept' : 'veto');
+      setError(null);
+      try {
+        await retry(item.id);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+      setBusy(null);
+    };
+    return (
+      <article className="card pending failed" data-item={item.id} data-delivery-failed="true">
+        <div className="c-title">{item.title}</div>
+        <div className="c-fail" role="alert">
+          Delivery failed. You {item.status === 'accepted' ? 'accepted' : 'vetoed'} this, but {name} did not get the answer.
+        </div>
+        {error && (
+          <div className="c-err" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="c-actions">
+          <button type="button" className="btn primary" disabled={busy !== null} aria-busy={busy !== null} onClick={() => void again()}>
+            Delivery failed — retry
+          </button>
+        </div>
+      </article>
+    );
+  }
 
   // Just answered: a compact confirmation, then the card moves on to History / Past.
   if (item.status !== 'pending') {
@@ -77,14 +111,23 @@ export function InboxCard({ item, where }: Props) {
         </div>
       )}
       <div className="c-title">
-        {item.tool && <span className="tool-pill">{item.tool}</span>}
-        {item.title}
+        {item.tool && item.title === item.tool ? <span className="tool-pill">{item.tool}</span> : item.title}
       </div>
+      {item.longInput && (
+        <div className="c-long" role="alert">
+          Long command, read carefully. The middle is cut; the start and the end are shown.
+        </div>
+      )}
       {item.tool && item.detail && (
-        <pre className="cmd">
+        <pre className={`cmd${item.longInput ? ' long' : ''}`}>
           {isBash && <i>$ </i>}
           {item.detail}
         </pre>
+      )}
+      {item.tool && item.agentSays && (
+        <p className="c-says">
+          <span className="c-says-l">agent says:</span> {item.agentSays}
+        </p>
       )}
       {!item.tool && item.detail && <p className="c-why">{item.detail}</p>}
       <div className="c-note">

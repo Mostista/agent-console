@@ -21,7 +21,7 @@ import type {
   UsageSummary,
   UsageWindows,
 } from '@console/shared';
-import { badRequest, notFound } from '../errors.js';
+import { ApiError, badRequest, notFound } from '../errors.js';
 import type { SessionRow, Store } from '../store.js';
 import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
 import type { ParseOutput } from './parser.js';
@@ -135,6 +135,12 @@ export interface AgentInspection {
 export class AgentManager {
   private readonly runtimes = new Map<string, Runtime>();
   private pending: PendingMessage[] = [];
+  /**
+   * Set by pause-all, cleared when the user sends any message or resumes. While set, messages written by agents or the
+   * console to an agent that is not working are held here instead of waking it up again.
+   */
+  private paused = false;
+  private held: PendingMessage[] = [];
   private readonly store: Store;
   private readonly opts: ManagerOptions;
   private readonly now: () => number;
@@ -225,13 +231,28 @@ export class AgentManager {
     return this.runtimes.size > 0;
   }
 
+  hasAgent(id: string): boolean {
+    return this.runtimes.has(id);
+  }
+
+  /** Agent names are unique, compared without regard to case. `exceptId` is the agent being renamed. */
+  private checkNameFree(name: string, exceptId: string | null): void {
+    const key = name.trim().toLowerCase();
+    for (const rt of this.runtimes.values()) {
+      if (rt.config.id !== exceptId && rt.config.name.trim().toLowerCase() === key) {
+        throw new ApiError(409, 'name_taken', `an agent named "${rt.config.name}" already exists, pick another name`);
+      }
+    }
+  }
+
   createAgent(req: CreateAgentRequest): AgentSummary {
     const role = req.role ?? 'worker';
     const defaults = ROLE_DEFAULTS[role];
+    this.checkNameFree(req.name, null);
     if (req.customRole && role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
     const config: AgentConfig = {
       id: crypto.randomUUID(),
-      name: req.name,
+      name: req.name.trim(),
       role,
       customRole: role === 'none' ? (req.customRole ?? null) : null,
       model: req.model ?? defaults.model,
@@ -275,7 +296,8 @@ export class AgentManager {
     const rt = this.mustGet(id);
     if (patch.customRole && rt.config.role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
     if (patch.reportsTo !== undefined) this.checkReportsTo(id, patch.reportsTo);
-    const next: AgentConfig = { ...rt.config, ...patch };
+    if (patch.name !== undefined) this.checkNameFree(patch.name, id);
+    const next: AgentConfig = { ...rt.config, ...patch, ...(patch.name !== undefined ? { name: patch.name.trim() } : {}) };
     this.store.updateAgentConfig(next);
     rt.config = next;
     this.emitAgent(rt);
@@ -305,8 +327,16 @@ export class AgentManager {
    * Sends text to the agent, starting its process lazily. A message to an already-working agent goes straight
    * to the CLI (which queues it). Otherwise it needs a free working slot; without one it waits in the queue.
    */
-  sendMessage(id: string, text: string): { queued: boolean; agent: AgentSummary } {
+  sendMessage(id: string, text: string, options: { automated?: boolean } = {}): { queued: boolean; agent: AgentSummary } {
     const rt = this.mustGet(id);
+    if (options.automated !== true) this.resume(); // the user spoke: a pause-all is over
+    else if (this.paused) {
+      // Paused: a message from an agent or the console must not wake an agent the user stopped.
+      this.held.push({ agentId: id, text });
+      this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'held' }]);
+      this.emitAgent(rt);
+      return { queued: true, agent: this.summary(rt) };
+    }
     if (this.isActive(rt) || this.hasFreeSlot()) {
       this.dispatch(rt, text);
       return { queued: false, agent: this.summary(rt) };
@@ -319,8 +349,9 @@ export class AgentManager {
   /** Drops the agent's queued messages and stops its process (graceful, then kill). */
   async stop(id: string): Promise<AgentSummary> {
     const rt = this.mustGet(id);
-    const hadQueue = this.pending.some((p) => p.agentId === id) || rt.deferred.length > 0;
+    const hadQueue = this.pending.some((p) => p.agentId === id) || this.held.some((p) => p.agentId === id) || rt.deferred.length > 0;
     this.pending = this.pending.filter((p) => p.agentId !== id);
+    this.held = this.held.filter((p) => p.agentId !== id);
     rt.deferred = [];
     rt.token++; // cancels a config-change restart that is still waiting for the old process to exit
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
@@ -334,6 +365,7 @@ export class AgentManager {
    * Idle agents (process alive between turns) are left alone: there is nothing to pause.
    */
   async pauseAll(): Promise<PauseAllResponse> {
+    this.paused = true;
     const targets = [...this.runtimes.values()].filter(
       (rt) => this.isActive(rt) || rt.restart !== null || rt.deferred.length > 0 || this.pending.some((p) => p.agentId === rt.config.id),
     );
@@ -341,8 +373,27 @@ export class AgentManager {
     return { stopped: targets.length, names: targets.map((rt) => rt.config.name) };
   }
 
+  /**
+   * Ends a pause-all: messages that agents sent meanwhile are delivered now. Called when the user sends any message and
+   * by the resume endpoint. Returns how many were released.
+   */
+  resume(): number {
+    this.paused = false;
+    const released = this.held;
+    this.held = [];
+    for (const m of released) {
+      if (this.runtimes.has(m.agentId)) this.sendMessage(m.agentId, m.text, { automated: true });
+    }
+    return released.length;
+  }
+
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
   async shutdown(): Promise<void> {
     this.pending = [];
+    this.held = [];
     for (const rt of this.runtimes.values()) {
       rt.token++;
       rt.deferred = [];
@@ -428,7 +479,11 @@ export class AgentManager {
     return composePrompt(role, boss?.config.name ?? null);
   }
 
-  /** Writes the agent's --mcp-config file (the console server with this agent's id and secret). */
+  /**
+   * Writes the agent's --mcp-config file (the console server with this agent's id and secret).
+   * The file holds the agent's console token, so it lives at <dataDir>/agents/<id>/mcp.json: under data/, never in the
+   * workspace directory that agents work in and share. It is owner-only where the OS supports modes.
+   */
   private writeMcpConfig(rt: Runtime, agentDir: string, withApprove: boolean): string | null {
     const spec = this.opts.mcpServer;
     if (!spec || !this.consoleHooks) return null;
@@ -450,7 +505,7 @@ export class AgentManager {
       },
     };
     fs.mkdirSync(agentDir, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(config, null, 2));
+    fs.writeFileSync(file, JSON.stringify(config, null, 2), { mode: 0o600 });
     return file;
   }
 
@@ -723,7 +778,7 @@ export class AgentManager {
       tokensThisGen: rt.session?.tokensUsed ?? 0,
       costUsd: totals.costUsd,
       fastMode: rt.fastMode,
-      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length,
+      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + this.held.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length,
       milestones: rt.milestones,
       error: rt.error,
       updatedAt: rt.updatedAt,

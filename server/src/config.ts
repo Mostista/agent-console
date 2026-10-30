@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { SERVER_HOST, SERVER_PORT } from '@console/shared';
+import { SERVER_HOST, SERVER_PORT, WEB_PORT } from '@console/shared';
 
 /** Repo root: server/src (tsx) and server/dist (built) are both two levels below it. */
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -11,6 +11,8 @@ export const config = {
   host: SERVER_HOST,
   /** CONSOLE_PORT lets a second instance (verification runs) coexist with the user's dev server. */
   port: Number(process.env.CONSOLE_PORT) || SERVER_PORT,
+  /** The Vite web app's port; only requests that come through it get the session secret. */
+  webPort: Number(process.env.CONSOLE_WEB_PORT) || WEB_PORT,
   version: '0.0.0',
   dataDir: process.env.CONSOLE_DATA_DIR ?? path.join(repoRoot, 'data'),
   /** Read-guard hook script, referenced by every lean/ultra agent's settings file. */

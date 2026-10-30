@@ -25,7 +25,7 @@ TypeScript (strict) npm-workspaces monorepo, Node 24, ESM everywhere, tests with
 - **Process safety.** Spawn `claude.exe` directly with `spawn(file, args)`: no shell, no `shell: true` (a shell drops empty-string args like `--setting-sources ""`). Strip every `CLAUDE*` and `ANTHROPIC*` variable from the child env, then add only the lean-mode vars the plan lists. Never set an API key. Never use `--bare`.
 - **Explicit model ids** such as `claude-haiku-5-5`, never aliases (`haiku` resolves to 4.5). The `[claude-code:unrecognized_model]` stderr line for Haiku 5.5 is harmless: ignore it.
 - **Live CLI tests** use `claude-haiku-5-5` and trivial prompts, about 20 runs max per phase. Everything else is tested against recorded fixtures.
-- **Bind every server to 127.0.0.1**, never 0.0.0.0. No secrets in the repo; agent tokens are generated at runtime.
+- **Bind every server to 127.0.0.1**, never 0.0.0.0. No secrets in the repo; agent tokens are generated at runtime. Agent tokens are written only to `data/agents/<id>/mcp.json` (outside the shared workspace dir). User-side routes need the per-run UI secret (`GET /api/session`, sent as `x-console-secret`); an agent's console token never works there.
 - **Tests are required** for parser and state logic (event parsing, dedupe by `message.id`, context and token accounting, handoff, inbox). Prefer pure functions that are easy to test.
 - Event shapes live in `shared/src/cli-events.ts` and follow `docs/research/mcp-overhead.md`. Don't guess shapes; check the research or capture a real run.
 - Don't edit `docs/research/` or `docs/BUILD-PLAN.md` unless told to. Keep dependencies minimal.

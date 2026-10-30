@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
 import { buildTimeline, emptyTranscript } from '../lib/transcript';
+import { resetSessionSecret } from '../lib/api';
 import { GRAPH_TAB, useStore } from './store';
+
+/** A fetch mock that answers /api/session like the server and everything else with `answer`. */
+function serverMock(answer: (url: string, init?: RequestInit) => Response) {
+  return vi.fn(async (url: string, init?: RequestInit) => (url === '/api/session' ? new Response(JSON.stringify({ secret: 'ui-secret' }), { status: 200 }) : answer(url, init)));
+}
 
 function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): AgentSummary {
   return {
@@ -108,7 +114,7 @@ describe('store: tabs', () => {
 describe('store: inbox', () => {
   const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
     id, agentId: 'a', kind: 'question', title: id, detail: null, tool: null, status: 'pending', comment: null,
-    createdAt: '2026-10-30T10:00:00.000Z', resolvedAt: null, blocking: false, ...over,
+    createdAt: '2026-10-30T10:00:00.000Z', resolvedAt: null, blocking: false, agentSays: null, longInput: false, deliveryFailed: false, ...over,
   });
 
   it('keeps items from inbox.updated, replacing an item by id', () => {
@@ -125,13 +131,15 @@ describe('store: inbox', () => {
     vi.useFakeTimers();
     try {
       const answered = item('x', { status: 'vetoed', comment: 'no', resolvedAt: '2026-10-30T10:01:00.000Z' });
-      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ item: answered }), { status: 200 }));
+      resetSessionSecret();
+      const fetchMock = serverMock(() => new Response(JSON.stringify({ item: answered }), { status: 200 }));
       vi.stubGlobal('fetch', fetchMock);
       useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
       await useStore.getState().resolveInbox('x', 'veto', 'no');
-      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      const [url, init] = fetchMock.mock.calls.find((c) => c[0] !== '/api/session') as unknown as [string, RequestInit];
       expect(url).toBe('/api/inbox/x/resolve');
       expect(JSON.parse(String(init.body))).toEqual({ decision: 'veto', comment: 'no' });
+      expect((init.headers as Record<string, string>)['x-console-secret']).toBe('ui-secret');
       expect(useStore.getState().inbox.x?.status).toBe('vetoed');
       expect(useStore.getState().flash.x).toBe(true);
       vi.advanceTimersByTime(2000);
@@ -143,13 +151,85 @@ describe('store: inbox', () => {
   });
 
   it('a failed answer throws the server message and leaves the card pending', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { code: 'already_resolved', message: 'this item is already accepted' } }), { status: 409 })));
+    resetSessionSecret();
+    vi.stubGlobal('fetch', serverMock(() => new Response(JSON.stringify({ error: { code: 'already_resolved', message: 'this item is already accepted' } }), { status: 409 })));
     try {
       useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
       await expect(useStore.getState().resolveInbox('x', 'accept', null)).rejects.toThrow('already accepted');
       expect(useStore.getState().flash.x).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('fetches the session secret once, sends it only on changes, and refetches it when the server restarted', async () => {
+    resetSessionSecret();
+    let serverSecret = 'first';
+    const sent: Array<{ url: string; secret: string | undefined }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/session') return new Response(JSON.stringify({ secret: serverSecret }), { status: 200 });
+      const secret = (init?.headers as Record<string, string> | undefined)?.['x-console-secret'];
+      sent.push({ url, secret });
+      if (init?.method === 'POST' && secret !== serverSecret) {
+        return new Response(JSON.stringify({ error: { code: 'bad_secret', message: 'wrong' } }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ item: item('x', { status: 'accepted' }) }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const sessions = () => fetchMock.mock.calls.filter((c) => c[0] === '/api/session').length;
+    try {
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
+      await useStore.getState().resolveInbox('x', 'accept', null);
+      expect(sessions()).toBe(1);
+      expect(sent).toEqual([{ url: '/api/inbox/x/resolve', secret: 'first' }]);
+      await useStore.getState().retryDelivery('x');
+      expect(sessions()).toBe(1); // cached
+
+      serverSecret = 'second'; // the server restarted: the cached secret is stale
+      await useStore.getState().retryDelivery('x');
+      expect(sessions()).toBe(2);
+      expect(sent.slice(-2)).toEqual([
+        { url: '/api/inbox/x/retry-delivery', secret: 'first' },
+        { url: '/api/inbox/x/retry-delivery', secret: 'second' },
+      ]);
+
+      // a read never asks for or sends the secret
+      await import('../lib/api').then((m) => m.api.listAgents().catch(() => undefined));
+      expect(sessions()).toBe(2);
+      expect(sent.at(-1)).toEqual({ url: '/api/agents', secret: undefined });
+    } finally {
+      vi.unstubAllGlobals();
+      resetSessionSecret();
+    }
+  });
+
+  it('a failed delivery stays in the inbox until retried', async () => {
+    const failed = item('x', { status: 'accepted', resolvedAt: '2026-10-30T10:01:00.000Z', deliveryFailed: true });
+    useStore.getState().handleMessage({ type: 'inbox.updated', item: failed });
+    resetSessionSecret();
+    const delivered = { ...failed, deliveryFailed: false };
+    const fetchMock = serverMock(() => new Response(JSON.stringify({ item: delivered }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await useStore.getState().retryDelivery('x');
+      const call = fetchMock.mock.calls.find((c) => c[0] !== '/api/session')!;
+      expect(call[0]).toBe('/api/inbox/x/retry-delivery');
+      expect(useStore.getState().inbox.x?.deliveryFailed).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      resetSessionSecret();
+    }
+  });
+
+  it('renaming returns the server message instead of throwing', async () => {
+    useStore.getState().handleMessage({ type: 'agent.updated', agent: agent('a') });
+    resetSessionSecret();
+    vi.stubGlobal('fetch', serverMock(() => new Response(JSON.stringify({ error: { code: 'name_taken', message: 'an agent named "boss" already exists, pick another name' } }), { status: 409 })));
+    try {
+      expect(await useStore.getState().renameAgent('a', 'boss')).toMatch(/already exists/);
+    } finally {
+      vi.unstubAllGlobals();
+      resetSessionSecret();
     }
   });
 

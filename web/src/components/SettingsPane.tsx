@@ -16,6 +16,7 @@ const SAVE_LABEL: Record<SaveState, string> = { idle: '', saving: 'saving…', s
 export function SettingsPane({ agent }: { agent: AgentSummary }) {
   const c = agent.config;
   const updateAgent = useStore((s) => s.updateAgent);
+  const renameAgent = useStore((s) => s.renameAgent);
   const [save, setSave] = useState<SaveState>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -32,6 +33,30 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
     },
     [],
   );
+
+  // Name: saved when the field loses focus. Names are unique, so the server may refuse; its message is shown under the field.
+  const [name, setName] = useState(c.name);
+  const [nameError, setNameError] = useState<string | null>(null);
+  const editingName = useRef(false);
+  useEffect(() => {
+    if (!editingName.current) setName(c.name);
+  }, [c.name]);
+  const commitName = async () => {
+    editingName.current = false;
+    const next = name.trim();
+    if (next === '' || next === c.name) {
+      setName(c.name);
+      setNameError(null);
+      return;
+    }
+    setSave('saving');
+    const error = await renameAgent(c.id, next);
+    setNameError(error);
+    setSave(error === null ? 'saved' : 'failed');
+    if (error !== null) editingName.current = true; // keep the typed name so it can be fixed
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setSave('idle'), 2500);
+  };
 
   // Handoff slider: follows the server value, but not while the user is dragging.
   const [threshold, setThreshold] = useState(c.handoffThreshold);
@@ -79,6 +104,35 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
         <span className={`mono save-state ${save}`} role="status">
           {SAVE_LABEL[save]}
         </span>
+      </div>
+
+      <div className="set-sec">
+        <div className="set-l">
+          <label htmlFor={`name-${c.id}`}>Name</label>
+          <span className="h">must be unique</span>
+        </div>
+        <input
+          id={`name-${c.id}`}
+          className="txt"
+          value={name}
+          maxLength={60}
+          autoComplete="off"
+          aria-invalid={nameError !== null}
+          onFocus={() => {
+            editingName.current = true;
+          }}
+          onChange={(e) => {
+            setName(e.target.value);
+            setNameError(null);
+          }}
+          onBlur={() => void commitName()}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        />
+        {nameError && (
+          <p className="set-hint name-err" role="alert">
+            {nameError}
+          </p>
+        )}
       </div>
 
       <div className="set-sec">

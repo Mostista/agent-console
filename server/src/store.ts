@@ -140,6 +140,16 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       );
     `,
   },
+  {
+    id: 5,
+    name: 'inbox-review-fixes',
+    // Existing rows: no agent description, not long, no failed delivery.
+    sql: `
+      ALTER TABLE inbox_items ADD COLUMN agent_says TEXT;
+      ALTER TABLE inbox_items ADD COLUMN long_input INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE inbox_items ADD COLUMN delivery_failed INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export interface AgentRow {
@@ -414,10 +424,32 @@ export class Store {
 
   insertInboxItem(item: InboxItem): void {
     this.run(
-      `INSERT INTO inbox_items (id, agent_id, kind, title, detail, tool, status, comment, created_at, resolved_at, blocking)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO inbox_items (id, agent_id, kind, title, detail, tool, status, comment, created_at, resolved_at, blocking, agent_says, long_input, delivery_failed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       item.id, item.agentId, item.kind, item.title, item.detail, item.tool, item.status, item.comment, item.createdAt, item.resolvedAt, item.blocking ? 1 : 0,
+      item.agentSays, item.longInput ? 1 : 0, item.deliveryFailed ? 1 : 0,
     );
+  }
+
+  /** Pending items of one agent that are not permission prompts (the `request` tool's open requests). */
+  countPendingRequests(agentId: string): number {
+    const row = this.get(`SELECT COUNT(*) AS n FROM inbox_items WHERE agent_id = ? AND status = 'pending' AND blocking = 0`, agentId);
+    return Number(row?.n ?? 0);
+  }
+
+  /** Everything pending or with a failed delivery, plus the `resolvedLimit` most recently handled items. Newest first. */
+  inboxSnapshot(resolvedLimit: number): InboxItem[] {
+    const open = this.all(`SELECT * FROM inbox_items WHERE status = 'pending' OR delivery_failed = 1`).map(toInboxItem);
+    const handled = this.all(
+      `SELECT * FROM inbox_items WHERE status != 'pending' AND delivery_failed = 0 ORDER BY COALESCE(resolved_at, created_at) DESC, rowid DESC LIMIT ?`,
+      resolvedLimit,
+    ).map(toInboxItem);
+    return [...open, ...handled].sort((a, b) => (a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? 1 : -1));
+  }
+
+  /** Records whether handing the user's answer to the agent worked. */
+  setDeliveryFailed(id: string, failed: boolean): void {
+    this.run('UPDATE inbox_items SET delivery_failed = ? WHERE id = ?', failed ? 1 : 0, id);
   }
 
   getInboxItem(id: string): InboxItem | undefined {
@@ -554,6 +586,9 @@ function toInboxItem(r: Row): InboxItem {
     createdAt: String(r.created_at),
     resolvedAt: opt(r.resolved_at),
     blocking: Number(r.blocking) === 1,
+    agentSays: opt(r.agent_says),
+    longInput: Number(r.long_input) === 1,
+    deliveryFailed: Number(r.delivery_failed) === 1,
   };
 }
 

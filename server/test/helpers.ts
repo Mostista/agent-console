@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentState, AgentSummary, ServerMessage } from '@console/shared';
+import type { FastifyInstance } from 'fastify';
+import { USER_SECRET_HEADER, type AgentState, type AgentSummary, type ServerMessage } from '@console/shared';
+import { buildApp, type AppDeps } from '../src/app.js';
 import { createRuntime, type Runtime } from '../src/runtime.js';
 
 export const FAKE_CLAUDE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude.mjs');
@@ -36,6 +38,26 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
       fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };
+}
+
+/** Auth settings for tests: app.inject addresses Host `localhost:80`, so port 80 is the API port. */
+export const TEST_AUTH = { secret: 'test-secret', apiPort: 80, webPort: 5173 };
+
+/** Makes `app.inject` send the UI secret by default, as the web app does. Pass your own x-console-secret header to override. */
+export function withSecret(app: FastifyInstance): FastifyInstance {
+  const inject = app.inject.bind(app) as (opts: unknown) => unknown;
+  (app as unknown as { inject: (opts: unknown) => unknown }).inject = (opts: unknown) => {
+    if (typeof opts === 'string') return inject(opts);
+    const o = opts as { headers?: Record<string, string> };
+    return inject({ ...o, headers: { [USER_SECRET_HEADER]: TEST_AUTH.secret, ...o.headers } });
+  };
+  return app;
+}
+
+/** The real app on the given runtime, with test auth settings and the secret added to every inject. */
+export async function buildTestApp(rt: Runtime, extra: Partial<AppDeps> = {}): Promise<FastifyInstance> {
+  const app = await buildApp({ manager: rt.manager, console: rt.console, hub: rt.hub, sprites: rt.sprites, auth: TEST_AUTH, ...extra });
+  return withSecret(app);
 }
 
 export async function until(cond: () => boolean, ms = 8000): Promise<void> {

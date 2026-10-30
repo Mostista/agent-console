@@ -18,10 +18,25 @@ export interface AgentSummary {
 export const log = (m: string) => console.log(`[e2e] ${m}`);
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+let secret: string | null = null;
+
+/** The per-run UI secret, fetched the way the web app does: from the web origin (the Vite proxy), which is the only place it is served. */
+export async function uiSecret(): Promise<string> {
+  if (secret === null) {
+    const res = await fetch(`${WEB}/api/session`);
+    if (!res.ok) throw new Error(`GET ${WEB}/api/session -> ${res.status} (is the web app running on ${WEB}?)`);
+    secret = ((await res.json()) as { secret: string }).secret;
+  }
+  return secret;
+}
+
 export async function api<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body) headers['content-type'] = 'application/json';
+  if (method !== 'GET') headers['x-console-secret'] = await uiSecret();
   const res = await fetch(`${API}${url}`, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : undefined,
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw new Error(`${method} ${url} -> ${res.status} ${await res.text()}`);

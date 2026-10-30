@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  displayLongInput,
   formatAgentMessage,
   formatRequestAnswer,
   formatRoutedRequest,
@@ -13,14 +14,20 @@ import {
 } from '@console/shared';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import type { Store } from '../store.js';
-import { LoopGuard } from './guard.js';
+import { LoopGuard, type GuardReason } from './guard.js';
 import { applyMilestones, milestoneProgress, type MilestoneInput } from './milestones.js';
 import { findRecipient, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
+
+/** How a message reaches an agent. `automated` marks everything the console or another agent writes (not the user's own chat). */
+export interface DeliveryOptions {
+  automated?: boolean;
+}
 
 /** What the service needs from the agent manager. */
 export interface ConsoleAgents {
   listAgents(): AgentSummary[];
-  sendMessage(id: string, text: string): unknown;
+  hasAgent(id: string): boolean;
+  sendMessage(id: string, text: string, options?: DeliveryOptions): unknown;
   setMilestones(id: string, milestones: Milestones): void;
 }
 
@@ -41,26 +48,59 @@ export type RequestKind = (typeof REQUEST_KINDS)[number];
 
 const MAX_TITLE = 200;
 const MAX_DETAIL = 2000;
+const MAX_AGENT_SAYS = 400;
 const MAX_NOTE = 20_000;
 const MAX_MESSAGE = 8000;
+/** Open (unanswered) `request`s one agent may have in the user's inbox. */
+export const MAX_OPEN_REQUESTS = 5;
+/** Handled items the websocket hello replays besides the pending ones. */
+export const HELLO_RESOLVED_ITEMS = 50;
+/** How long a given answer to a permission prompt is kept, so a retried long-poll gets the same decision. */
+export const DECISION_KEEP_MS = 10 * 60_000;
 
 interface Waiter {
   agentId: string;
   input: Record<string, unknown>;
   promise: Promise<PermissionResult>;
   settle: (r: PermissionResult) => void;
+  /** The decision, once there is one. It stays until the agent stops or DECISION_KEEP_MS pass. */
+  result?: PermissionResult;
+  decidedAt?: number;
 }
 
 const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const shortId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 10);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
 
-/** Title and detail for a permission prompt card: the command for Bash, the path for file tools, else the input as JSON. */
-export function describeToolUse(tool: string, input: Record<string, unknown>): { title: string; detail: string | null } {
-  const detail =
-    str(input.command) ?? str(input.file_path) ?? str(input.path) ?? str(input.url) ?? str(input.pattern) ?? (Object.keys(input).length > 0 ? JSON.stringify(input) : null);
-  const title = str(input.description) ?? `Wants to use ${tool}`;
-  return { title: clip(title, MAX_TITLE), detail: detail === null ? null : clip(detail, MAX_DETAIL) };
+/** Keys that describe how a Bash call runs rather than what it runs; shown after the command when present. */
+const COMMAND_KEYS = new Set(['command', 'description']);
+
+/**
+ * What a permission prompt card shows. Nothing that will run is hidden:
+ * - `title` is the tool name ("Bash"), never the agent's own wording
+ * - `agentSays` is the agent's `description`, shown apart and labelled
+ * - `detail` is the whole input (the command for Bash; every other field is listed after it), cut in the middle only when it
+ *   is longer than the display limit, and then `long` is true so the card can warn
+ */
+export function describeToolUse(
+  tool: string,
+  input: Record<string, unknown>,
+): { title: string; agentSays: string | null; detail: string | null; long: boolean } {
+  let full: string | null;
+  const command = typeof input.command === 'string' ? input.command : null;
+  if (command !== null) {
+    const extra = Object.fromEntries(Object.entries(input).filter(([k]) => !COMMAND_KEYS.has(k)));
+    full = Object.keys(extra).length > 0 ? `${command}\n// other input: ${JSON.stringify(extra)}` : command;
+  } else {
+    const rest = Object.fromEntries(Object.entries(input).filter(([k]) => k !== 'description'));
+    const restKeys = Object.keys(rest);
+    const only = restKeys.length === 1 ? rest[restKeys[0]!] : undefined;
+    if (typeof only === 'string') full = only;
+    else full = restKeys.length > 0 ? JSON.stringify(rest, null, 2) : null;
+  }
+  const shown = full === null || full === '' ? { text: null, long: false } : displayLongInput(full);
+  const says = str(input.description);
+  return { title: clip(tool, MAX_TITLE), agentSays: says === null ? null : clip(says.trim(), MAX_AGENT_SAYS), detail: shown.text, long: shown.long };
 }
 
 /**
@@ -103,7 +143,7 @@ export class ConsoleService {
     return token;
   }
 
-  /** True when `token` is the agent's token and the agent exists. Constant-time comparison. */
+  /** True when `token` is the agent's token and the agent exists. Constant-time comparison; no summaries are built. */
   authenticate(agentId: string | undefined, token: string | undefined): boolean {
     if (!agentId || !token) return false;
     const expected = this.tokens.get(agentId);
@@ -111,7 +151,7 @@ export class ConsoleService {
     const a = Buffer.from(token);
     const b = Buffer.from(expected);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-    return this.agentList().some((x) => x.config.id === agentId);
+    return this.agents.hasAgent(agentId);
   }
 
   // ---- milestones ----
@@ -121,7 +161,7 @@ export class ConsoleService {
     const res = applyMilestones(current, input);
     if (!res.ok) return `error: ${res.error}`;
     this.agents.setMilestones(agentId, res.milestones);
-    return `ok ${milestoneProgress(res.milestones)}`;
+    return `ok ${milestoneProgress(res.milestones)}${res.warning ? ` (warning: ${res.warning})` : ''}`;
   }
 
   // ---- request ----
@@ -139,9 +179,11 @@ export class ConsoleService {
       const boss = route.orchestrator;
       const verdict = this.guard.attempt(sender.id, boss.id);
       if (!verdict.ok) return this.refuse(sender, boss, verdict.reason);
-      this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null));
+      this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
       return `ok ${shortId()} sent to ${boss.name}`;
     }
+
+    if (this.store.countPendingRequests(agentId) >= MAX_OPEN_REQUESTS) return 'error: too many open requests, wait for answers';
 
     const item: InboxItem = {
       id: shortId(),
@@ -155,6 +197,9 @@ export class ConsoleService {
       createdAt: this.iso(),
       resolvedAt: null,
       blocking: false,
+      agentSays: null,
+      longInput: false,
+      deliveryFailed: false,
     };
     this.store.insertInboxItem(item);
     this.emit(item);
@@ -175,7 +220,7 @@ export class ConsoleService {
     if (denied) return denied;
     const verdict = this.guard.attempt(sender.id, recipient.id);
     if (!verdict.ok) return this.refuse(sender, recipient, verdict.reason);
-    this.agents.sendMessage(recipient.id, formatAgentMessage(sender.name, clip(text, MAX_MESSAGE)));
+    this.agents.sendMessage(recipient.id, formatAgentMessage(sender.name, clip(text, MAX_MESSAGE)), { automated: true });
     return 'ok';
   }
 
@@ -194,47 +239,60 @@ export class ConsoleService {
   /** A tool call needs the user's answer: creates a blocking approval card and starts waiting. */
   approveStart(agentId: string, input: { tool_name?: unknown; input?: unknown }): { id: string } {
     this.mustAgent(agentId);
+    this.sweepDecisions();
     const tool = str(input.tool_name) ?? 'a tool';
     const toolInput = typeof input.input === 'object' && input.input !== null && !Array.isArray(input.input) ? (input.input as Record<string, unknown>) : {};
-    const { title, detail } = describeToolUse(tool, toolInput);
+    const { title, agentSays, detail, long } = describeToolUse(tool, toolInput);
     const item: InboxItem = {
       id: shortId(),
       agentId,
       kind: 'approval',
       title,
       detail,
-      tool,
+      tool: clip(tool, MAX_TITLE),
       status: 'pending',
       comment: null,
       createdAt: this.iso(),
       resolvedAt: null,
       blocking: true,
+      agentSays,
+      longInput: long,
+      deliveryFailed: false,
     };
-    let settle!: (r: PermissionResult) => void;
-    const promise = new Promise<PermissionResult>((resolve) => {
-      settle = resolve;
+    const waiter = { agentId, input: toolInput } as Waiter;
+    waiter.promise = new Promise<PermissionResult>((resolve) => {
+      waiter.settle = (r) => {
+        if (waiter.result === undefined) {
+          waiter.result = r;
+          waiter.decidedAt = this.now();
+        }
+        resolve(waiter.result);
+      };
     });
-    this.waiters.set(item.id, { agentId, input: toolInput, promise, settle });
+    this.waiters.set(item.id, waiter);
     this.store.insertInboxItem(item);
     this.emit(item);
     return { id: item.id };
   }
 
-  /** Long poll: the answer, or `null` when it did not arrive within `waitMs` (the caller asks again). */
+  /**
+   * Long poll: the answer, or `null` when it did not arrive within `waitMs` (the caller asks again). A decision is kept
+   * under its approval id until the agent stops or DECISION_KEEP_MS pass, so a poll whose reply was lost and is retried
+   * gets the same decision instead of a denial.
+   */
   async approveWait(agentId: string, id: string, waitMs: number): Promise<PermissionResult | null> {
+    this.sweepDecisions();
     const item = this.store.getInboxItem(id);
     if (!item || item.agentId !== agentId || !item.blocking) throw notFound(`approval ${id}`);
     const waiter = this.waiters.get(id);
     if (!waiter) return { behavior: 'deny', message: 'The request expired before the user answered.' };
+    if (waiter.result) return waiter.result;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), Math.max(0, Math.min(waitMs, 60_000)));
     });
     try {
-      const result = await Promise.race([waiter.promise, timeout]);
-      // Answered: the caller has it now. (The waiter stays until then, so an answer that lands between two polls is not lost.)
-      if (result !== null) this.waiters.delete(id);
-      return result;
+      return await Promise.race([waiter.promise, timeout]);
     } finally {
       clearTimeout(timer);
     }
@@ -246,9 +304,15 @@ export class ConsoleService {
     return this.store.listInboxItems(filter);
   }
 
+  /** What a new websocket client gets: everything pending (or with a failed delivery) and the last handled items. */
+  snapshot(): InboxItem[] {
+    return this.store.inboxSnapshot(HELLO_RESOLVED_ITEMS);
+  }
+
   /**
    * The user answers a card. A permission prompt wakes the waiting tool call (approve/deny); a request is delivered to
-   * the agent as a normal message (accept/veto). The user speaking also resets the loop guard for that agent.
+   * the agent as a normal message (accept/veto). Answering a request resets the loop guard for that agent, because the
+   * user spoke to it. Answering a permission prompt does not: that is not a message to the agent.
    */
   resolve(id: string, decision: InboxDecision, comment: string | null): InboxItem {
     const item = this.store.getInboxItem(id);
@@ -261,79 +325,127 @@ export class ConsoleService {
     const note = comment?.trim() ? comment.trim().slice(0, MAX_DETAIL) : null;
     const status: InboxStatus = { accept: 'accepted', veto: 'vetoed', approve: 'approved', deny: 'denied' }[decision] as InboxStatus;
     if (!this.store.resolveInboxItem(id, status, note, this.iso())) throw new ApiError(409, 'already_resolved', 'this item was just answered');
-    const updated = this.store.getInboxItem(id)!;
-    this.emit(updated);
-    this.guard.noteUserMessage(item.agentId);
 
     if (item.blocking) {
       const waiter = this.waiters.get(id);
       if (decision === 'approve') {
         waiter?.settle({ behavior: 'allow', updatedInput: waiter.input });
         // An allow carries no text, so a comment travels as a normal message.
-        if (note) this.deliver(item.agentId, `[console] You approved ${item.tool ?? 'the action'}. Comment: ${note}`);
+        if (note) this.deliver(item.agentId, `[console] You approved ${(item.tool ?? 'the action').replace(/\s+/g, ' ')}. Comment: ${note}`);
       } else {
         waiter?.settle({ behavior: 'deny', message: note ? `The user denied this action. Comment: ${note}` : 'The user denied this action.' });
       }
-    } else {
-      this.deliver(item.agentId, formatRequestAnswer(item.title, decision === 'accept', note));
+      const updated = this.store.getInboxItem(id)!;
+      this.emit(updated);
+      return updated;
     }
+
+    this.guard.noteUserMessage(item.agentId);
+    this.forgetNotes(item.agentId);
+    const delivered = this.deliver(item.agentId, formatRequestAnswer(item.title, decision === 'accept', note));
+    if (!delivered) this.store.setDeliveryFailed(id, true);
+    const updated = this.store.getInboxItem(id)!;
+    this.emit(updated);
     return updated;
   }
 
-  /** The agent's process ended: whatever it was waiting for will never be read. */
+  /** Tries again to hand an accepted or vetoed request's answer to the agent after a failed delivery. */
+  retryDelivery(id: string): InboxItem {
+    const item = this.store.getInboxItem(id);
+    if (!item) throw notFound(`inbox item ${id}`);
+    if (item.blocking || (item.status !== 'accepted' && item.status !== 'vetoed')) throw badRequest('only an answered request can be delivered again');
+    if (!item.deliveryFailed) throw new ApiError(409, 'not_failed', 'this answer was already delivered');
+    if (this.deliver(item.agentId, formatRequestAnswer(item.title, item.status === 'accepted', item.comment))) {
+      this.store.setDeliveryFailed(id, false);
+    }
+    const updated = this.store.getInboxItem(id)!;
+    this.emit(updated);
+    return updated;
+  }
+
+  /** The agent's process ended: whatever it was waiting for will never be read, and neither will answers already given. */
   onAgentStopped(agentId: string): void {
-    // The process is gone, so nobody will collect answers that were already given either.
-    for (const [id, w] of this.waiters) if (w.agentId === agentId && this.store.getInboxItem(id)?.status !== 'pending') this.waiters.delete(id);
     for (const id of this.store.expirePendingBlocking(this.iso(), agentId)) {
       this.waiters.get(id)?.settle({ behavior: 'deny', message: 'The agent stopped before the user answered.' });
-      this.waiters.delete(id);
       const item = this.store.getInboxItem(id);
       if (item) this.emit(item);
     }
+    for (const [id, w] of this.waiters) if (w.agentId === agentId) this.waiters.delete(id);
   }
 
-  /** The user wrote to an agent directly. */
+  /** The user wrote to an agent directly in chat. */
   noteUserMessage(agentId: string): void {
     this.guard.noteUserMessage(agentId);
+    this.forgetNotes(agentId);
   }
 
   // ---- internals ----
 
-  /** Returns "rate limited" to the sender and leaves one quiet note in the inbox history. */
-  private refuse(sender: RoutingAgent, recipient: RoutingAgent, reason: 'rate' | 'loop'): string {
+  /** Drops kept decisions older than DECISION_KEEP_MS. */
+  private sweepDecisions(): void {
+    const t = this.now();
+    for (const [id, w] of this.waiters) if (w.decidedAt !== undefined && t - w.decidedAt > DECISION_KEEP_MS) this.waiters.delete(id);
+  }
+
+  /** After the user speaks to an agent, a new block involving it deserves a fresh note. */
+  private forgetNotes(agentId: string): void {
+    for (const key of [...this.noted.keys()]) if (key.split('|').slice(0, 2).includes(agentId)) this.noted.delete(key);
+  }
+
+  /** Returns the reply the sender sees and leaves one quiet note in the inbox history. */
+  private refuse(sender: RoutingAgent, recipient: RoutingAgent, reason: GuardReason): string {
     const key = `${sender.id}|${recipient.id}|${reason}`;
     const t = this.now();
     const last = this.noted.get(key);
     if (last === undefined || t - last > 5 * 60_000) {
       this.noted.set(key, t);
+      const text: Record<GuardReason, { title: string; detail: string }> = {
+        rate: {
+          title: `Messages from ${sender.name} were rate limited`,
+          detail: `${sender.name} tried to send more than 6 messages in 5 minutes (last one to ${recipient.name}). It was told "rate limited".`,
+        },
+        loop: {
+          title: `${sender.name} and ${recipient.name} were going back and forth`,
+          detail: `${sender.name} and ${recipient.name} exchanged 3 round trips without you saying anything. Their messages stay blocked until you write to either of them.`,
+        },
+        inbound: {
+          title: `${recipient.name} was receiving too many messages`,
+          detail: `${recipient.name} got 10 messages from other agents in 5 minutes (the last one from ${sender.name}), which can mean a ring of agents answering each other. Further messages to ${recipient.name} are refused until the 5 minutes have passed.`,
+        },
+      };
       const item: InboxItem = {
         id: shortId(),
         agentId: sender.id,
         kind: 'system',
-        title: reason === 'rate' ? `Messages from ${sender.name} were rate limited` : `${sender.name} and ${recipient.name} were going back and forth`,
-        detail:
-          reason === 'rate'
-            ? `${sender.name} tried to send more than 6 messages in 5 minutes (last one to ${recipient.name}). It was told "rate limited".`
-            : `${sender.name} and ${recipient.name} exchanged 3 round trips without you saying anything. The next message was blocked until you write to either of them.`,
+        title: text[reason].title,
+        detail: text[reason].detail,
         tool: null,
         status: 'expired',
         comment: null,
         createdAt: this.iso(),
         resolvedAt: this.iso(),
         blocking: false,
+        agentSays: null,
+        longInput: false,
+        deliveryFailed: false,
       };
       this.store.insertInboxItem(item);
       this.emit(item);
       this.log(`loop guard (${reason}): ${sender.name} -> ${recipient.name}`);
     }
+    if (reason === 'loop') return 'blocked: you and that agent have been going back and forth. Stop messaging each other and carry on with your work; this lifts when the user writes to either of you.';
+    if (reason === 'inbound') return 'rate limited: that agent has too many incoming messages right now. Try again in a few minutes.';
     return 'rate limited';
   }
 
-  private deliver(agentId: string, text: string): void {
+  /** Hands a console-written message to the agent. False when it could not be delivered. */
+  private deliver(agentId: string, text: string): boolean {
     try {
-      this.agents.sendMessage(agentId, text);
+      this.agents.sendMessage(agentId, text, { automated: true });
+      return true;
     } catch (err) {
       this.log(`could not deliver to ${agentId}: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
     }
   }
 

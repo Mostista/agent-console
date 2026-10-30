@@ -7,7 +7,9 @@ import type {
   InboxStatus,
   PauseAllResponse,
   ResolveInboxResponse,
+  ResumeResponse,
   SendMessageResponse,
+  SessionResponse,
   Settings,
   TranscriptResponse,
   UpdateAgentRequest,
@@ -15,6 +17,7 @@ import type {
   UpdateSettingsRequest,
   UsageSummary,
 } from '@console/shared';
+import { USER_SECRET_HEADER } from '@console/shared';
 
 export class ApiRequestError extends Error {
   constructor(
@@ -27,16 +30,61 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+// The server only accepts changes that carry this per-run secret, and only gives it to this page (same origin, through the
+// Vite proxy). It is fetched once, kept in memory only, and fetched again if the server restarted and rejects it.
+let secret: Promise<string> | null = null;
+
+async function fetchSecret(): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch('/api/session');
+  } catch {
+    throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
+  }
+  if (!res.ok) throw new ApiRequestError('The server did not give this page a session. Reload the page.', res.status, 'no_session');
+  return ((await res.json()) as SessionResponse).secret;
+}
+
+function sessionSecret(refresh = false): Promise<string> {
+  if (refresh || secret === null) {
+    const p = fetchSecret();
+    secret = p;
+    p.catch(() => {
+      if (secret === p) secret = null; // try again on the next change
+    });
+  }
+  return secret;
+}
+
+/** For tests: forget the cached secret. */
+export function resetSessionSecret(): void {
+  secret = null;
+}
+
+async function request<T>(method: string, url: string, body?: unknown, retried = false): Promise<T> {
+  const changes = method !== 'GET';
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (changes) headers[USER_SECRET_HEADER] = await sessionSecret(retried);
   let res: Response;
   try {
     res = await fetch(url, {
       method,
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
+  }
+  if (res.status === 401 && changes && !retried) {
+    // The server restarted and issued a new secret: fetch it and send the change once more.
+    let code = '';
+    try {
+      code = ((await res.clone().json()) as ApiErrorBody).error.code;
+    } catch {
+      /* not our error shape */
+    }
+    if (code === 'bad_secret') return request<T>(method, url, body, true);
   }
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
@@ -62,6 +110,8 @@ export const api = {
   updateAgent: (id: string, patch: UpdateAgentRequest) => request<UpdateAgentResponse>('PATCH', `/api/agents/${id}`, patch),
   sendMessage: (id: string, text: string) => request<SendMessageResponse>('POST', `/api/agents/${id}/messages`, { text }),
   pauseAll: () => request<PauseAllResponse>('POST', '/api/agents/pause-all'),
+  /** Ends a pause-all without sending a message. */
+  resume: () => request<ResumeResponse>('POST', '/api/agents/resume'),
   stop: (id: string) => request<AgentSummary>('POST', `/api/agents/${id}/stop`),
   /** `before`: the newest `limit` items below that seq. `after`: items above that seq (catch-up). */
   transcript: (id: string, q: { before?: number; after?: number; limit?: number }) => {
@@ -75,6 +125,9 @@ export const api = {
   updateSettings: (patch: UpdateSettingsRequest) => request<Settings>('PATCH', '/api/settings', patch),
   usage: () => request<UsageSummary>('GET', '/api/usage'),
   inbox: (status?: InboxStatus) => request<InboxItem[]>('GET', status ? `/api/inbox?status=${status}` : '/api/inbox'),
+  /** Pending items and the last handled ones: what the websocket sends on connect. */
+  inboxSnapshot: () => request<InboxItem[]>('GET', '/api/inbox?snapshot=1'),
+  retryDelivery: (id: string) => request<ResolveInboxResponse>('POST', `/api/inbox/${id}/retry-delivery`),
   resolveInbox: (id: string, decision: InboxDecision, comment: string | null) =>
     request<ResolveInboxResponse>('POST', `/api/inbox/${id}/resolve`, { decision, ...(comment ? { comment } : {}) }),
 };

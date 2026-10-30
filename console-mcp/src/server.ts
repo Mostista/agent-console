@@ -24,7 +24,7 @@ const str = { type: 'string' } as const;
 export const TOOLS: Tool[] = [
   {
     name: 'milestones',
-    description: 'Set or advance your 3-7 progress milestones.',
+    description: 'Set or advance your 3-7 progress milestones. Indexes start at 0 (done:0 marks the first).',
     inputSchema: {
       type: 'object',
       properties: { set: { type: 'array', items: str }, done: { type: 'integer' }, current: { type: 'integer' } },

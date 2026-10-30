@@ -14,7 +14,20 @@ const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
   createdAt: '2026-01-01T10:00:00.000Z',
   resolvedAt: null,
   blocking: false,
+  agentSays: null,
+  longInput: false,
+  deliveryFailed: false,
   ...over,
+});
+
+describe('failed deliveries', () => {
+  it('count as waiting for the user, and read "Delivery failed" instead of Accepted', () => {
+    const failed = item('f', { status: 'accepted', resolvedAt: '2026-01-01T10:01:00.000Z', deliveryFailed: true });
+    expect(pendingItems([failed]).map((i) => i.id)).toEqual(['f']);
+    expect(handledItems([failed])).toEqual([]);
+    expect(pendingCounts([failed])).toEqual({ a1: 1 });
+    expect(statusTag(failed)).toEqual({ label: 'Delivery failed', tone: 'no' });
+  });
 });
 
 describe('inbox ordering and counts', () => {

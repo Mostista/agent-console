@@ -23,6 +23,7 @@
  *    with "[request from <name>]" and "[message from <name>]".
  *  - GET /api/inbox answers InboxItem[] (?status=pending filters); POST /api/inbox/:id/resolve takes { decision, comment }.
  *    Stored outcomes: accepted / vetoed / approved / denied.
+ *  - Every change (POST/PATCH) carries the UI secret in x-console-secret; it comes from GET <web origin>/api/session.
  *  - PATCH /api/settings takes { permissionMode }. The CLI name for "Default" is "manual" (PermissionMode in shared).
  *  - Console tools are named mcp__console__<tool>: milestones { set: string[] } then { done: index };
  *    request { title, kind, detail }; message { to, text }.
@@ -89,10 +90,24 @@ const results: Result[] = [];
 let team: Team | null = null;
 
 // ---- REST ----
+let secret: string | null = null;
+
+/** The per-run UI secret, fetched like the web app does: through the web origin (the Vite proxy), the only place it is served. */
+async function uiSecret(): Promise<string> {
+  if (secret === null) {
+    const res = await fetch(`${WEB}/api/session`);
+    if (!res.ok) throw new Error(`GET ${WEB}/api/session -> ${res.status} (is the web app running on ${WEB}?)`);
+    secret = ((await res.json()) as { secret: string }).secret;
+  }
+  return secret;
+}
+
 async function api<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = body === undefined ? {} : { 'content-type': 'application/json' };
+  if (method !== 'GET') headers['x-console-secret'] = await uiSecret();
   const res = await fetch(`${API}${path}`, {
     method,
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${await res.text()}`);
