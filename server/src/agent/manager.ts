@@ -686,7 +686,7 @@ export class AgentManager {
     const role = effectiveRolePrompt(rt.config);
     if (!this.opts.mcpServer) return role;
     const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
-    return composePrompt(role, boss?.config.name ?? null, this.getSettings().messagePolicy);
+    return composePrompt(role, boss?.config.name ?? null);
   }
 
   /**

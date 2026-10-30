@@ -35,15 +35,15 @@ describe('messageDenial', () => {
   const allowed: Record<Policy, Record<string, string[]>> = {
     anyone: Object.fromEntries(people.map((p) => [p.id, people.filter((q) => q.id !== p.id).map((q) => q.id)])),
     team: {
-      o1: ['w1', 'w2', 'r1', 'n1'], // its own team only
-      o2: ['w3'],
-      w1: ['o1', 'w2', 'r1', 'n1'], // boss + siblings
+      o1: ['o2', 'w1', 'w2', 'r1', 'n1'], // its own team, other orchestrators, reviewers
+      o2: ['o1', 'w3', 'r1'],
+      w1: ['o1', 'w2', 'r1', 'n1'], // boss + siblings + reviewers
       w2: ['o1', 'w1', 'r1', 'n1'],
-      w3: ['o2'],
-      w4: [],
-      r1: people.filter((q) => q.id !== 'r1').map((q) => q.id), // reviewers keep messaging anyone
+      w3: ['o2', 'r1'],
+      w4: ['r1'],
+      r1: people.filter((q) => q.id !== 'r1').map((q) => q.id), // reviewers message anyone
       n1: ['o1', 'w1', 'w2', 'r1'],
-      w5: [],
+      w5: ['r1'],
     },
     orchestrator: {
       o1: ['w1', 'w2', 'r1', 'n1'],
