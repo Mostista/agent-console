@@ -88,6 +88,7 @@
   padding-top: 1px;
 }
 .n-name {
+  display: block; /* a span would ignore the ellipsis: a long name must be cut inside the card */
   font-size: var(--fs-md);
   font-weight: 500;
   line-height: 18px;
@@ -231,11 +232,29 @@
 .zoom {
   position: absolute;
   left: 0;
-  bottom: 0;
+  bottom: var(--graph-bottom, 0px);
   z-index: 5;
   display: flex;
   align-items: center;
+  gap: 14px;
   padding: 0 12px 12px;
+}
+.legend {
+  display: flex;
+  gap: 14px;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+  align-items: center;
+  white-space: nowrap;
+}
+.legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.legend svg {
+  width: 24px;
+  height: 8px;
 }
 .zgroup {
   display: flex;
