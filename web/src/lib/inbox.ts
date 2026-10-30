@@ -89,6 +89,13 @@ const STATUS_LABEL: Record<InboxStatus, string> = {
   expired: 'Expired',
 };
 
+const ANSWER_STATUS: Record<InboxDecision, InboxStatus> = { accept: 'accepted', veto: 'vetoed', approve: 'approved', deny: 'denied' };
+
+/** The status an answer will have once the server confirms it. Lets a card show the answer before the server replies. */
+export function answeredStatus(decision: InboxDecision): InboxStatus {
+  return ANSWER_STATUS[decision];
+}
+
 /** Tag on a handled item. System notes read "Note" (they are stored as expired because nothing can be answered). */
 export function statusTag(item: Pick<InboxItem, 'status' | 'kind'>): { label: string; tone: 'ok' | 'no' | 'muted' } {
   if (item.kind === 'system') return { label: 'Note', tone: 'muted' };
