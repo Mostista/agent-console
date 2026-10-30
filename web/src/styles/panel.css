@@ -6,7 +6,8 @@
   top: 0;
   right: 0;
   bottom: 0;
-  width: var(--w-panel);
+  /* --panel-width is set by AgentPanel from the saved, window-clamped size */
+  width: var(--panel-width, var(--w-panel));
   display: flex;
   flex-direction: column;
   background: var(--panel);
@@ -33,6 +34,86 @@
   min-height: 0;
   min-width: 0;
 }
+
+/* drag handle on the slide-over's left edge (not in the mockup: a 2px --border-hi line on hover, --accent while dragging) */
+.p-resize {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.p-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.p-resize:hover::after,
+.p-resize:focus-visible::after {
+  background: var(--border-hi);
+}
+body[data-resizing='col-resize'] .p-resize::after {
+  background: var(--accent);
+}
+.p-resize:focus-visible {
+  outline: 0;
+}
+
+/* header + context meter: height set by the splitter below it */
+.p-top {
+  flex: none;
+  overflow: hidden;
+}
+/* compact: tighter header, no "reports to" line, so the chat gets the room */
+.p-top.compact .p-head {
+  padding-top: var(--sp-4);
+  padding-bottom: var(--sp-2);
+}
+.p-top.compact .p-reports {
+  display: none;
+}
+.p-top.compact .ctx {
+  padding-bottom: 0;
+}
+/* horizontal splitter between the header and the tabs; it straddles the edge without taking layout space */
+.p-split {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  height: 8px;
+  margin: -5px 0 -3px;
+  cursor: row-resize;
+  touch-action: none;
+}
+.p-split::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 4px;
+  height: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.p-split:hover::after,
+.p-split:focus-visible::after {
+  background: var(--border-hi);
+}
+body[data-resizing='row-resize'] .p-split::after {
+  background: var(--accent);
+}
+.p-split:focus-visible {
+  outline: 0;
+}
+
 /* the agent's own tab: wider column, same component */
 .agent-panel.is-tab {
   justify-self: center;
@@ -339,6 +420,20 @@
   background: var(--text);
   opacity: 0.8;
   animation: blink 1.1s steps(1, end) infinite;
+}
+
+/* a message from another agent: about six lines, faded, with Expand / Collapse (specificity beats inbox.css, which loads later) */
+.msg.note .note-card .note-text.is-clamp {
+  overflow: hidden;
+}
+.msg.note .note-card .note-text.is-clamp.folded {
+  max-height: calc(var(--note-lines, 6) * 1.5em);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+}
+.link-btn.note-more {
+  margin: var(--sp-2) 0 calc(-1 * var(--sp-1)) calc(-1 * var(--sp-3));
+  font-size: var(--fs-xs2);
 }
 
 /* markdown */

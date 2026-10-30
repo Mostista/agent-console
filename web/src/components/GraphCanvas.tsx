@@ -14,6 +14,7 @@ import '@xyflow/react/dist/base.css';
 import { isBusy, present } from '../lib/agentView';
 import { formatTokens, shortModel } from '../lib/format';
 import { hasBlockingPending } from '../lib/inbox';
+import { effectivePanelWidth, useLayoutPrefs } from '../lib/layoutPrefs';
 import { NODE_H, NODE_W, freeSpotNextTo, layoutPositions, loadPositions, savePositions, type Positions } from '../lib/graphLayout';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
@@ -90,8 +91,8 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
 
 const NODE_TYPES = { agent: AgentNode };
 const FIT = { padding: 0.35, maxZoom: 1, duration: 220 } as const;
-/** The slide-over is 520px wide and sits over the 340px inbox, so it covers only this much of the canvas. */
-const PANEL_OVER_CANVAS = 520 - 340;
+/** The slide-over sits over the 340px inbox, so it covers only its width minus that much of the canvas. */
+const INBOX_W = 340;
 
 /** Zoom controls bottom-left, as in the mockup: out, percent (click: 100%), in, fit. */
 function ZoomControls() {
@@ -255,12 +256,13 @@ function Flow({ ids }: { ids: string[] }) {
   const onNodeDragStop = useCallback(() => savePositions(manualRef.current), []);
 
   // Opening the slide-over covers the inbox and the right edge of the canvas: slide the view left so the chosen card stays visible.
-  useEffect(() => {
+  const reveal = useCallback(() => {
     if (!panel || !wrap.current) return;
     const node = rf.getNode(panel);
     if (!node) return;
     const { x, y, zoom } = rf.getViewport();
-    const visibleW = wrap.current.clientWidth - PANEL_OVER_CANVAS;
+    // The panel's width is the user's (resizable); it covers the inbox first, then this much of the canvas.
+    const visibleW = wrap.current.clientWidth - Math.max(0, effectivePanelWidth() - INBOX_W);
     if (visibleW < NODE_W) return;
     const right = (node.position.x + NODE_W) * zoom + x;
     const left = node.position.x * zoom + x;
@@ -268,9 +270,27 @@ function Flow({ ids }: { ids: string[] }) {
     if (right > visibleW - margin) void rf.setViewport({ x: x - (right - (visibleW - margin)), y, zoom }, { duration: 220 });
     else if (left < margin) void rf.setViewport({ x: x + (margin - left), y, zoom }, { duration: 220 });
   }, [panel, rf]);
+  useEffect(reveal, [reveal]);
+  // After the user resizes the panel, check again once the dragging settles.
+  const panelPref = useLayoutPrefs().panelW;
+  useEffect(() => {
+    const t = setTimeout(reveal, 150);
+    return () => clearTimeout(t);
+  }, [panelPref, reveal]);
+
+  // Double-click on empty graph space closes the side panel (the agent's tab stays) and shows the whole graph.
+  // React Flow has no pane double-click event; nodes, the zoom controls and menus are excluded by their elements.
+  const onWrapDoubleClick = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      const el = e.target as Element | null;
+      if (!el || !el.closest('.react-flow__pane') || el.closest('.react-flow__node, .react-flow__nodesselection, .zoom')) return;
+      if (useStore.getState().panel !== null) setPanel(null);
+    },
+    [setPanel],
+  );
 
   return (
-    <div className="rf-wrap" ref={wrap}>
+    <div className="rf-wrap" ref={wrap} onDoubleClick={onWrapDoubleClick}>
       <ReactFlow
         nodes={nodes}
         edges={[]}

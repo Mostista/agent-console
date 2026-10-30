@@ -251,6 +251,13 @@ The lead resolves entries and updates the mockup.
 - Options I see: show held messages as a count badge on the node.
 - Status: open
 
+### Resizable panel, header splitter, clamped agent messages
+- Phase / file: phase 3 fix / AgentPanel.tsx, panel.css, ChatItems.tsx
+- What the mockup doesn't cover: A drag handle on the slide-over's left edge, a splitter between the header and the tabs, and a folded long message.
+- What I did meanwhile (closest mockup pattern): Both handles are invisible 2px lines that show in --border-hi on hover and focus and turn --accent while dragging (a vertical one on the panel's left edge, a horizontal one under the context meter); double-click resets, arrow keys nudge. The header has three stops it snaps to: header only, header + context bar (the new default, so the chat is taller), and everything. Below "everything" the header uses tighter padding and hides the "Reports to" line. With the header-only stop the context meter is not visible at all. A message from another agent is cut at 6 lines with a fade to --bg and a muted "Expand" / "Collapse" link-btn under it.
+- Options I see: a thin context bar under the header at the header-only stop; a visible grip on the handles.
+- Status: open
+
 ## Resolved
 
 (none yet)
