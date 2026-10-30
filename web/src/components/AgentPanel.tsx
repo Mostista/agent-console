@@ -10,12 +10,15 @@ import {
   TOP_H_MIN,
   clampPanelWidth,
   clampTopHeight,
+  fitWidths,
+  inboxFootprint,
   isCompactTop,
   maxPanelWidth,
   setLayoutPrefs,
   snapTopHeight,
   stepTopHeight,
   useLayoutPrefs,
+  useViewportWidth,
 } from '../lib/layoutPrefs';
 import { beginDrag } from '../lib/dragResize';
 import { roleName } from '../lib/models';
@@ -61,18 +64,18 @@ function ContextMeter({ agent }: { agent: AgentSummary }) {
   );
 }
 
-/** Drag handle on the slide-over's left edge. Double-click (or Home) resets the width; arrow keys nudge it. */
-function WidthHandle({ width, vw }: { width: number; vw: number }) {
+/** Drag handle on the slide-over's left edge. Double-click (or Home) resets the width; arrow keys nudge it. `inboxW` is the room the expanded inbox takes beside it. */
+function WidthHandle({ width, vw, inboxW }: { width: number; vw: number; inboxW: number }) {
   const onPointerDown = (e: ReactPointerEvent) => {
     const start = width;
     beginDrag(
       e,
       'col-resize',
-      (dx) => setLayoutPrefs({ panelW: clampPanelWidth(start - dx, window.innerWidth) }, { persist: false }),
+      (dx) => setLayoutPrefs({ panelW: clampPanelWidth(start - dx, vw, inboxW) }, { persist: false }),
       () => setLayoutPrefs({}),
     );
   };
-  const nudge = (to: number) => setLayoutPrefs({ panelW: clampPanelWidth(to, window.innerWidth) });
+  const nudge = (to: number) => setLayoutPrefs({ panelW: clampPanelWidth(to, vw, inboxW) });
   const onKeyDown = (e: ReactKeyboardEvent) => {
     const step = e.shiftKey ? 80 : 20;
     if (e.key === 'ArrowLeft') nudge(width + step);
@@ -87,8 +90,8 @@ function WidthHandle({ width, vw }: { width: number; vw: number }) {
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize panel (double-click to reset)"
-      aria-valuemin={clampPanelWidth(0, vw)}
-      aria-valuemax={maxPanelWidth(vw)}
+      aria-valuemin={clampPanelWidth(0, vw, inboxW)}
+      aria-valuemax={maxPanelWidth(vw, inboxW)}
       aria-valuenow={width}
       tabIndex={0}
       title="Drag to resize · double-click to reset"
@@ -139,13 +142,12 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
   const [tab, setTab] = useState<PaneTab>('chat');
   const prefs = useLayoutPrefs();
   const topRef = useRef<HTMLDivElement>(null);
-  const [vw, setVw] = useState(() => window.innerWidth);
-  useEffect(() => {
-    const onResize = () => setVw(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-  const width = clampPanelWidth(prefs.panelW, vw);
+  const vw = useViewportWidth();
+  // The slide-over and an expanded inbox share the window: together they always leave a usable strip of graph.
+  const inboxExpanded = useStore((s) => !s.inboxCollapsed);
+  const fit = fitWidths({ vw, panelW: prefs.panelW, inboxW: prefs.inboxW, panelOpen: true, inboxExpanded });
+  const width = fit.panel;
+  const inboxTakes = inboxFootprint(fit.inbox, inboxExpanded);
   const topH = clampTopHeight(prefs.topH);
   const full = topH >= TOP_H_FULL;
   const slideOpen = useStore((s) => s.panel !== null);
@@ -186,7 +188,7 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
 
   return (
     <div className={`agent-panel is-${variant}`}>
-      {variant === 'slide' && <WidthHandle width={width} vw={vw} />}
+      {variant === 'slide' && <WidthHandle width={width} vw={vw} inboxW={inboxTakes} />}
       <div className={`p-top${isCompactTop(topH) ? ' compact' : ''}`} ref={topRef} style={full ? undefined : { height: topH }}>
         <div className="p-head">
           <Sprite sprite={agent.config.sprite} size={32} working={busy} idle={!busy} />

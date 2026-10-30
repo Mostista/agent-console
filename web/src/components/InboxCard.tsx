@@ -7,6 +7,28 @@ import { useStore } from '../state/store';
 import { Icon } from './Icon';
 import { Sprite } from './Sprite';
 
+/** The small "i" after an agent-written purpose: whose words these are, said quietly. */
+function InfoGlyph({ text }: { text: string }) {
+  return (
+    <span className="c-info" role="img" tabIndex={0} aria-label={text} title={text}>
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="6" />
+        <path d="M8 7.2v3.6" />
+        <circle cx="8" cy="4.9" r=".5" />
+      </svg>
+    </span>
+  );
+}
+
+/** A speech bubble: "add a comment" without the words. */
+function CommentGlyph() {
+  return (
+    <svg className="ico" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3 3.5h10a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-.5.5H7.5L5 13v-2.5H3a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5z" />
+    </svg>
+  );
+}
+
 interface Props {
   item: InboxItem;
   /** "inbox": the right column (sprite, name and verb on the head). "panel": the agent's Requests tab (the agent is already known). */
@@ -107,25 +129,31 @@ export function InboxCard({ item, where }: Props) {
       {where === 'inbox' ? (
         <div className="c-head">
           {agent ? <Sprite sprite={agent.config.sprite} size={32} working={isBusy(agent.status.state)} idle={!isBusy(agent.status.state)} /> : <span className="sw s32" />}
-          <span className="c-who">{name}</span>
-          <span className={`c-verb${item.blocking ? ' amb' : ''}`}>{kindVerb(item)}</span>
+          {/* The name has priority: it wraps (at the hyphens) before it is cut, and the verb drops below it when there is no room beside it. */}
+          <span className="c-id" title={name}>
+            <span className="c-who">{name}</span> <span className={`c-verb${item.blocking ? ' amb' : ''}`}>{kindVerb(item)}</span>
+          </span>
           <span className="c-time">{relativeTime(item.createdAt, now)}</span>
         </div>
       ) : (
         <div className="c-head">
-          <span className="c-who">{item.blocking ? 'Needs approval' : kindNoun(item)}</span>
+          <span className="c-id">
+            <span className={`c-who${item.blocking ? ' amb' : ''}`}>{item.blocking ? 'Needs approval' : kindNoun(item)}</span>
+          </span>
           <span className="c-time">{relativeTime(item.createdAt, now)}</span>
         </div>
       )}
       {item.tool ? (
         <>
-          {/* Purpose first: what the command is for. The label says whose words these are; the tool stays visible. */}
-          <div className="c-tool">
+          {/* Purpose first: what the command is for, with the tool in front. The "i" says whose words these are. */}
+          <div className="c-title c-purpose-row">
             <span className="tool-pill">{item.tool}</span>
-            <span className="c-says-l">{purpose.byAgent ? "agent's description" : 'summary of the command'}</span>
-          </div>
-          <div className="c-title c-purpose" data-purpose={purpose.byAgent ? 'agent' : 'derived'}>
-            {purpose.text}
+            <span className="c-purpose" data-purpose={purpose.byAgent ? 'agent' : 'derived'}>
+              {purpose.text}
+            </span>
+            {/* word joiner: the glyph never wraps onto a line of its own */}
+            {'\u2060'}
+            <InfoGlyph text={purpose.byAgent ? 'Written by the agent. Check the command before approving.' : 'Summary of the command'} />
           </div>
           {item.longInput && (
             <div className="c-long" role="alert">
@@ -153,18 +181,6 @@ export function InboxCard({ item, where }: Props) {
           {item.detail && <p className="c-why">{item.detail}</p>}
         </>
       )}
-      <div className="c-note">
-        <span className={`sdot ${item.blocking ? 'wait' : 'work'}`} />
-        {item.blocking ? `${name} is waiting for this` : `${name} keeps working while you decide`}
-      </div>
-      <button type="button" className="link-btn add-c" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {open ? '− remove comment' : '+ add comment'}
-      </button>
-      {open && (
-        <div className="c-comment">
-          <textarea value={draft} placeholder={`Add a note for ${name}`} aria-label={`Comment for ${name}`} autoFocus onChange={(e) => setDraft(e.target.value)} />
-        </div>
-      )}
       {error && (
         <div className="c-err" role="alert">
           {error}
@@ -177,7 +193,22 @@ export function InboxCard({ item, where }: Props) {
         <button type="button" className="btn ghost" disabled={busy !== null} aria-busy={busy === secondary.decision} onClick={() => void answer(secondary.decision)}>
           {secondary.label}
         </button>
+        <button
+          type="button"
+          className={`icon-btn add-c${open ? ' on' : ''}`}
+          aria-expanded={open}
+          aria-label={open ? 'Remove comment' : 'Add comment'}
+          title={open ? 'Remove comment' : 'Add comment'}
+          onClick={() => setOpen((o) => !o)}
+        >
+          <CommentGlyph />
+        </button>
       </div>
+      {open && (
+        <div className="c-comment">
+          <textarea value={draft} placeholder={`Add a note for ${name}`} aria-label={`Comment for ${name}`} autoFocus onChange={(e) => setDraft(e.target.value)} />
+        </div>
+      )}
     </article>
   );
 }

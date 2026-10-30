@@ -8,6 +8,7 @@
 import MarkdownIt, { type Env, type StateCore, type Token } from 'markdown-it';
 import { highlightCode } from './highlight';
 import { findPathsInText, isImagePath, matchAbsoluteAt, pathFromCode, pathFromHref, pathToFileUrl } from './paths';
+import { htmlWithBreaks, htmlWithBreaksInLongWords } from './pathBreaks';
 
 export interface MdEnv {
   /** Folder that relative paths are resolved against (the agent's working folder). */
@@ -91,6 +92,10 @@ md.core.ruler.after('text_join', 'filelinks', (state) => {
       t.content = content;
       return t;
     };
+    const textWithBreaks = (content: string): Token => {
+      const broken = htmlWithBreaksInLongWords(content, esc);
+      return broken === null ? mkText(content) : html(state, broken);
+    };
     for (const child of block.children) {
       switch (child.type) {
         case 'link_open': {
@@ -118,7 +123,7 @@ md.core.ruler.after('text_join', 'filelinks', (state) => {
           if (depth === 0 && ref) {
             env.hasPaths = true;
             noteImage(env, ref.path);
-            out.push(html(state, flOpen(ref.path, ref.dir)), mkText(child.content), html(state, flClose(ref.path)));
+            out.push(html(state, flOpen(ref.path, ref.dir)), html(state, htmlWithBreaks(child.content, esc)), html(state, flClose(ref.path)));
           } else {
             out.push(mkText(child.content));
           }
@@ -129,27 +134,34 @@ md.core.ruler.after('text_join', 'filelinks', (state) => {
           if (ref) {
             env.hasPaths = true;
             noteImage(env, ref.path);
-            out.push(html(state, flOpen(ref.path, ref.dir, ' fl-code')), child, html(state, flClose(ref.path)));
+            out.push(html(state, flOpen(ref.path, ref.dir, ' fl-code')), html(state, `<code>${htmlWithBreaks(child.content, esc)}</code>`), html(state, flClose(ref.path)));
           } else {
             out.push(child);
           }
           break;
         }
         case 'text': {
+          // Text inside a link to a file: it may wrap after a separator, never inside a word.
+          if (depth > 0 && open[open.length - 1]) {
+            out.push(html(state, htmlWithBreaks(child.content, esc)));
+            break;
+          }
           const found = depth === 0 ? findPathsInText(child.content, base) : [];
           if (found.length === 0) {
-            out.push(child);
+            // A long path-like word that is not a link (e.g. a path with spaces cut off): same wrapping, only for those words.
+            const broken = depth === 0 ? htmlWithBreaksInLongWords(child.content, esc) : null;
+            out.push(broken === null ? child : html(state, broken));
             break;
           }
           let at = 0;
           for (const f of found) {
-            if (f.start > at) out.push(mkText(child.content.slice(at, f.start)));
+            if (f.start > at) out.push(textWithBreaks(child.content.slice(at, f.start)));
             env.hasPaths = true;
             noteImage(env, f.path);
-            out.push(html(state, flOpen(f.path, f.dir)), mkText(f.raw), html(state, flClose(f.path)));
+            out.push(html(state, flOpen(f.path, f.dir)), html(state, htmlWithBreaks(f.raw, esc)), html(state, flClose(f.path)));
             at = f.end;
           }
-          if (at < child.content.length) out.push(mkText(child.content.slice(at)));
+          if (at < child.content.length) out.push(textWithBreaks(child.content.slice(at)));
           break;
         }
         default:
@@ -200,8 +212,9 @@ md.renderer.rules.fence = (tokens, idx) => {
 };
 md.renderer.rules.code_block = md.renderer.rules.fence;
 
-md.renderer.rules.table_open = () => '<div class="tbl"><table>\n';
-md.renderer.rules.table_close = () => '</table></div>\n';
+// .tbl is the box (border, edge fades); .tbl-s inside it is what scrolls sideways.
+md.renderer.rules.table_open = () => '<div class="tbl"><div class="tbl-s"><table>\n';
+md.renderer.rules.table_close = () => '</table></div></div>\n';
 
 export interface Rendered {
   html: string;
