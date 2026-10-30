@@ -4,7 +4,10 @@ import {
   addPending,
   applyDeltas,
   buildTimeline,
+  agentText,
   clipOutput,
+  imageFromBlock,
+  imagesOf,
   emptyTranscript,
   isClampedNote,
   overflowsLines,
@@ -261,5 +264,84 @@ describe('clamping long messages from other agents', () => {
     expect(overflowsLines(Number.NaN, 18)).toBe(false);
     expect(overflowsLines(500, 0)).toBe(false);
     expect(overflowsLines(500, Number.NaN)).toBe(false);
+  });
+});
+
+describe('queued messages (sent while the agent works)', () => {
+  const label = (tl: ReturnType<typeof buildTimeline>) => tl.map((e) => (e.type === 'user' ? `user:${e.text}:${e.pending ? 'queued' : 'sent'}` : e.type));
+
+  it('shows each one at once after the live turn, and each replay turns exactly one into a normal message', () => {
+    let s = fresh();
+    s = mergeItems(s, [user('start', -120_000), text('m1', 0, 'on it')]);
+    s = addPending(s, { ...pendingMsg('second', 1000), queued: true });
+    s = addPending(s, { ...pendingMsg('third', 2000), queued: true });
+    expect(label(buildTimeline(s))).toEqual(['user:start:sent', 'agent', 'user:second:queued', 'user:third:queued']);
+    // the turn ends, the CLI starts the next one and replays the first queued message
+    s = mergeItems(s, [turnEnd(), user('second', 5000)]);
+    expect(label(buildTimeline(s))).toEqual(['user:start:sent', 'agent', 'divider', 'user:second:sent', 'user:third:queued']);
+  });
+
+  it('keeps a queued message dimmed (pending) until its own echo, even when another message echoes first', () => {
+    let s = fresh();
+    s = addPending(s, { ...pendingMsg('a', 0), queued: true });
+    s = addPending(s, { ...pendingMsg('b', 100), queued: true });
+    s = mergeItems(s, [user('b', 5000)]);
+    expect(s.pending.map((p) => p.text)).toEqual(['a']);
+  });
+});
+
+describe('images in messages and tool results', () => {
+  const png = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } };
+
+  it('reads base64 and file image blocks from `images` or `content`, and ignores everything else', () => {
+    const item = { kind: 'user_message', seq: 1, ts: ts(), text: 'look', content: [{ type: 'text', text: 'look' }, png, { type: 'image', source: { type: 'file', path: 'C:\\x\\a.png' } }] };
+    expect(imagesOf(item)).toEqual([
+      { kind: 'data', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+      { kind: 'file', path: 'C:\\x\\a.png' },
+    ]);
+    expect(imagesOf({ images: [png] })).toHaveLength(1);
+    expect(imagesOf({ text: 'plain' })).toEqual([]);
+    expect(imagesOf(null)).toEqual([]);
+  });
+
+  it('refuses anything that is not a plain raster image', () => {
+    expect(imageFromBlock({ type: 'image', source: { type: 'base64', media_type: 'image/svg+xml', data: 'AAAA' } })).toBeNull();
+    expect(imageFromBlock({ type: 'image', source: { type: 'base64', media_type: 'text/html', data: 'AAAA' } })).toBeNull();
+    expect(imageFromBlock({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA" onerror="x' } })).toBeNull();
+    expect(imageFromBlock({ type: 'image', source: { type: 'url', url: 'https://evil.example/x.png' } })).toBeNull();
+    expect(imageFromBlock({ type: 'image', source: { type: 'file', path: '' } })).toBeNull();
+    expect(imageFromBlock({ type: 'text', text: 'x' })).toBeNull();
+  });
+
+  it('returns the same array for the same item, so memoized messages do not re-render', () => {
+    const item = { images: [png] };
+    expect(imagesOf(item)).toBe(imagesOf(item));
+    expect(imagesOf({})).toBe(imagesOf({ a: 1 }));
+  });
+
+  it('puts user images on the user entry, tool result images on the tool block, and pending images on the pending entry', () => {
+    let s = fresh();
+    const u = { ...user('see this'), images: [png] } as unknown as TranscriptItem;
+    const r = { ...result('t1', ''), images: [png] } as unknown as TranscriptItem;
+    s = mergeItems(s, [u, call('t1', 'Read', { file_path: 'a.png' }), r]);
+    s = addPending(s, { ...pendingMsg('later'), images: imagesOf({ images: [png] }) });
+    const tl = buildTimeline(s);
+    expect(tl[0]).toMatchObject({ type: 'user', images: [{ kind: 'data' }] });
+    const agentEntry = tl[1]!;
+    expect(agentEntry.type === 'agent' && agentEntry.blocks[0]).toMatchObject({ type: 'tool', images: [{ kind: 'data' }] });
+    expect(tl[2]).toMatchObject({ type: 'user', pending: { localId: 'l-later' }, images: [{ kind: 'data' }] });
+  });
+
+  it('gives messages without images the shared empty list', () => {
+    const s = mergeItems(fresh(), [user('hi'), call('t1'), result('t1')]);
+    expect(buildTimeline(s)[0]).toMatchObject({ images: [] });
+  });
+});
+
+describe('agentText (the copy button)', () => {
+  it('joins the text blocks of a turn and skips thinking, tools and errors', () => {
+    const s = mergeItems(fresh(), [thinking('m1', 0, 'hmm'), text('m1', 1, 'First part.'), call('t1'), result('t1'), text('m2', 0, 'Second part.')]);
+    const a = buildTimeline(s)[0]!;
+    expect(a.type === 'agent' && agentText(a.blocks)).toBe('First part.\n\nSecond part.');
   });
 });
