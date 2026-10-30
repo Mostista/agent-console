@@ -128,8 +128,10 @@ export function parseResolve(body: unknown): { decision: InboxDecision; comment:
   return { decision, comment: typeof b.comment === 'string' && b.comment.trim() !== '' ? b.comment.trim().slice(0, 2000) : null };
 }
 
-export function parseInboxQuery(query: unknown): { status?: InboxStatus } {
+export function parseInboxQuery(query: unknown): { status?: InboxStatus; snapshot?: boolean } {
   const q = (typeof query === 'object' && query !== null ? query : {}) as Record<string, unknown>;
+  // ?snapshot=1: what the websocket hello sends (pending items and the last handled ones) instead of the whole history.
+  if (q.snapshot === '1') return { snapshot: true };
   if (q.status === undefined || q.status === '') return {};
   return { status: oneOf('status', q.status, INBOX_STATUSES) };
 }

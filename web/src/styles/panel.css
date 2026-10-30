@@ -1041,6 +1041,9 @@
 .set-hint.tight {
   margin-top: 0;
 }
+.set-hint.name-err {
+  color: var(--danger);
+}
 .set-hint.warn {
   color: var(--accent);
 }

@@ -11,8 +11,7 @@ import type {
   UpdateAgentResponse,
   UsageSummary,
 } from '@console/shared';
-import { makeRuntime, until, type TestRuntime } from '../test/helpers.js';
-import { buildApp } from './app.js';
+import { buildTestApp, makeRuntime, until, type TestRuntime } from '../test/helpers.js';
 import { seedDefaultAgent } from './runtime.js';
 
 describe('app', () => {
@@ -22,7 +21,7 @@ describe('app', () => {
     process.env.LOG_LEVEL = 'silent';
     rt = makeRuntime();
     seedDefaultAgent(rt.manager);
-    app = await buildApp({ manager: rt.manager, console: rt.console, hub: rt.hub, sprites: rt.sprites });
+    app = await buildTestApp(rt);
   });
   afterAll(async () => {
     await app.close();
@@ -41,7 +40,7 @@ describe('app', () => {
 
   it('/ws sends hello, then the agent snapshot and usage', async () => {
     const received: ServerMessage[] = [];
-    const ws = await app.injectWS('/ws', {}, {
+    const ws = await app.injectWS('/ws', { headers: { host: 'localhost:80' } }, {
       onInit(socket) {
         socket.on('message', (data: Buffer) => received.push(JSON.parse(data.toString()) as ServerMessage));
       },

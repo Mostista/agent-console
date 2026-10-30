@@ -3,8 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { InboxItem, ServerMessage } from '@console/shared';
-import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
-import { buildApp } from '../app.js';
+import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { PROTOCOL_NOTE } from './protocol.js';
 import { ConsoleService } from './service.js';
 
@@ -33,7 +32,7 @@ const userTexts = (rt: TestRuntime, id: string) => rt.manager.transcript(id, 0, 
 const inboxEvents = (rt: TestRuntime) => rt.messages.filter((m): m is Extract<ServerMessage, { type: 'inbox.updated' }> => m.type === 'inbox.updated');
 
 async function appFor(rt: TestRuntime): Promise<FastifyInstance> {
-  const app = await buildApp({ manager: rt.manager, console: rt.console, hub: rt.hub, sprites: rt.sprites });
+  const app = await buildTestApp(rt);
   apps.push(app);
   return app;
 }
@@ -163,7 +162,7 @@ describe('messages between agents', () => {
       expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
       expect(svc.message(orch, { to: 'scraper', text: 'a' })).toBe('ok');
     }
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('rate limited');
+    expect(svc.message(w1, { to: 'boss', text: 'q' })).toMatch(/^blocked: /);
     expect(svc.list().some((i) => i.kind === 'system' && /back and forth/.test(i.title))).toBe(true);
     svc.noteUserMessage(orch);
     expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
@@ -195,7 +194,7 @@ describe('permission prompts (approve)', () => {
     const { rt, svc, w1 } = team();
     const { id } = svc.approveStart(w1, { tool_name: 'Bash', input: { command: 'rm -rf dist', description: 'Clear dist' } });
     const item = svc.list({ status: 'pending' })[0]!;
-    expect(item).toMatchObject({ id, agentId: w1, kind: 'approval', blocking: true, tool: 'Bash', title: 'Clear dist', detail: 'rm -rf dist' });
+    expect(item).toMatchObject({ id, agentId: w1, kind: 'approval', blocking: true, tool: 'Bash', title: 'Bash', agentSays: 'Clear dist', detail: 'rm -rf dist', longInput: false });
     expect(await svc.approveWait(w1, id, 10)).toBeNull(); // still waiting: the caller polls again
     const waiting = svc.approveWait(w1, id, 5000);
     svc.resolve(id, 'approve', null);
@@ -206,7 +205,7 @@ describe('permission prompts (approve)', () => {
   it('deny returns the message with the comment', async () => {
     const { svc, w1 } = team();
     const { id } = svc.approveStart(w1, { tool_name: 'Write', input: { file_path: '/x/y.txt' } });
-    expect(svc.list({ status: 'pending' })[0]).toMatchObject({ title: 'Wants to use Write', detail: '/x/y.txt' });
+    expect(svc.list({ status: 'pending' })[0]).toMatchObject({ title: 'Write', agentSays: null, detail: '/x/y.txt' });
     svc.resolve(id, 'deny', 'not there');
     expect(await svc.approveWait(w1, id, 1000)).toEqual({ behavior: 'deny', message: 'The user denied this action. Comment: not there' });
   });
@@ -403,7 +402,7 @@ describe('HTTP: inbox routes and token auth', () => {
       svc.message(w1, { to: 'boss', text: 'q' });
       svc.message(orch, { to: 'scraper', text: 'a' });
     }
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('rate limited');
+    expect(svc.message(w1, { to: 'boss', text: 'q' })).toMatch(/^blocked: /);
     await app.inject({ method: 'POST', url: `/api/agents/${w1}/messages`, payload: { text: 'carry on' } });
     expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
   });

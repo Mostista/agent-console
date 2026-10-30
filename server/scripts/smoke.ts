@@ -31,10 +31,17 @@ const dataDir = path.join(config.dataDir, `smoke-${new Date().toISOString().repl
 const runtime = createRuntime({ dataDir, log: (m) => console.log(`  [agent] ${m}`) });
 seedDefaultAgent(runtime.manager);
 process.env.LOG_LEVEL = 'silent';
-const app = await buildApp({ manager: runtime.manager, console: runtime.console, hub: runtime.hub, sprites: runtime.sprites });
-await app.listen({ host: config.host, port: 0 });
-const addr = app.server.address();
-const port = typeof addr === 'object' && addr ? addr.port : 0;
+// A fixed throwaway port, so the user-side Host check knows it; never the dev server's.
+const port = 4700 + Math.floor(Math.random() * 200);
+const secret = 'smoke-secret';
+const app = await buildApp({
+  manager: runtime.manager,
+  console: runtime.console,
+  hub: runtime.hub,
+  sprites: runtime.sprites,
+  auth: { secret, apiPort: port, webPort: config.webPort },
+});
+await app.listen({ host: config.host, port });
 const base = `http://127.0.0.1:${port}`;
 console.log(`server on ${base}, data dir ${dataDir}`);
 
@@ -51,7 +58,7 @@ await new Promise<void>((resolve, reject) => {
 async function api<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(base + url, {
     method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    headers: { 'x-console-secret': secret, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = (await res.json()) as T;

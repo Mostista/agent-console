@@ -85,6 +85,10 @@ interface Actions {
   updateSettings(patch: UpdateSettingsRequest): Promise<void>;
   /** Answers an inbox card. Throws the server's error message so the card can show it. */
   resolveInbox(id: string, decision: InboxDecision, comment: string | null): Promise<void>;
+  /** Hands an accepted or vetoed answer to the agent again after a failed delivery. Throws the server's error message. */
+  retryDelivery(id: string): Promise<void>;
+  /** Renames an agent. Returns the server's error message (for example a name that is taken), or null when it worked. */
+  renameAgent(id: string, name: string): Promise<string | null>;
 }
 
 function loadTabs(): { tabs: string[]; active: string } {
@@ -181,7 +185,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
 
     async boot() {
       set({ bootError: null });
-      const [agents, settings, usage, inbox] = await Promise.allSettled([api.listAgents(), api.getSettings(), api.usage(), api.inbox()]);
+      const [agents, settings, usage, inbox] = await Promise.allSettled([api.listAgents(), api.getSettings(), api.usage(), api.inboxSnapshot()]);
       if (agents.status === 'fulfilled') {
         for (const a of agents.value) upsertAgent(a);
         const known = new Set(agents.value.map((a) => a.config.id));
@@ -415,6 +419,20 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
           }),
         FLASH_MS,
       );
+    },
+
+    async retryDelivery(id) {
+      const res = await api.retryDelivery(id);
+      upsertInbox(res.item);
+    },
+
+    async renameAgent(id, name) {
+      try {
+        upsertAgent((await api.updateAgent(id, { name })).agent);
+        return null;
+      } catch (e) {
+        return errText(e);
+      }
     },
 
     async updateSettings(patch) {

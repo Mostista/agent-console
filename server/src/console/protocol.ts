@@ -3,7 +3,7 @@
  * it is sent with every request of every agent.
  */
 export const PROTOCOL_NOTE =
-  'Console tools (mcp__console__): `milestones` sets your 3-7 milestones, then mark each done as you finish it (it drives your progress bar). ' +
+  'Console tools (mcp__console__): `milestones` sets your 3-7 milestones, then mark each done as you finish it (indexes start at 0; it drives your progress bar). ' +
   '`request` asks for approval, an answer or a decision; it never blocks, so keep working: the reply arrives later as a "[console]" message. ' +
   '`message` writes to another agent by name; replies arrive as "[message from <name>]". ' +
   'Workers report to their orchestrator and message only it or fellow workers.';

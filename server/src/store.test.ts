@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { InboxItem } from '@console/shared';
 import { MIGRATIONS, Store } from './store.js';
 
 describe('Store', () => {
@@ -121,6 +122,35 @@ describe('migration 3 (roles, fallback model, fast mode)', () => {
   });
 });
 
+describe('inbox snapshot and counts', () => {
+  const item = (id: string, createdAt: string, extra: Partial<InboxItem> = {}): InboxItem => ({
+    id, agentId: 'a1', kind: 'question', title: id, detail: null, tool: null, status: 'pending', comment: null,
+    createdAt, resolvedAt: null, blocking: false, agentSays: null, longInput: false, deliveryFailed: false, ...extra,
+  });
+
+  it('returns every pending item and only the latest handled ones; counts open requests apart from permission prompts', () => {
+    const store = new Store(':memory:');
+    store.insertAgent(
+      { id: 'a1', name: 'a', role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'low', fallbackModel: null, fastMode: false, mode: 'lean', handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null },
+      '2026-01-01T00:00:00.000Z',
+    );
+    for (let i = 0; i < 8; i++) {
+      const id = `h${i}`;
+      store.insertInboxItem(item(id, `2026-01-01T00:00:0${i}.000Z`));
+      store.resolveInboxItem(id, 'accepted', null, `2026-01-02T00:00:0${i}.000Z`);
+    }
+    store.insertInboxItem(item('p1', '2026-01-03T00:00:00.000Z'));
+    store.insertInboxItem(item('p2', '2026-01-03T00:00:01.000Z', { blocking: true, kind: 'approval', tool: 'Bash' }));
+    store.insertInboxItem(item('f1', '2026-01-01T00:00:00.500Z', { status: 'accepted', resolvedAt: 'x', deliveryFailed: true }));
+    const ids = store.inboxSnapshot(3).map((i) => i.id);
+    expect(ids).toEqual(['p2', 'p1', 'h7', 'h6', 'h5', 'f1']);
+    expect(store.countPendingRequests('a1')).toBe(1); // the blocking prompt does not count
+    store.setDeliveryFailed('f1', false);
+    expect(store.getInboxItem('f1')?.deliveryFailed).toBe(false);
+    store.close();
+  });
+});
+
 describe('Store migration 4 (console-mcp, inbox)', () => {
   it('upgrades a phase-2 database in place: agents, transcript and settings survive; new tables start empty', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-store-'));
@@ -140,7 +170,7 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       db.close();
 
       const store = new Store(file);
-      expect(store.appliedMigrations().map((m) => m.id)).toEqual([1, 2, 3, 4]);
+      expect(store.appliedMigrations().map((m) => m.id)).toEqual([1, 2, 3, 4, 5]);
       const row = store.listAgents()[0]!;
       expect(row.config).toMatchObject({ id: 'a1', name: 'old', systemPrompt: 'keep me', reportsTo: null });
       expect(row.milestones).toBeNull();
@@ -152,7 +182,7 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       store.updateAgentConfig({ ...row.config, reportsTo: 'a1' });
       store.insertInboxItem({
         id: 'i1', agentId: 'a1', kind: 'question', title: 't', detail: null, tool: null, status: 'pending', comment: null,
-        createdAt: '2026-01-01T00:00:00.000Z', resolvedAt: null, blocking: false,
+        createdAt: '2026-01-01T00:00:00.000Z', resolvedAt: null, blocking: false, agentSays: null, longInput: false, deliveryFailed: false,
       });
       expect(store.resolveInboxItem('i1', 'accepted', 'yes', 'now')).toBe(true);
       expect(store.resolveInboxItem('i1', 'vetoed', null, 'later')).toBe(false); // only a pending item can be resolved

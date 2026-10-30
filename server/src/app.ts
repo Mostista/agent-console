@@ -5,12 +5,16 @@ import type {
   HealthResponse,
   PauseAllResponse,
   ResolveInboxResponse,
+  ResumeResponse,
   SendMessageResponse,
   ServerMessage,
+  SessionResponse,
   TranscriptResponse,
 } from '@console/shared';
+import { USER_SECRET_HEADER } from '@console/shared';
 import type { AgentManager } from './agent/manager.js';
 import type { ConsoleService } from './console/service.js';
+import { UserAuth, type UserAuthOptions } from './auth.js';
 import { config } from './config.js';
 import { ApiError } from './errors.js';
 import type { Hub } from './hub.js';
@@ -30,14 +34,30 @@ export interface AppDeps {
   hub: Hub;
   /** Valid sprite ids, for request validation. */
   sprites: readonly string[];
+  /** Ports and secret for the user-side API checks. Default: this server's and the web app's configured ports, random secret. */
+  auth?: UserAuthOptions;
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { manager, hub, sprites, console: consoleSvc } = deps;
+  const auth = new UserAuth(deps.auth ?? { apiPort: config.port, webPort: config.webPort });
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
   await app.register(websocket);
   app.addHook('onClose', async () => {
     await manager.shutdown();
+  });
+
+  // Everything except /api/console (the agents' own, token-checked tools) is the user's side. A request must be addressed to
+  // this server or the web app on loopback, must come from the web app's origin when the browser says where it comes from, and
+  // a change (anything but GET) must carry the per-run secret that only the web app can fetch. See auth.ts.
+  app.addHook('onRequest', async (req) => {
+    if (!auth.hostAllowed(req.headers.host)) throw new ApiError(403, 'bad_host', 'this server only answers requests addressed to localhost');
+    const origin = req.headers.origin;
+    if (origin !== undefined && !auth.originAllowed(origin)) throw new ApiError(403, 'bad_origin', 'requests from other web pages are not allowed');
+    const route = req.routeOptions?.url ?? '';
+    if (route.startsWith('/api/console/')) return; // agent tools: checked by their own token hook
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
+    if (!auth.secretOk(req.headers[USER_SECRET_HEADER])) throw new ApiError(401, 'bad_secret', 'missing or wrong console secret (reload the page)');
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
@@ -65,6 +85,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     time: new Date().toISOString(),
   }));
 
+  // The web app asks for the secret once per page load. Only answered when the request is addressed to the web app's own
+  // host (the Vite proxy forwards that Host) and a browser says it is same-origin.
+  app.get('/api/session', async (req, reply): Promise<SessionResponse> => {
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (!auth.webHostAllowed(req.headers.host) || (typeof fetchSite === 'string' && fetchSite !== 'same-origin')) {
+      throw new ApiError(403, 'bad_origin', 'the session secret is only given to the web app');
+    }
+    void reply.header('cache-control', 'no-store');
+    return { secret: auth.secret };
+  });
+
   // ---- agents ----
   app.get('/api/agents', async () => manager.listAgents());
   app.post('/api/agents', async (req, reply) => {
@@ -73,6 +104,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
   // Registered before the :id routes. Stops every working, starting or queued agent.
   app.post('/api/agents/pause-all', async (): Promise<PauseAllResponse> => manager.pauseAll());
+  // Ends a pause-all without sending a message: messages agents sent meanwhile are delivered.
+  app.post('/api/agents/resume', async (): Promise<ResumeResponse> => ({ released: manager.resume() }));
   app.get<{ Params: { id: string } }>('/api/agents/:id', async (req) => manager.getAgent(req.params.id));
   app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req) =>
     manager.updateAgent(req.params.id, parseUpdateAgent(req.body, sprites)),
@@ -90,11 +123,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   // ---- inbox ----
-  app.get('/api/inbox', async (req) => consoleSvc.list(parseInboxQuery(req.query)));
+  app.get('/api/inbox', async (req) => {
+    const q = parseInboxQuery(req.query);
+    return q.snapshot ? consoleSvc.snapshot() : consoleSvc.list(q);
+  });
   app.post<{ Params: { id: string } }>('/api/inbox/:id/resolve', async (req): Promise<ResolveInboxResponse> => {
     const { decision, comment } = parseResolve(req.body);
     return { item: consoleSvc.resolve(req.params.id, decision, comment) };
   });
+  // Tries again to hand an accepted or vetoed answer to the agent after a failed delivery.
+  app.post<{ Params: { id: string } }>('/api/inbox/:id/retry-delivery', async (req): Promise<ResolveInboxResponse> => ({
+    item: consoleSvc.retryDelivery(req.params.id),
+  }));
 
   // ---- console-mcp: the agents' tools. Every call carries the agent's id and its secret token. ----
   await app.register(async (tools) => {
@@ -132,7 +172,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const hello: ServerMessage = { type: 'hello', serverTime: new Date().toISOString(), version: config.version };
     hub.sendTo(socket, hello);
     for (const agent of manager.listAgents()) hub.sendTo(socket, { type: 'agent.updated', agent });
-    for (const item of consoleSvc.list()) hub.sendTo(socket, { type: 'inbox.updated', item });
+    // Pending items and the last handled ones only: the history can be long.
+    for (const item of consoleSvc.snapshot().reverse()) hub.sendTo(socket, { type: 'inbox.updated', item });
     hub.sendTo(socket, { type: 'usage.updated', usage: manager.usage() });
   });
 

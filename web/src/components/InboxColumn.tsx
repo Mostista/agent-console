@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { InboxItem } from '@console/shared';
-import { handledItems, relativeTime, sortNewestFirst, statusTag } from '../lib/inbox';
+import { handledItems, needsUser, relativeTime, sortNewestFirst, statusTag } from '../lib/inbox';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -44,8 +44,8 @@ export function InboxColumn() {
   const flash = useStore((s) => s.flash);
   const [open, setOpen] = useState(false);
 
-  const shown = useMemo(() => sortNewestFirst(items).filter((i) => i.status === 'pending' || flash[i.id]), [items, flash]);
-  const pending = items.filter((i) => i.status === 'pending').length;
+  const shown = useMemo(() => sortNewestFirst(items).filter((i) => needsUser(i) || flash[i.id]), [items, flash]);
+  const pending = items.filter(needsUser).length;
   const history = useMemo(() => handledItems(items).filter((i) => !flash[i.id]), [items, flash]);
 
   return (

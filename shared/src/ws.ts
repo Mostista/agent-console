@@ -3,7 +3,7 @@ import type { InboxItem } from './inbox.js';
 import type { TranscriptDelta, TranscriptItem } from './transcript.js';
 import type { UsageSummary } from './usage.js';
 
-/** Messages the server pushes to the browser over /ws. On connect: hello, then one agent.updated per agent, one inbox.updated per inbox item, then usage.updated. */
+/** Messages the server pushes to the browser over /ws. On connect: hello, then one agent.updated per agent, one inbox.updated per pending inbox item and per each of the last 50 handled ones, then usage.updated. */
 export type ServerMessage =
   | { type: 'hello'; serverTime: string; version: string }
   /** Status, context, windows, thresholds, totals, gen and queued all live in `agent.status`. */

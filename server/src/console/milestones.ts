@@ -6,7 +6,7 @@ export interface MilestoneInput {
   current?: unknown;
 }
 
-export type MilestoneResult = { ok: true; milestones: Milestones } | { ok: false; error: string };
+export type MilestoneResult = { ok: true; milestones: Milestones; warning?: string } | { ok: false; error: string };
 
 const MAX_LABEL = 80;
 
@@ -24,7 +24,8 @@ function nextOpen(count: number, done: ReadonlySet<number>, from: number): numbe
 /**
  * The `milestones` tool as a pure function.
  * - `set` replaces the list (3 to 7 labels), clears `done`, and makes item 0 current unless `current` says otherwise.
- * - `done` marks one item finished; when it was the current item, the next open item becomes current.
+ * - indexes start at 0
+ * - `done` marks one item finished (a `done` equal to the item count, a 1-based slip, is clamped to the last item with a warning); when it was the current item, the next open item becomes current.
  * - `current` moves the marker.
  * Several fields in one call apply in that order. Returns an error text instead of throwing, because the text goes back to the agent.
  */
@@ -52,18 +53,25 @@ export function applyMilestones(prev: Milestones | null, input: MilestoneInput):
     current = prev.current;
   }
 
+  let warning: string | undefined;
   if (input.done !== undefined) {
-    if (!isIndex(input.done) || input.done >= items.length) return { ok: false, error: `done must be an index 0-${items.length - 1}` };
-    done.add(input.done);
-    if (current === null || current === input.done || done.has(current)) current = nextOpen(items.length, done, input.done + 1);
+    let index = input.done;
+    if (isIndex(index) && index === items.length) {
+      // A 1-based slip ("done 5" for the fifth of five): accept it as the last item rather than failing the call.
+      index = items.length - 1;
+      warning = `indexes start at 0, so done ${items.length} is out of range; marked ${index} (the last one) instead`;
+    }
+    if (!isIndex(index) || index >= items.length) return { ok: false, error: `done must be an index 0-${items.length - 1} (indexes start at 0)` };
+    done.add(index);
+    if (current === null || current === index || done.has(current)) current = nextOpen(items.length, done, index + 1);
   }
   if (input.current !== undefined) {
-    if (!isIndex(input.current) || input.current >= items.length) return { ok: false, error: `current must be an index 0-${items.length - 1}` };
+    if (!isIndex(input.current) || input.current >= items.length) return { ok: false, error: `current must be an index 0-${items.length - 1} (indexes start at 0)` };
     current = input.current;
   }
   if (current !== null && done.has(current)) current = nextOpen(items.length, done, current);
 
-  return { ok: true, milestones: { items, done: [...done].sort((a, b) => a - b), current } };
+  return { ok: true, milestones: { items, done: [...done].sort((a, b) => a - b), current }, ...(warning ? { warning } : {}) };
 }
 
 /** "2/5" style progress for a tool reply. */

@@ -61,3 +61,16 @@ export interface PauseAllResponse {
 export interface ApiErrorBody {
   error: { code: string; message: string };
 }
+
+/** Header the web app sends on every change it makes (create, edit, stop, answer...). The value comes from GET /api/session. */
+export const USER_SECRET_HEADER = 'x-console-secret';
+
+export interface SessionResponse {
+  /** Per-run secret for the browser UI. Only served to same-origin browser requests. */
+  secret: string;
+}
+
+export interface ResumeResponse {
+  /** Messages that agents sent while everything was paused and that are now delivered. */
+  released: number;
+}
