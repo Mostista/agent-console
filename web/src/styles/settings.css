@@ -103,8 +103,23 @@ label.gs-label,
   padding: 0 6px;
   font-variant-numeric: tabular-nums;
 }
+/* On a panel the default input border (--border) barely shows: the number box uses the stronger one, and keeps it when off. */
+.txt.num {
+  background: var(--raised);
+  border-color: var(--border-hi);
+  color: var(--text);
+}
+.txt.num:hover,
+.txt.num:focus {
+  border-color: var(--muted);
+}
 .txt.num:disabled {
-  opacity: 0.45;
+  /* the row around it is already dimmed (.gs-sub.off), so no second fade here: still readable */
+  color: var(--muted);
+  cursor: default;
+}
+.txt.num:disabled:hover {
+  border-color: var(--border-hi);
 }
 .gs-folder {
   display: flex;
@@ -201,7 +216,7 @@ label.gs-label,
   color: var(--muted);
 }
 .gs-sub.off {
-  opacity: 0.45;
+  opacity: 0.7;
 }
 .gs-every {
   display: inline-flex;
@@ -291,18 +306,39 @@ label.gs-label,
   flex-direction: column;
   min-height: 100%;
 }
-.tl-chips {
+.tl-bar {
   position: sticky;
   top: 0;
   z-index: 1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-3);
-  padding: var(--sp-6) var(--sp-9);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
+/* one row that scrolls sideways when the panel is narrow, with a fade on the edge that has more */
+.tl-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--sp-3);
+  padding: var(--sp-6) var(--sp-9);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tl-chips::-webkit-scrollbar {
+  display: none;
+}
+.tl-bar.fade-r .tl-chips {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.tl-bar.fade-l .tl-chips {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px);
+  mask-image: linear-gradient(to right, transparent, #000 28px);
+}
+.tl-bar.fade-l.fade-r .tl-chips {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
 .tl-chip {
+  flex: none;
   height: 22px;
   padding: 0 10px;
   border: 1px solid var(--border);

@@ -4,6 +4,8 @@ import {
   activeAgents,
   clampLeft,
   finishClock,
+  finishFull,
+  finishWhen,
   finishedAgents,
   finishNeedsConfirm,
   formatSpan,
@@ -64,9 +66,10 @@ describe('formatting', () => {
   it('meta lines', () => {
     const now = new Date(2026, 9, 31, 20, 0);
     const i = info(new Date(2026, 9, 31, 14, 32).toISOString());
-    expect(shelfMeta(i, now)).toBe('14:32 · 180k tok');
+    expect(shelfMeta(i, now)).toBe('5 h ago · 180k tok');
     expect(reportMeta(i, now)).toBe('finished 14:32 · 42 min · 180k tok');
     expect(shelfMeta(i, new Date(2026, 10, 2, 9, 0))).toBe('31 Oct · 180k tok');
+    expect(shelfMeta({ ...i, at: 'bad' }, now)).toBe('180k tok');
     expect(reportMeta(i, new Date(2026, 10, 2, 9, 0))).toBe('finished 31 Oct 14:32 · 42 min · 180k tok');
     expect(reportMeta({ ...i, at: 'bad', tokens: 0 }, now)).toBe('finished · 42 min · 0 tok');
   });
@@ -74,6 +77,29 @@ describe('formatting', () => {
     expect(shelfTitle(3)).toBe('Completed · 3');
     expect(removeAllText(1)).toBe('Remove 1 finished agent? Their history stays saved.');
     expect(removeAllText(3)).toBe('Remove 3 finished agents? Their history stays saved.');
+  });
+});
+
+describe('finishWhen', () => {
+  const now = new Date(2026, 9, 31, 20, 0);
+  const at = (d: Date) => d.toISOString();
+  it('uses one relative wording, then a date', () => {
+    expect(finishWhen(at(new Date(2026, 9, 31, 19, 59, 40)), now)).toBe('just now');
+    expect(finishWhen(at(new Date(2026, 9, 31, 19, 48)), now)).toBe('12 min ago');
+    expect(finishWhen(at(new Date(2026, 9, 31, 19, 0)), now)).toBe('1 h ago');
+    expect(finishWhen(at(new Date(2026, 9, 31, 16, 30)), now)).toBe('3 h ago');
+    expect(finishWhen(at(new Date(2026, 9, 30, 23, 0)), now)).toBe('yesterday');
+    expect(finishWhen(at(new Date(2026, 9, 30, 1, 0)), new Date(2026, 9, 31, 0, 30))).toBe('yesterday');
+    expect(finishWhen(at(new Date(2026, 9, 29, 12, 0)), now)).toBe('29 Oct');
+    expect(finishWhen(at(new Date(2025, 11, 5, 12, 0)), now)).toBe('5 Dec 2025');
+    expect(finishWhen('nonsense', now)).toBe('');
+  });
+  it('a time slightly in the future (clock skew) reads as just now', () => {
+    expect(finishWhen(at(new Date(2026, 9, 31, 20, 5)), now)).toBe('just now');
+  });
+  it('has a full date and time for the tooltip', () => {
+    expect(finishFull(new Date(2026, 9, 31, 1, 47).toISOString())).toBe('31 Oct 2026, 01:47');
+    expect(finishFull('nonsense')).toBe('');
   });
 });
 

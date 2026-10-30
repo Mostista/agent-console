@@ -2,7 +2,8 @@ import '../styles/shelf.css';
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { removeAllFinished } from '../lib/agentActions';
-import { finishedAgents, removeAllText, shelfMeta, shelfTitle } from '../lib/shelfLogic';
+import { finishedAgents, finishFull, removeAllText, shelfMeta, shelfTitle } from '../lib/shelfLogic';
+import { useNow } from '../lib/useNow';
 import { useMenu } from '../state/menuStore';
 import { useShelf } from '../state/shelfStore';
 import { useStore } from '../state/store';
@@ -10,7 +11,7 @@ import { Icon } from './Icon';
 import { ReportPopover } from './ReportPopover';
 import { Sprite } from './Sprite';
 
-function Item({ id }: { id: string }) {
+function Item({ id, now }: { id: string; now: number }) {
   const agent = useStore((s) => s.agents[id]);
   const selected = useShelf((s) => s.report === id);
   const openReport = useShelf((s) => s.openReport);
@@ -18,6 +19,7 @@ function Item({ id }: { id: string }) {
   const openMenu = useMenu((s) => s.openMenu);
   if (!agent?.finished) return null;
   const name = agent.config.name;
+  const meta = shelfMeta(agent.finished, new Date(now));
   const onContext = (e: ReactMouseEvent) => {
     e.preventDefault();
     openMenu({ kind: 'agent', agentId: id, source: 'node', x: e.clientX, y: e.clientY });
@@ -27,16 +29,19 @@ function Item({ id }: { id: string }) {
       type="button"
       className={`fin${selected ? ' selected' : ''}`}
       data-fin={id}
-      title={name}
-      aria-label={`${name}, finished ${shelfMeta(agent.finished)}. Show report`}
+      aria-label={`${name}, finished ${meta}. Show report`}
       aria-expanded={selected}
       onClick={() => (selected ? closeReport() : openReport(id))}
       onContextMenu={onContext}
     >
       <Sprite sprite={agent.config.sprite} size={32} />
       <span className="fin-t">
-        <span className="fin-n">{name}</span>
-        <span className="fin-m">{shelfMeta(agent.finished)}</span>
+        <span className="fin-n" title={name}>
+          {name}
+        </span>
+        <span className="fin-m" title={`Finished ${finishFull(agent.finished.at)}`}>
+          {meta}
+        </span>
       </span>
       <Icon name="check" className="fin-ok" />
     </button>
@@ -104,6 +109,13 @@ export function CompletedShelf() {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [hl, setHl] = useState(false);
+  const now = useNow();
+  // More rows below the visible ones: a soft fade at the bottom of the list says "scroll".
+  const [more, setMore] = useState(false);
+  const measure = () => {
+    const el = list.current;
+    if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 2);
+  };
 
   // The "N done" row in the stats line: bring the shelf into view and flash it.
   useEffect(() => {
@@ -124,6 +136,19 @@ export function CompletedShelf() {
     if (ids.length === 0 && confirm) setConfirm(false);
   }, [ids.length, confirm, setConfirm]);
 
+  // Re-measure when the number of items or the shelf's width (and so the number of columns) changes.
+  useEffect(() => {
+    const el = list.current;
+    if (!el) {
+      setMore(false);
+      return;
+    }
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, ids.length]);
+
   if (ids.length === 0) return null;
   return (
     <div ref={root} className={`shelf${open ? ' open' : ''}${hl ? ' hl' : ''}`} id="shelf">
@@ -143,10 +168,12 @@ export function CompletedShelf() {
         {confirm && <RemoveAllConfirm count={ids.length} onDone={() => setConfirm(false)} />}
       </div>
       {open && (
-        <div ref={list} className="shelf-l" id="shelf-l">
-          {ids.map((id) => (
-            <Item key={id} id={id} />
-          ))}
+        <div className={`shelf-lw${more ? ' more' : ''}`}>
+          <div ref={list} className="shelf-l" id="shelf-l" onScroll={measure}>
+            {ids.map((id) => (
+              <Item key={id} id={id} now={now} />
+            ))}
+          </div>
         </div>
       )}
       {open && reportOpen && reportAgent?.finished && root.current && (
