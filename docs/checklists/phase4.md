@@ -4,7 +4,7 @@ Open http://127.0.0.1:5173 (if it doesn't load, run `npm run dev` in C:\agent-co
 
 ## Graph
 - [ ] The orchestrator sits on top with the researcher below it, joined by a smooth curved line. bob (no team) sits beside them.
-- [ ] Drag an agent somewhere else, reload: it stays there. The broom-style "Tidy up" button in the zoom group puts everything back.
+- [ ] Drag an agent somewhere else, reload: it stays there. The "Tidy up" button in the zoom group (bottom left; hover to see its name) puts everything back.
 - [ ] The small round knob under the orchestrator folds its team into one stacked card ("1 worker · …"); click again to unfold.
 - [ ] Zoom out below ~75%: cards switch to a compact form (sprite, name, status dot) that stays readable.
 - [ ] Ask one agent to message another (e.g. tell the orchestrator "message the researcher: hi"). The line between them turns amber with flowing dashes and a dot travels along it; it fades ~10 s later.
