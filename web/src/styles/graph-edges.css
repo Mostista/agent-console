@@ -1,0 +1,405 @@
+/* Graph, phase 4: lines, folded teams, tidy up, overview map, sprite animations, the line popover. Tokens from tokens.css. */
+
+/* the four invisible points lines attach to */
+.rf-wrap .react-flow__handle.gh {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* reports-to: a smooth solid curve from the leader's bottom to the worker's top */
+.gedge .gline {
+  fill: none;
+  stroke: var(--border-hi);
+  stroke-width: 1.5;
+  transition: stroke 0.12s;
+}
+.react-flow__edge:hover .gline {
+  stroke: var(--muted);
+}
+.gedge .gend {
+  fill: var(--bg);
+  stroke: var(--border-hi);
+  stroke-width: 1;
+  transition:
+    fill 0.8s,
+    stroke 0.8s;
+}
+/* a wide invisible stroke makes the thin line easy to click */
+.gedge .ghit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 18;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+/* talking now: amber dashes flow from sender to receiver (the path runs leader to worker; `rev` flows the other way) */
+.gedge .gtalk {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  stroke-dasharray: 5 4;
+  opacity: 1;
+  animation: gflow 1s linear infinite;
+  transition: opacity 0.8s ease;
+  pointer-events: none;
+}
+.gedge.rev .gtalk {
+  animation-direction: reverse;
+}
+.gedge.talking .gend {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+.gedge.fading .gtalk {
+  opacity: 0;
+}
+.gedge.fading .gend {
+  fill: var(--bg);
+  stroke: var(--border-hi);
+}
+/* between agents that are not linked the whole line is temporary: it fades away with the talk */
+.gedge.temp {
+  opacity: 1;
+  transition: opacity 0.8s ease;
+}
+.gedge.temp.fading {
+  opacity: 0;
+}
+.gedge.temp.fading .ghit {
+  pointer-events: none;
+}
+.gedge .gdot {
+  fill: var(--accent-hi);
+  filter: drop-shadow(0 0 3px var(--accent));
+  pointer-events: none;
+}
+@keyframes gflow {
+  to {
+    stroke-dashoffset: -9;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* the line only turns amber */
+  .gedge .gtalk {
+    animation: none;
+    stroke-dasharray: none;
+  }
+}
+
+/* fold chevron: a small knob where the leader's lines leave the card */
+.node .fold {
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  width: 20px;
+  height: 20px;
+  margin-left: -10px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  color: var(--muted);
+  cursor: pointer;
+  z-index: 2;
+  transition:
+    background 0.12s,
+    color 0.12s,
+    border-color 0.12s;
+}
+.node .fold .ico {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+  transform: rotate(90deg);
+  transition: transform 0.15s;
+}
+.node .fold.folded .ico {
+  transform: rotate(0deg);
+}
+.node .fold:hover,
+.node .fold:focus-visible {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--muted);
+  outline: 0;
+}
+
+/* a folded team: one stacked card */
+.stack-card {
+  position: relative;
+  width: 176px;
+  height: 114px;
+  padding: 14px 12px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  cursor: pointer;
+  text-align: left;
+  user-select: none;
+  outline: 0;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    box-shadow 0.15s;
+}
+/* two more cards peek out behind it, drawn as hard shadows (a fill, then its 1px outline) */
+.stack-card {
+  box-shadow:
+    6px 6px 0 -1px var(--panel),
+    6px 6px 0 0 var(--border),
+    12px 12px 0 -1px var(--bg),
+    12px 12px 0 0 var(--border);
+}
+.stack-card:hover,
+.stack-card:focus-visible {
+  background: var(--raised);
+  border-color: var(--border-hi);
+  box-shadow:
+    8px 8px 0 -1px var(--panel),
+    8px 8px 0 0 var(--border-hi),
+    16px 16px 0 -1px var(--bg),
+    16px 16px 0 0 var(--border);
+}
+.stack-sprites {
+  display: flex;
+  height: 32px;
+}
+.stack-sprites .sw + .sw {
+  margin-left: -6px;
+}
+.stack-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  max-width: 100%;
+  font-size: var(--fs-sm);
+  line-height: 16px;
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.stack-hint {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+/* overview map: only drawn while some agents are out of view */
+.rf-wrap .rf-minimap {
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  z-index: 4;
+}
+
+/* ---------- sprites: small in-place animations by state ---------- */
+/* idle: dimmed (app.css) and a very slow breathe */
+.sw.breathe .spr {
+  transform-origin: 50% 100%;
+  animation: breathe 7s ease-in-out infinite;
+}
+@keyframes breathe {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.03, 1.06);
+  }
+}
+/* waiting on the user: the amber mark fades in and out gently (instead of the hard blink used elsewhere) */
+.sw.req.s48 .bang {
+  animation: bang-soft 2.6s ease-in-out infinite;
+}
+@keyframes bang-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+/* error: a brief red flash, then still */
+.sw.err .spr {
+  animation: err-flash 1.5s ease-out 1;
+}
+@keyframes err-flash {
+  0%,
+  30%,
+  62%,
+  100% {
+    filter: none;
+  }
+  12%,
+  46% {
+    filter: sepia(1) saturate(7) hue-rotate(-38deg) brightness(1.05);
+  }
+}
+/* finished: greyed out, still */
+.sw.done .spr {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sw.breathe .spr,
+  .sw.err .spr,
+  .sw.req.s48 .bang {
+    animation: none;
+  }
+}
+
+/* ---------- the popover for a line: what two agents said to each other ---------- */
+.edge-pop {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  outline: 0;
+}
+.ep-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: 8px 8px 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.ep-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ep-title i,
+.ep-who i {
+  font-style: normal;
+  color: var(--muted);
+}
+.ep-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.ep-empty {
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--muted);
+}
+.ep-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ep-msg {
+  padding: 9px 12px;
+}
+.ep-msg + .ep-msg {
+  border-top: 1px solid var(--border);
+}
+.ep-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-5);
+  margin-bottom: 3px;
+}
+.ep-who {
+  min-width: 0;
+  font: 500 var(--fs-xs) / 16px var(--mono);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ep-line time {
+  flex: none;
+  font: var(--fs-xs) / 16px var(--mono);
+  color: var(--muted);
+}
+.ep-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ep-text.open {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+}
+.ep-more {
+  margin-top: 2px;
+  padding: 0;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}
+.ep-more:hover {
+  color: var(--text);
+}
+.ep-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  padding: 8px;
+  border-top: 1px solid var(--border);
+}
+.ep-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.ep-open > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ep-open:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.ep-open-n {
+  color: var(--text);
+}
