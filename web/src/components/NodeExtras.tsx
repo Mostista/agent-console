@@ -72,7 +72,12 @@ export function InlineName({ id, className }: { id: string; className?: string }
   const name = useStore((s) => s.agents[id]?.config.name ?? '');
   const renaming = useMenu((s) => s.renaming === id);
   if (renaming) return <RenameField id={id} name={name} />;
-  return <span className={className}>{name}</span>;
+  // The full name is the tooltip: a long one is cut with an ellipsis inside the card.
+  return (
+    <span className={className} title={name}>
+      {name}
+    </span>
+  );
 }
 
 /** The answer bubble for "Ask for a status update". */
