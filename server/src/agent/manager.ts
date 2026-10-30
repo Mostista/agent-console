@@ -11,6 +11,7 @@ import type {
   AgentStatus,
   AgentSummary,
   CreateAgentRequest,
+  ImageInput,
   NewTranscriptItem,
   PauseAllResponse,
   ServerMessage,
@@ -24,6 +25,7 @@ import type {
 } from '@console/shared';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import type { SessionRow, Store } from '../store.js';
+import { externalizeImages, type Outgoing } from './input.js';
 import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
 import type { ParseOutput } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
@@ -108,7 +110,7 @@ interface Runtime {
   /** launchSignature of the config the current process was started with. */
   launched: string | null;
   /** Messages held back because a config change is waiting for the current turn to end. */
-  deferred: string[];
+  deferred: Outgoing[];
   /** Set while a config-change restart is in flight. A newer `token` than the one stored cancels it. */
   restart: { token: number } | null;
   token: number;
@@ -117,12 +119,11 @@ interface Runtime {
   /** Pause (one agent, or pause-all): the current turn finishes, then every incoming message goes to `held` until resume. */
   paused: boolean;
   /** The one queue for a paused agent, in arrival order. */
-  held: string[];
+  held: Outgoing[];
 }
 
-interface PendingMessage {
+interface PendingMessage extends Outgoing {
   agentId: string;
-  text: string;
 }
 
 export interface AgentInspection {
@@ -364,28 +365,29 @@ export class AgentManager {
    * Sends text to the agent, starting its process lazily. A message to an already-working agent goes straight
    * to the CLI (which queues it). Otherwise it needs a free working slot; without one it waits in the queue.
    */
-  sendMessage(id: string, text: string, options: { automated?: boolean } = {}): { queued: boolean; agent: AgentSummary } {
+  sendMessage(id: string, text: string, options: { automated?: boolean; images?: ImageInput[] } = {}): { queued: boolean; agent: AgentSummary } {
     const rt = this.mustGet(id);
+    const msg: Outgoing = options.images && options.images.length > 0 ? { text, images: options.images } : { text };
     if (options.automated !== true && this.pauseAllActive) this.resumeAll(); // the user spoke: a pause-all is over
     if (rt.paused) {
       // Paused: nothing reaches the agent (a message from an agent or the console must not wake an agent the user
       // stopped). The message waits in `held` and is delivered in order on resume.
-      rt.held.push(text);
+      rt.held.push(msg);
       this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'held' }]);
       this.emitAgent(rt);
       return { queued: true, agent: this.summary(rt) };
     }
-    return this.route(rt, text);
+    return this.route(rt, msg);
   }
 
   /** Hands a message to a running agent, starts it if a slot is free, or queues it for a slot. */
-  private route(rt: Runtime, text: string): { queued: boolean; agent: AgentSummary } {
+  private route(rt: Runtime, msg: Outgoing): { queued: boolean; agent: AgentSummary } {
     const id = rt.config.id;
     if (this.isActive(rt) || this.hasFreeSlot()) {
-      this.dispatch(rt, text);
+      this.dispatch(rt, msg);
       return { queued: false, agent: this.summary(rt) };
     }
-    this.pending.push({ agentId: id, text });
+    this.pending.push({ agentId: id, ...msg });
     this.emitAgent(rt);
     return { queued: true, agent: this.summary(rt) };
   }
@@ -415,7 +417,7 @@ export class AgentManager {
     );
     // Everyone is paused, so nothing an agent or the console sends meanwhile wakes anybody up. An agent that was already
     // paused keeps the messages it held (stop() would drop them).
-    const keptHeld = new Map<string, string[]>();
+    const keptHeld = new Map<string, Outgoing[]>();
     const newlyPaused: Runtime[] = [];
     for (const rt of this.runtimes.values()) {
       if (rt.paused) {
@@ -465,7 +467,7 @@ export class AgentManager {
     const rt = this.mustGet(id);
     if (rt.paused) return this.summary(rt);
     rt.paused = true;
-    const queued = this.pending.filter((p) => p.agentId === id).map((p) => p.text);
+    const queued = this.pending.filter((p) => p.agentId === id).map(({ agentId: _a, ...m }): Outgoing => m);
     this.pending = this.pending.filter((p) => p.agentId !== id);
     rt.held.push(...queued, ...rt.deferred);
     rt.deferred = [];
@@ -488,7 +490,7 @@ export class AgentManager {
     rt.paused = false;
     const held = rt.held;
     rt.held = [];
-    for (const text of held) this.route(rt, text);
+    for (const m of held) this.route(rt, m);
     this.emitAgent(rt);
     return held.length;
   }
@@ -668,7 +670,7 @@ export class AgentManager {
       if (!this.isActive(rt) && !this.hasFreeSlot()) continue;
       const mine = this.pending.filter((p) => p.agentId === agentId);
       this.pending = this.pending.filter((p) => p.agentId !== agentId);
-      for (const m of mine) this.dispatch(rt, m.text);
+      for (const { agentId: _a, ...m } of mine) this.dispatch(rt, m);
     }
   }
 
@@ -719,19 +721,19 @@ export class AgentManager {
     return file;
   }
 
-  private dispatch(rt: Runtime, text: string): void {
+  private dispatch(rt: Runtime, msg: Outgoing): void {
     // A restart is in flight, or the process is mid-turn with an outdated config: hold the message until the
     // turn has ended, then restart and send (flushDeferred).
     if (rt.restart || (this.isOutdated(rt) && this.isActive(rt))) {
-      rt.deferred.push(text);
+      rt.deferred.push(msg);
       this.emitAgent(rt);
       return;
     }
     if (this.isOutdated(rt)) {
-      this.restartAndSend(rt, [text]);
+      this.restartAndSend(rt, [msg]);
       return;
     }
-    this.ensureProcess(rt).send(text);
+    this.ensureProcess(rt).send(msg.text, msg.images);
   }
 
   /** Sends held-back messages once the turn has ended (restarting first when the config changed meanwhile). */
@@ -742,13 +744,13 @@ export class AgentManager {
     if (this.isOutdated(rt)) this.restartAndSend(rt, texts);
     else {
       const proc = this.ensureProcess(rt);
-      for (const t of texts) proc.send(t);
+      for (const m of texts) proc.send(m.text, m.images);
       this.emitAgent(rt);
     }
   }
 
   /** Graceful stop, then a new process on the same session (`--resume`) with the current flags. */
-  private restartAndSend(rt: Runtime, texts: string[]): void {
+  private restartAndSend(rt: Runtime, texts: Outgoing[]): void {
     const old = rt.proc;
     if (!old) return;
     const token = rt.token;
@@ -759,7 +761,7 @@ export class AgentManager {
         await old.stop(this.opts.stopGraceMs);
         if (rt.token !== token) return; // stopped or shut down meanwhile
         const proc = this.ensureProcess(rt);
-        for (const t of texts) proc.send(t);
+        for (const m of texts) proc.send(m.text, m.images);
       } catch (err) {
         this.setState(rt, 'error', err instanceof Error ? err.message : String(err));
       } finally {
@@ -959,7 +961,9 @@ export class AgentManager {
 
   private record(rt: Runtime, items: NewTranscriptItem[]): void {
     const sessionId = rt.session?.sessionId ?? '';
-    const stored = this.store.appendItems(rt.config.id, sessionId, items);
+    // Big pasted images are kept as files so the database and the transcript pages stay small.
+    const kept = externalizeImages(items, path.join(this.opts.dataDir, 'agents', rt.config.id, 'images'));
+    const stored = this.store.appendItems(rt.config.id, sessionId, kept);
     if (stored.length > 0) this.opts.broadcast({ type: 'transcript.appended', agentId: rt.config.id, items: stored });
   }
 
@@ -1003,6 +1007,11 @@ export class AgentManager {
 
   private emitUsage(): void {
     this.opts.broadcast({ type: 'usage.updated', usage: this.usage() });
+  }
+
+  /** The folder the agent works in: its own working folder, else the shared workspace. Throws 404 for an unknown agent. */
+  workingDir(id: string): string {
+    return this.mustGet(id).config.cwd ?? this.getSettings().workspaceDir;
   }
 
   private mustGet(id: string): Runtime {

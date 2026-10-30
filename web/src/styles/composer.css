@@ -1,0 +1,231 @@
+/* Composer: attachments, the @ / popup, stop-replaces-send. Loaded after panel.css, which keeps .composer / .cbox / .cbar / .send. */
+
+.cbox {
+  position: relative;
+}
+
+/* The bar wraps instead of overlapping when the panel is at its narrowest. */
+.cbar {
+  flex-wrap: wrap;
+  row-gap: var(--sp-2);
+  column-gap: var(--sp-3);
+}
+.cbar-r {
+  gap: var(--sp-3);
+  margin-left: auto;
+}
+
+/* Round buttons share one 26px slot size: attach, stop, send. */
+.cbtn {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-md);
+  color: var(--muted);
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.cbtn:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.send .ico {
+  width: 16px;
+  height: 16px;
+}
+/* Stop takes the send button's place while the agent works and the box is empty. */
+.send.stop .ico {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+}
+/* Typing while the agent works: send comes back and stop stays reachable beside it as an outlined button. */
+.send.stop.ghost {
+  background: none;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border-hi);
+}
+.send.stop.ghost:hover {
+  background: var(--raised);
+  opacity: 1;
+}
+
+/* Focus rings: the mockup's accent outline for keyboard users. */
+.cbtn:focus-visible,
+.send:focus-visible,
+.att-x:focus-visible,
+.cpop-item:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Drop target */
+.cbox.drop {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.cdrop-label {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  font: var(--fs-sm) var(--mono);
+  color: var(--accent);
+  pointer-events: none;
+}
+.cbox.drop > :not(.cdrop-label) {
+  opacity: 0.35;
+}
+
+/* Inline error */
+.cerr {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  margin: var(--sp-3) var(--sp-3) 0;
+  padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4);
+  border-radius: var(--r-md);
+  background: rgba(224, 108, 95, 0.08);
+  color: var(--danger);
+  font-size: var(--fs-xs2);
+  line-height: 1.4;
+}
+.cerr > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Attachments above the text */
+.catt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: var(--sp-4) var(--sp-4) 0;
+  list-style: none;
+}
+.att {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.att.img img {
+  display: block;
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-md);
+  background: var(--panel);
+}
+.att.file {
+  gap: var(--sp-3);
+  height: 26px;
+  padding: 0 var(--sp-2) 0 var(--sp-4);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  font: var(--fs-xs) var(--mono);
+}
+.att.file.busy {
+  color: var(--muted);
+}
+.att-name {
+  min-width: 0;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.att-meta {
+  flex: none;
+  color: var(--muted);
+}
+.att-x {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+}
+.att-x:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.att-x .ico {
+  width: 11px;
+  height: 11px;
+}
+/* Remove button sits on the thumbnail's corner. */
+.att-x.over {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border-hi);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* Popup above the box for @ files and / commands (same surface as the chip menus) */
+.cpop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  max-height: min(240px, 50vh);
+  overflow-y: auto;
+  padding: var(--sp-2);
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.cpop-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-4);
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-align: left;
+  min-width: 0;
+}
+.cpop-item:hover,
+.cpop-item.on {
+  background: var(--raised);
+}
+.cpop-name {
+  flex: none;
+  max-width: 62%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--fs-sm) var(--mono);
+  color: var(--text);
+}
+.cpop-desc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.cpop-empty {
+  padding: 6px 8px;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}

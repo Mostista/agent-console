@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   AgentSummary,
   CreateAgentRequest,
+  ImageInput,
   InboxDecision,
   InboxItem,
   PauseAllResponse,
@@ -99,7 +100,7 @@ interface Actions {
 
   loadTranscript(id: string): Promise<void>;
   loadOlder(id: string): Promise<void>;
-  sendMessage(id: string, text: string): Promise<void>;
+  sendMessage(id: string, text: string, images?: ImageInput[]): Promise<void>;
   retryPending(id: string, localId: string): Promise<void>;
   dismissPending(id: string, localId: string): void;
   stopAgent(id: string): Promise<void>;
@@ -443,13 +444,13 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       }
     },
 
-    async sendMessage(id, text) {
+    async sendMessage(id, text, images) {
       const agent = get().agents[id];
       const localId = newId();
       // The CLI queues a message sent mid-turn, so show it as queued right away.
       patchTranscript(id, (t) => addPending(t, { localId, text, sentAt: Date.now(), queued: agent ? isBusy(agent.status.state) : false, failed: null }));
       try {
-        const res = await api.sendMessage(id, text);
+        const res = await api.sendMessage(id, text, images);
         upsertAgent(res.agent);
         if (res.queued) patchTranscript(id, (t) => updatePending(t, localId, { queued: true }));
       } catch (e) {
