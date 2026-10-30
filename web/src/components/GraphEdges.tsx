@@ -66,11 +66,15 @@ function TravelDot({ path, reverse, onDone }: { path: SVGPathElement | null; rev
 /** The graph's one edge type: a smooth curve; amber with flowing dashes and travelling dots while its two agents talk. */
 export function LinkEdgeView({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<LinkEdge>) {
   const kind = data?.kind ?? 'reports';
-  // Both ends on the same side (an arc around cards in the way): a U under or over them. Otherwise a smooth S-curve.
+  // Both ends on the same side (cards in one row or column, or an arc around cards in the way): a U under, over or beside them.
+  // Otherwise a smooth S-curve.
   let d: string;
   if (sourcePosition === targetPosition && (sourcePosition === Position.Bottom || sourcePosition === Position.Top)) {
     const depth = (46 + Math.abs(targetX - sourceX) * 0.1) * 1.33 * (sourcePosition === Position.Bottom ? 1 : -1);
     d = `M${sourceX},${sourceY} C${sourceX},${sourceY + depth} ${targetX},${targetY + depth} ${targetX},${targetY}`;
+  } else if (sourcePosition === targetPosition && (sourcePosition === Position.Right || sourcePosition === Position.Left)) {
+    const depth = (46 + Math.abs(targetY - sourceY) * 0.1) * 1.33 * (sourcePosition === Position.Right ? 1 : -1);
+    d = `M${sourceX},${sourceY} C${sourceX + depth},${sourceY} ${targetX + depth},${targetY} ${targetX},${targetY}`;
   } else {
     [d] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature: kind === 'temp' ? 0.55 : 0.3 });
   }

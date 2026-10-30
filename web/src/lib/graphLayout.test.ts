@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NODE_H, NODE_W, fitTransform, gridColumns, gridPosition, layoutTree, resolvePositions, routeBetween, stackId, type LayoutAgent, type Positions } from './graphLayout';
+import { NODE_H, NODE_W, fitTransform, gridColumns, gridPosition, layoutTree, placePopover, resolvePositions, routeBetween, stackId, teamOf, type LayoutAgent, type Positions } from './graphLayout';
 
 const agent = (id: string, reportsTo: string | null = null): LayoutAgent => ({ id, reportsTo });
 
@@ -144,14 +144,36 @@ describe('saved positions', () => {
 describe('routeBetween (temporary lines)', () => {
   const at = (col: number, row = 0) => ({ x: col * (NODE_W + 40), y: row * (NODE_H + 90) });
 
-  it('joins cards side by side right to left', () => {
-    expect(routeBetween(at(0), at(1), [])).toEqual({ swap: false, from: 'r', to: 'l' });
-    expect(routeBetween(at(1), at(0), [])).toEqual({ swap: true, from: 'r', to: 'l' });
+  it('joins cards side by side (not in one row) right to left', () => {
+    const lower = (col: number) => ({ x: col * (NODE_W + 40), y: col * 80 });
+    expect(routeBetween(lower(0), lower(1), [])).toEqual({ swap: false, from: 'r', to: 'l' });
+    expect(routeBetween(lower(1), lower(0), [])).toEqual({ swap: true, from: 'r', to: 'l' });
   });
 
-  it('joins a card above another bottom to top', () => {
-    expect(routeBetween(at(0, 0), at(0, 1), [])).toEqual({ swap: false, from: 'b', to: 't' });
-    expect(routeBetween(at(0, 1), at(0, 0), [])).toEqual({ swap: true, from: 'b', to: 't' });
+  it('joins a card above another (not in one column) bottom to top', () => {
+    const a = { x: 0, y: 0 };
+    const b = { x: NODE_W, y: NODE_H + 90 };
+    expect(routeBetween(a, b, [])).toEqual({ swap: false, from: 'b', to: 't' });
+    expect(routeBetween(b, a, [])).toEqual({ swap: true, from: 'b', to: 't' });
+  });
+
+  it('bows out to the side between cards stacked in one column, so the line reads as a curve', () => {
+    // the loose group: two cards one above the other with a small gap
+    const top = { x: 0, y: 0 };
+    const under = { x: 0, y: NODE_H + 44 };
+    expect(routeBetween(top, under, [])).toEqual({ swap: false, from: 'r', to: 'r' });
+    expect(routeBetween(under, top, [])).toEqual({ swap: true, from: 'r', to: 'r' });
+    // the right side taken: the left one
+    expect(routeBetween(top, under, [{ x: NODE_W + 20, y: 40 }])).toEqual({ swap: false, from: 'l', to: 'l' });
+    // the rest of the graph on the left (the loose group at the edge of the view): bow toward it
+    expect(routeBetween(top, under, [{ x: -600, y: 0 }, { x: -380, y: 0 }])).toEqual({ swap: false, from: 'l', to: 'l' });
+  });
+
+  it('bows under (else over) cards that sit in one row', () => {
+    expect(routeBetween(at(0), at(1), [])).toEqual({ swap: false, from: 'b', to: 'b' });
+    expect(routeBetween(at(1), at(0), [])).toEqual({ swap: true, from: 'b', to: 'b' });
+    const r = routeBetween(at(0), at(1), [{ x: at(0).x, y: NODE_H + 20 }]);
+    expect(`${r.from}${r.to}`).toBe('tt');
   });
 
   it('arcs under both cards when another card sits between them', () => {
@@ -202,7 +224,7 @@ describe('fitTransform', () => {
       { x: 3000, y: 0, w: NODE_W, h: NODE_H },
     ];
     const free = { x: 100, y: 0, w: 600, h: 500 };
-    const focus = { x: 3000, y: 0, w: NODE_W, h: NODE_H };
+    const focus = [{ x: 3000, y: 0, w: NODE_W, h: NODE_H }];
     const t = fitTransform(boxes, free, { minZoom: 0.4, maxZoom: 1, pad: 20, focus })!;
     expect(t.clamped).toBe(true);
     expect(t.zoom).toBe(0.4);
@@ -210,6 +232,25 @@ describe('fitTransform', () => {
     // without a focus, or when it fits, the whole graph is centred
     expect(fitTransform(boxes, free, { minZoom: 0.4, maxZoom: 1, pad: 20 })!.clamped).toBe(true);
     expect(fitTransform([boxes[0]!], free, { minZoom: 0.4, maxZoom: 1, pad: 20, focus })!.clamped).toBe(false);
+  });
+
+  it('shows the whole focus team when that fits, instead of one card in the middle', () => {
+    // a team of three cards, and a loose agent far away that makes the whole graph too wide for the minimum zoom
+    const team = [0, 1, 2].map((i) => ({ x: i * (NODE_W + 32), y: 0, w: NODE_W, h: NODE_H }));
+    const far = { x: 2400, y: 0, w: NODE_W, h: NODE_H };
+    const free = { x: 0, y: 0, w: 560, h: 500 };
+    const t = fitTransform([...team, far], free, { minZoom: 0.4, maxZoom: 1, pad: 20, focus: [team[1]!, team[0]!, team[2]!], focusMaxZoom: 0.7 })!;
+    expect(t.clamped).toBe(true);
+    expect(t.zoom).toBe(0.7);
+    for (const b of team) {
+      expect(b.x * t.zoom + t.x).toBeGreaterThanOrEqual(free.x + 20 - 0.001);
+      expect((b.x + b.w) * t.zoom + t.x).toBeLessThanOrEqual(free.x + free.w - 20 + 0.001);
+    }
+    // a team too wide even for that: the open card is kept in the middle
+    const wide = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ x: i * (NODE_W + 32), y: 0, w: NODE_W, h: NODE_H }));
+    const w = fitTransform([...wide, far], free, { minZoom: 0.4, maxZoom: 1, pad: 20, focus: [wide[1]!, ...wide.filter((_, i) => i !== 1)] })!;
+    expect(w.zoom).toBe(0.4);
+    expect((wide[1]!.x + NODE_W / 2) * w.zoom + w.x).toBeCloseTo(280, 5);
   });
 
   it('stops at the minimum zoom and returns null without boxes or space', () => {
@@ -220,5 +261,51 @@ describe('fitTransform', () => {
     expect(fitTransform(wide, { x: 0, y: 0, w: 500, h: 500 }, opts)!.zoom).toBe(0.25);
     expect(fitTransform([], { x: 0, y: 0, w: 500, h: 500 }, opts)).toBeNull();
     expect(fitTransform(wide, { x: 0, y: 0, w: 0, h: 500 }, opts)).toBeNull();
+  });
+});
+
+describe('teamOf', () => {
+  it('lists the whole tree an agent is in, leader first', () => {
+    const l = layoutTree([agent('boss'), agent('a', 'boss'), agent('b', 'boss'), agent('c', 'a'), agent('x')]);
+    expect(teamOf(l, 'c').sort()).toEqual(['a', 'b', 'boss', 'c']);
+    expect(teamOf(l, 'boss')[0]).toBe('boss');
+    expect(teamOf(l, 'x')).toEqual(['x']);
+  });
+
+  it('gives a loose agent the loose group, itself first', () => {
+    const l = layoutTree([agent('boss'), agent('a', 'boss'), agent('x'), agent('y'), agent('z')]);
+    expect(teamOf(l, 'y')).toEqual(['y', 'x', 'z']);
+  });
+
+  it('follows a folded team to its stack', () => {
+    const l = layoutTree([agent('boss'), agent('a', 'boss'), agent('b', 'boss')], new Set(['boss']));
+    expect(teamOf(l, 'a').sort()).toEqual(['boss', stackId('boss')].sort());
+  });
+});
+
+describe('placePopover', () => {
+  const bounds = { x: 0, y: 0, w: 1000, h: 700 };
+  const size = { w: 340, h: 260 };
+
+  it('sits right below the click by default, a little off it', () => {
+    expect(placePopover({ x: 300, y: 200 }, size, bounds, [])).toEqual({ x: 314, y: 214 });
+  });
+
+  it('stays inside the free area and never covers the clicked point', () => {
+    const p = placePopover({ x: 980, y: 690 }, size, bounds, []);
+    expect(p.x + size.w).toBeLessThanOrEqual(1000);
+    expect(p.y + size.h).toBeLessThanOrEqual(700);
+    expect(980 > p.x && 980 < p.x + size.w && 690 > p.y && 690 < p.y + size.h).toBe(false);
+  });
+
+  it('picks the side that covers the fewest cards', () => {
+    // cards fill the area right of and below the click: the popover goes up and left
+    const cards = [
+      { x: 630, y: 150, w: 370, h: 500 },
+      { x: 0, y: 450, w: 640, h: 200 },
+    ];
+    const p = placePopover({ x: 600, y: 400 }, size, bounds, cards);
+    expect(p.x + size.w).toBeLessThanOrEqual(600);
+    expect(p.y + size.h).toBeLessThanOrEqual(400);
   });
 });

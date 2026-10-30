@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentMessageRecord } from '@console/shared';
 import { fetchPairMessages } from '../lib/graphApi';
+import { placePopover, type Box } from '../lib/graphLayout';
 import { pairKey, useGraph } from '../state/graphStore';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -12,6 +13,10 @@ export interface EdgePopoverTarget {
   /** Where the line was clicked (viewport pixels). */
   x: number;
   y: number;
+  /** The part of the viewport the popover must stay inside (the canvas nothing floats over). Default: the window. */
+  bounds?: Box;
+  /** Boxes it should cover as little as possible (the agent cards, viewport pixels). */
+  avoid?: readonly Box[];
 }
 
 const W = 340;
@@ -108,8 +113,23 @@ export function EdgePopover({ target, onClose }: { target: EdgePopoverTarget; on
     root.current?.focus({ preventScroll: true });
   }, []);
 
-  const left = Math.max(8, Math.min(target.x + 12, window.innerWidth - W - 8));
-  const top = Math.max(8, Math.min(target.y + 12, window.innerHeight - MAX_H - 8));
+  // Beside the click, off the cards, inside the free canvas: placed from its real size, again when its content (and so its height) changes.
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const place = () => {
+      const bounds = target.bounds ?? { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+      const inner = { x: bounds.x + 8, y: bounds.y + 8, w: bounds.w - 16, h: bounds.h - 16 };
+      const p = placePopover({ x: target.x, y: target.y }, { w: el.offsetWidth, h: el.offsetHeight }, inner, target.avoid ?? []);
+      setAt((cur) => (cur && cur.left === p.x && cur.top === p.y ? cur : { left: p.x, top: p.y }));
+    };
+    place();
+    // The height changes while messages load and rows get their "Show more" links.
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [target]);
   const nameOf = (id: string) => (id === a ? nameA : id === b ? nameB : id);
   const open = (id: string) => {
     setPanel(id);
@@ -117,7 +137,7 @@ export function EdgePopover({ target, onClose }: { target: EdgePopoverTarget; on
   };
 
   return (
-    <div ref={root} className="edge-pop" style={{ left, top, width: W, maxHeight: MAX_H }} role="dialog" aria-label={`Messages between ${nameA} and ${nameB}`} tabIndex={-1}>
+    <div ref={root} className="edge-pop" style={{ left: at?.left ?? target.x + 12, top: at?.top ?? target.y + 12, width: W, maxHeight: MAX_H, visibility: at ? undefined : 'hidden' }} role="dialog" aria-label={`Messages between ${nameA} and ${nameB}`} tabIndex={-1}>
       <div className="ep-head">
         <span className="ep-title">
           {nameA} <i aria-hidden="true">↔</i> {nameB}
