@@ -1,6 +1,9 @@
 import path from 'node:path';
 import type {
+  AgentPosition,
   InboxDecision,
+  NotificationRule,
+  NotificationSettings,
   InboxStatus,
   AgentMode,
   AgentRole,
@@ -71,7 +74,26 @@ function sprite(value: unknown, sprites: readonly string[]): string {
   return oneOf('sprite', value, sprites);
 }
 
+/** What PATCH /api/agents/:id accepts: the config fields plus the UI-only graph position (null clears it). */
+export type AgentPatch = UpdateAgentRequest & { position?: AgentPosition | null };
+
+/** Coordinates beyond this are rejected: a drag cannot get there, a bug or a hostile client can. */
+const MAX_COORDINATE = 1_000_000;
+
+function position(value: unknown): AgentPosition | null {
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw badRequest('position must be {x, y} or null');
+  const v = value as Body;
+  rejectUnknown(v, ['x', 'y']);
+  for (const k of ['x', 'y'] as const) {
+    const n = v[k];
+    if (typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > MAX_COORDINATE) throw badRequest(`position.${k} must be a finite number`);
+  }
+  return { x: v.x as number, y: v.y as number };
+}
+
 const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt', 'reportsTo'] as const;
+const PATCH_FIELDS = [...AGENT_FIELDS.filter((k) => k !== 'role'), 'position'] as const;
 
 function agentFields(b: Body, sprites: readonly string[], partial: boolean): UpdateAgentRequest & { role?: AgentRole } {
   const out: UpdateAgentRequest & { role?: AgentRole } = {};
@@ -104,10 +126,11 @@ export function parseCreateAgent(body: unknown, sprites: readonly string[]): Cre
   return agentFields(b, sprites, false) as CreateAgentRequest;
 }
 
-export function parseUpdateAgent(body: unknown, sprites: readonly string[]): UpdateAgentRequest {
+export function parseUpdateAgent(body: unknown, sprites: readonly string[]): AgentPatch {
   const b = asBody(body);
-  rejectUnknown(b, AGENT_FIELDS.filter((k) => k !== 'role'));
-  const out = agentFields(b, sprites, true);
+  rejectUnknown(b, PATCH_FIELDS);
+  const out: AgentPatch = agentFields(b, sprites, true);
+  if (b.position !== undefined) out.position = position(b.position);
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;
 }
@@ -149,9 +172,44 @@ export function parseInboxQuery(query: unknown): { status?: InboxStatus; snapsho
   return { status: oneOf('status', q.status, INBOX_STATUSES) };
 }
 
+const RULE_KEYS = ['enabled', 'sound'] as const;
+const NOTIFICATION_KEYS = ['waiting', 'finished', 'anyRequest', 'errors', 'milestones', 'when'] as const;
+
+function flag(field: string, value: unknown): boolean {
+  if (typeof value !== 'boolean') throw badRequest(`${field} must be true or false`);
+  return value;
+}
+
+function rule(field: string, value: unknown, extra: readonly string[] = []): NotificationRule {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw badRequest(`${field} must be an object`);
+  const v = value as Body;
+  rejectUnknown(v, [...RULE_KEYS, ...extra]);
+  return { enabled: flag(`${field}.enabled`, v.enabled), sound: flag(`${field}.sound`, v.sound) };
+}
+
+/** Strict: the whole object, exactly the keys of NotificationSettings, booleans where booleans belong, every 1..100, known scope and when. */
+export function parseNotifications(value: unknown): NotificationSettings {
+  const b = asBody(value);
+  rejectUnknown(b, NOTIFICATION_KEYS);
+  for (const k of NOTIFICATION_KEYS) if (b[k] === undefined) throw badRequest(`notifications.${k} is required`);
+  const milestones = rule('notifications.milestones', b.milestones, ['every', 'scope']);
+  return {
+    waiting: rule('notifications.waiting', b.waiting),
+    finished: rule('notifications.finished', b.finished),
+    anyRequest: rule('notifications.anyRequest', b.anyRequest),
+    errors: rule('notifications.errors', b.errors),
+    milestones: {
+      ...milestones,
+      every: integer('notifications.milestones.every', (b.milestones as Body).every, 1, 100),
+      scope: oneOf('notifications.milestones.scope', (b.milestones as Body).scope, ['team', 'agent'] as const),
+    },
+    when: oneOf('notifications.when', b.when, ['away', 'always'] as const),
+  };
+}
+
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents']);
+  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications']);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
   if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
@@ -161,6 +219,7 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
     out.workspaceDir = path.normalize(dir);
   }
   if (b.maxConcurrentAgents !== undefined) out.maxConcurrentAgents = integer('maxConcurrentAgents', b.maxConcurrentAgents, 1, 32);
+  if (b.notifications !== undefined) out.notifications = parseNotifications(b.notifications);
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;
 }
@@ -176,4 +235,25 @@ export function parseTranscriptQuery(query: unknown): { after: number; before: n
   };
   const before = q.before === undefined || q.before === '' ? null : num('before', q.before, 0, 1, Number.MAX_SAFE_INTEGER);
   return { after: num('after', q.after, 0, 0, Number.MAX_SAFE_INTEGER), before, limit: num('limit', q.limit, 1000, 1, 5000) };
+}
+
+/** GET /api/messages?a=<id>&b=<id>&limit=50 (limit 1-200, default 50). `b` is optional: without it, everything `a` sent or received. */
+export function parseMessagesQuery(query: unknown): { a: string; b: string | null; limit: number } {
+  const q = (typeof query === 'object' && query !== null ? query : {}) as Record<string, unknown>;
+  if (typeof q.a !== 'string' || q.a === '') throw badRequest('a (an agent id) is required');
+  if (q.b !== undefined && (typeof q.b !== 'string' || q.b === '')) throw badRequest('b must be an agent id');
+  return { a: q.a, b: typeof q.b === 'string' ? q.b : null, limit: limitParam(q.limit, 50, 200) };
+}
+
+/** GET /api/agents/:id/timeline?limit=200 (limit 1-500, default 200). */
+export function parseTimelineQuery(query: unknown): { limit: number } {
+  const q = (typeof query === 'object' && query !== null ? query : {}) as Record<string, unknown>;
+  return { limit: limitParam(q.limit, 200, 500) };
+}
+
+function limitParam(raw: unknown, fallback: number, max: number): number {
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > max) throw badRequest(`limit must be an integer between 1 and ${max}`);
+  return n;
 }

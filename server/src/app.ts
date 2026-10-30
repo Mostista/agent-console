@@ -19,6 +19,7 @@ import { config } from './config.js';
 import { ApiError } from './errors.js';
 import type { Hub } from './hub.js';
 import { registerAgentActions } from './routes/agent-actions.js';
+import { registerGraphRoutes } from './routes/graph.js';
 import { registerFileRoutes, type OpenCommand } from './routes/files.js';
 import {
   parseInboxQuery,
@@ -144,6 +145,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   await registerAgentActions(app, { manager, console: consoleSvc, sprites });
+  await registerGraphRoutes(app, { manager });
   await registerFileRoutes(app, { manager, auth, launch: deps.launchOpen });
 
   // ---- inbox ----
@@ -175,6 +177,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     tools.post('/api/console/milestones', async (req) => ({ text: consoleSvc.milestones(who(req), body(req)) }));
     tools.post('/api/console/request', async (req) => ({ text: consoleSvc.request(who(req), body(req)) }));
     tools.post('/api/console/message', async (req) => ({ text: consoleSvc.message(who(req), body(req)) }));
+    tools.post('/api/console/finish', async (req) => ({ text: consoleSvc.finish(who(req), body(req)) }));
     tools.post('/api/console/handoff-note', async (req) => ({ text: consoleSvc.handoffNote(who(req), body(req).text) }));
     tools.post('/api/console/approve', async (req) => consoleSvc.approveStart(who(req), body(req)));
     tools.get<{ Params: { id: string }; Querystring: { waitMs?: string } }>('/api/console/approve/:id', async (req) => {

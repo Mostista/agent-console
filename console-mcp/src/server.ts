@@ -49,6 +49,11 @@ export const TOOLS: Tool[] = [
     description: 'Save your handoff note when asked.',
     inputSchema: { type: 'object', properties: { text: str }, required: ['text'] },
   },
+  {
+    name: 'finish',
+    description: 'Call once your whole task is done.',
+    inputSchema: { type: 'object', properties: { outcome: str, decisions: { type: 'array', items: str } }, required: ['outcome'] },
+  },
 ];
 
 export const APPROVE_TOOL: Tool = {
@@ -106,6 +111,7 @@ export function createServer(options: ConsoleMcpOptions): Server {
         case 'milestones':
         case 'request':
         case 'message':
+        case 'finish':
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
         case 'handoff_note':
           return text((await call<{ text: string }>('POST', '/api/console/handoff-note', args)).text);
