@@ -15,11 +15,12 @@ afterEach(async () => {
 });
 
 /** An orchestrator, two workers under it, a free worker and a reviewer, on the fake CLI. */
-function team() {
+function team(manual = false) {
   process.env.LOG_LEVEL = 'silent';
   const rt = makeRuntime();
   runtimes.push(rt);
   const m = rt.manager;
+  if (manual) m.updateSettings({ permissionMode: 'manual' });
   const orch = m.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   const w1 = m.createAgent({ name: 'scraper', role: 'worker', reportsTo: orch }).config.id;
   const w2 = m.createAgent({ name: 'tester', role: 'worker', reportsTo: orch }).config.id;
@@ -191,7 +192,7 @@ describe('handoff notes', () => {
 
 describe('permission prompts (approve)', () => {
   it('waits for the answer, then returns allow with the original input', async () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, w1 } = team(true);
     const { id } = svc.approveStart(w1, { tool_name: 'Bash', input: { command: 'rm -rf dist', description: 'Clear dist' } });
     const item = svc.list({ status: 'pending' })[0]!;
     expect(item).toMatchObject({ id, agentId: w1, kind: 'approval', blocking: true, tool: 'Bash', title: 'Bash', agentSays: 'Clear dist', detail: 'rm -rf dist', longInput: false });
@@ -203,7 +204,7 @@ describe('permission prompts (approve)', () => {
   });
 
   it('deny returns the message with the comment', async () => {
-    const { svc, w1 } = team();
+    const { svc, w1 } = team(true);
     const { id } = svc.approveStart(w1, { tool_name: 'Write', input: { file_path: '/x/y.txt' } });
     expect(svc.list({ status: 'pending' })[0]).toMatchObject({ title: 'Write', agentSays: null, detail: '/x/y.txt' });
     svc.resolve(id, 'deny', 'not there');
@@ -211,14 +212,14 @@ describe('permission prompts (approve)', () => {
   });
 
   it('only approve/deny answer it, and only the asking agent may wait on it', async () => {
-    const { svc, w1, w2 } = team();
+    const { svc, w1, w2 } = team(true);
     const { id } = svc.approveStart(w1, { tool_name: 'Bash', input: { command: 'ls' } });
     expect(() => svc.resolve(id, 'accept', null)).toThrow(/approve or deny/);
     await expect(svc.approveWait(w2, id, 5)).rejects.toThrow(/not found/);
   });
 
   it('expires when the agent stops, and wakes the waiting call with a deny', async () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, w1 } = team(true);
     const { id } = svc.approveStart(w1, { tool_name: 'Bash', input: { command: 'ls' } });
     const waiting = svc.approveWait(w1, id, 5000);
     svc.onAgentStopped(w1);
@@ -229,7 +230,7 @@ describe('permission prompts (approve)', () => {
   });
 
   it('a real agent exit expires its open prompt', async () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, w1 } = team(true);
     rt.manager.sendMessage(w1, 'slow');
     await until(() => rt.manager.getAgent(w1).status.state === 'working');
     const { id } = svc.approveStart(w1, { tool_name: 'Bash', input: {} });
@@ -238,7 +239,7 @@ describe('permission prompts (approve)', () => {
   });
 
   it('prompts left open by a previous server are expired at start-up', () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, w1 } = team(true);
     svc.approveStart(w1, { tool_name: 'Bash', input: {} });
     svc.request(w1, { title: 'plain', kind: 'question' }); // routed to an orchestrator: not stored
     new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined });
@@ -247,7 +248,7 @@ describe('permission prompts (approve)', () => {
   });
 
   it('a comment on approve travels as a message, since an allow carries no text', async () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, w1 } = team(true);
     const { id } = svc.approveStart(w1, { tool_name: 'Bash', input: { command: 'ls' } });
     svc.resolve(id, 'approve', 'ok but be careful');
     await until(() => userTexts(rt, w1).length === 1);
@@ -383,7 +384,7 @@ describe('HTTP: inbox routes and token auth', () => {
   });
 
   it('approve over HTTP: POST opens the card, GET long-polls, resolve releases it', async () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, w1 } = team(true);
     const app = await appFor(rt);
     const headers = asAgent(w1, svc.tokenFor(w1));
     const start = await app.inject({ method: 'POST', url: '/api/console/approve', headers, payload: { tool_name: 'Bash', input: { command: 'echo hi' } } });
