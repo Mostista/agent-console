@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { CwdCheckResponse, TalkTarget } from '@console/shared';
-import { deleteAgents, runBatch, startFreshSession } from '../lib/agentActions';
+import { deleteAgents, finishAgents, runBatch, startFreshSession } from '../lib/agentActions';
 import { api, ApiRequestError } from '../lib/api';
 import { commonValue } from '../lib/menuDefs';
+import { finishNeedsConfirm } from '../lib/shelfLogic';
 import { useMenu, type DialogState } from '../state/menuStore';
+import { useShelf } from '../state/shelfStore';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
 import { Sprite } from './Sprite';
@@ -146,6 +148,43 @@ function FreshDialog({ agentId, onClose }: { agentId: string; onClose: () => voi
         <p className="d-text">
           Clears {name === 'this agent' ? name : `${name}'s`} memory. Settings stay. The old session stays readable in the chat.
         </p>
+      }
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+/** "Mark as finished" for a working agent: it has to be stopped first. */
+function FinishDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) {
+  const agents = useStore((s) => s.agents);
+  const picked = ids.map((id) => agents[id]).filter((a) => a !== undefined);
+  const working = picked.filter(finishNeedsConfirm);
+  const one = picked.length === 1;
+  return (
+    <ConfirmDialog
+      title={one ? 'Stop its current work and finish?' : `Finish ${picked.length} agents?`}
+      confirm={one ? 'Stop and finish' : `Finish ${picked.length} agents`}
+      onClose={onClose}
+      onConfirm={() => finishAgents(ids, true)}
+      body={
+        one ? (
+          <p className="d-text">{picked[0]?.config.name} is working now. It moves to Completed, and Revive brings it back with the same conversation.</p>
+        ) : (
+          <>
+            <p className="d-text">
+              {working.length === 1 ? '1 of them is' : `${working.length} of them are`} working and will be stopped. They move to Completed, and Revive brings each back with the same conversation.
+            </p>
+            <ul className="d-list">
+              {picked.map((a) => (
+                <li key={a.config.id}>
+                  {a.config.name}
+                  {finishNeedsConfirm(a) ? ' (working)' : ''}
+                </li>
+              ))}
+            </ul>
+          </>
+        )
       }
     />
   );
@@ -557,6 +596,9 @@ function Dialog({ dialog, onClose }: { dialog: DialogState; onClose: () => void 
 export function DialogHost() {
   const dialog = useMenu((s) => s.dialog);
   const close = useMenu((s) => s.closeDialog);
+  const finishAsk = useShelf((s) => s.finishAsk);
+  const closeFinish = useShelf((s) => s.closeFinishAsk);
+  if (finishAsk) return <FinishDialog key={finishAsk.ids.join(',')} ids={finishAsk.ids} onClose={closeFinish} />;
   if (!dialog) return null;
   return <Dialog key={JSON.stringify(dialog)} dialog={dialog} onClose={close} />;
 }

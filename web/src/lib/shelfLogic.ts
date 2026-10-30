@@ -1,0 +1,72 @@
+/** Pure helpers for the Completed shelf and its report popover. */
+import type { AgentSummary, FinishedInfo } from '@console/shared';
+import { formatClock, formatTokens } from './format';
+
+/** An agent on the Completed shelf (finished and not yet removed). */
+export const isFinished = (a: AgentSummary | undefined): a is AgentSummary & { finished: FinishedInfo } => a?.finished != null;
+
+/** Agents still on the graph, in the given order. */
+export function activeAgents(agents: Record<string, AgentSummary>, order: readonly string[]): AgentSummary[] {
+  return order.map((id) => agents[id]).filter((a): a is AgentSummary => a !== undefined && !isFinished(a));
+}
+
+/** Finished agents, the one that finished last first. */
+export function finishedAgents(agents: Record<string, AgentSummary>, order: readonly string[]): Array<AgentSummary & { finished: FinishedInfo }> {
+  return order
+    .map((id) => agents[id])
+    .filter(isFinished)
+    .sort((a, b) => Date.parse(b.finished.at) - Date.parse(a.finished.at));
+}
+
+/** "<1 min", "42 min", "1 h 05 min". */
+export function formatSpan(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const min = Math.round(ms / 60_000);
+  if (min < 1) return '<1 min';
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m === 0 ? `${h} h` : `${h} h ${String(m).padStart(2, '0')} min`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "14:32" for today, "30 Oct 14:32" for another day. `now` is a parameter so tests do not depend on the clock. */
+export function finishClock(iso: string, now: Date = new Date()): string {
+  const clock = formatClock(iso);
+  if (clock === '') return '';
+  const d = new Date(Date.parse(iso));
+  const same = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return same ? clock : `${d.getDate()} ${MONTHS[d.getMonth()]} ${clock}`;
+}
+
+/** Shelf item meta: "14:32 · 180k tok", or "30 Oct · 180k tok" when it finished on another day (the card is narrow; the report has the time). */
+export function shelfMeta(info: FinishedInfo, now: Date = new Date()): string {
+  const full = finishClock(info.at, now);
+  const when = full.includes(' ') ? full.slice(0, full.lastIndexOf(' ')) : full;
+  return [when, `${formatTokens(info.tokens)} tok`].filter(Boolean).join(' · ');
+}
+
+/** Report header meta: "finished 14:32 · 42 min · 180k tok". */
+export function reportMeta(info: FinishedInfo, now?: Date): string {
+  const clock = finishClock(info.at, now);
+  return [clock ? `finished ${clock}` : 'finished', formatSpan(info.durationMs), `${formatTokens(info.tokens)} tok`].filter(Boolean).join(' · ');
+}
+
+/** "Completed · 3". */
+export const shelfTitle = (n: number): string => `Completed · ${n}`;
+
+/** A working agent has to be stopped first, so finishing it asks. Idle (and errored, stopped) agents finish at once. */
+export function finishNeedsConfirm(a: AgentSummary): boolean {
+  return a.status.state === 'working' || a.status.state === 'starting';
+}
+
+/** Confirm text for the removal of every finished agent. */
+export function removeAllText(n: number): string {
+  return `Remove ${n} finished ${n === 1 ? 'agent' : 'agents'}? Their history stays saved.`;
+}
+
+/** Keeps a popover of `width` inside [min, max] horizontally, preferring to start at `want`. */
+export function clampLeft(want: number, width: number, min: number, max: number): number {
+  return Math.max(min, Math.min(want, max - width));
+}
