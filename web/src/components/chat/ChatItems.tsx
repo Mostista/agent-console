@@ -1,9 +1,10 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { ToolCallItem, ToolResultItem } from '@console/shared';
 import { copyText } from '../../lib/clipboard';
 import { formatClock, formatDuration, toolArgSummary, toolDisplayName } from '../../lib/format';
 import { openPathWithToast } from '../../lib/openPath';
 import { findPathsInText, pathToFileUrl } from '../../lib/paths';
+import { splitAfterSeparators } from '../../lib/pathBreaks';
 import {
   NOTE_CLAMP_LINES,
   agentText,
@@ -85,7 +86,12 @@ function PathText({ text }: { text: string }) {
         ) : (
           <span className="fl-wrap" key={i}>
             <a className="fl" data-kind={p.dir ? 'dir' : 'file'} href={pathToFileUrl(p.path)} title={p.path} onClick={(e) => onClick(e, p.path, false)}>
-              {p.raw}
+              {splitAfterSeparators(p.raw).map((piece, k) => (
+                <Fragment key={k}>
+                  {k > 0 && <wbr />}
+                  {piece}
+                </Fragment>
+              ))}
             </a>
             <button type="button" className="fl-reveal" title="Show in folder" aria-label="Show in folder" onClick={(e) => onClick(e, p.path, true)} />
           </span>
@@ -207,7 +213,7 @@ export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from:
               <>
                 <span>message from</span>
                 {sender && <Sprite sprite={sender.config.sprite} size={16} />}
-                <b>{from}</b>
+                <b title={from}>{from}</b>
               </>
             )}
             <Clock ts={ts} />

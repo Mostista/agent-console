@@ -64,7 +64,7 @@
   text-decoration-color: var(--accent-line);
   text-underline-offset: 2px;
   cursor: pointer;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word; /* a path wraps after its separators (<wbr>); only a single piece wider than the line is cut */
   position: relative;
   padding-left: 16px; /* room for the icon, which sits in the padding so it never wraps away from its text */
 }
@@ -192,6 +192,8 @@
 }
 .md .code pre {
   margin: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-hi) transparent;
   padding: var(--sp-4) var(--sp-5);
   border: 0;
   border-radius: 0;
@@ -200,6 +202,23 @@
 .md .code pre code {
   white-space: pre;
   overflow-wrap: normal;
+}
+
+/* soft edge fade while a code block or table has more beyond that edge (Markdown.tsx sets data-more="l" / "r" / "lr" on the frame) */
+.md .code[data-more='r'] pre,
+.md .tbl[data-more='r'] .tbl-s {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+.md .code[data-more='l'] pre,
+.md .tbl[data-more='l'] .tbl-s {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent);
+}
+.md .code[data-more='lr'] pre,
+.md .tbl[data-more='lr'] .tbl-s {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
 }
 
 /* highlight.js tokens, graphite + amber */
@@ -261,9 +280,12 @@
 .md .tbl {
   margin-top: var(--sp-4);
   max-width: 100%;
-  overflow-x: auto;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
+}
+.md .tbl-s {
+  overflow-x: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-hi) transparent;
 }
@@ -282,7 +304,7 @@
   text-align: left;
   vertical-align: top;
   overflow-wrap: normal;
-  min-width: 6ch;
+  min-width: 10ch; /* columns never get crushed to a word per line: the table scrolls instead */
 }
 .md .tbl th {
   background: var(--panel);

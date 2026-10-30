@@ -5,7 +5,6 @@ import {
   INBOX_H_CAP,
   INBOX_H_DEFAULT,
   INBOX_H_MIN,
-  INBOX_STRIP_MIN,
   INBOX_W_CAP,
   INBOX_W_DEFAULT,
   INBOX_W_MIN,
@@ -20,6 +19,9 @@ import {
   clampPanelWidth,
   clampTopHeight,
   dragInboxWidth,
+  INBOX_EDGE_GAP,
+  fitWidths,
+  inboxFootprint,
   inboxResizeEdge,
   isCompactTop,
   loadLayoutPrefs,
@@ -58,6 +60,75 @@ describe('panel width', () => {
     for (const bad of [undefined, null, 'wide', Number.NaN, Number.POSITIVE_INFINITY, {}]) {
       expect(clampPanelWidth(bad, 1600)).toBe(PANEL_W_DEFAULT);
     }
+  });
+
+  it('leaves the strip free beside an expanded inbox too', () => {
+    expect(maxPanelWidth(1280, 340)).toBe(1280 - GRAPH_STRIP_MIN - 340);
+    expect(clampPanelWidth(900, 1280, 340)).toBe(640);
+    expect(clampPanelWidth(900, 1280, inboxFootprint(340, true))).toBe(628);
+    expect(clampPanelWidth(900, 1280, 0)).toBe(900);
+    expect(clampPanelWidth(900, 800, 340)).toBe(PANEL_W_MIN); // the minimum wins in a tiny window
+    expect(maxPanelWidth(1280, Number.NaN)).toBe(980);
+  });
+});
+
+describe('fitWidths: panel and inbox share the window', () => {
+  // the canvas left beside the panel and the inbox (a floating inbox also keeps its gap from the edge)
+  const strip = (vw: number, w: { panel: number; inbox: number }, panelOpen = true, inboxExpanded = true) => vw - (panelOpen ? w.panel : 0) - inboxFootprint(w.inbox, inboxExpanded);
+  const fit = (vw: number, panelW: number, inboxW: number, panelOpen = true, inboxExpanded = true) => fitWidths({ vw, panelW, inboxW, panelOpen, inboxExpanded });
+
+  it('shows the picked sizes when there is room', () => {
+    expect(fit(1920, 900, 340)).toEqual({ panel: 900, inbox: 340 });
+    expect(fit(1920, 360, 280)).toEqual({ panel: 360, inbox: 280 });
+  });
+
+  it('the panel gives way first: 900 + 340 in a 1280 window', () => {
+    const w = fit(1280, 900, 340);
+    expect(w).toEqual({ panel: 1280 - GRAPH_STRIP_MIN - 340 - INBOX_EDGE_GAP, inbox: 340 });
+    expect(strip(1280, w)).toBe(GRAPH_STRIP_MIN);
+  });
+
+  it('keeps >= GRAPH_STRIP_MIN across window sizes, picked sizes and inbox states whenever both minimums fit', () => {
+    for (const vw of [900, 1000, 1280, 1440, 1920, 2560]) {
+      for (const panelW of [PANEL_W_MIN, 520, 900, PANEL_W_CAP]) {
+        for (const inboxW of [INBOX_W_MIN, INBOX_W_DEFAULT, 500, INBOX_W_CAP]) {
+          for (const panelOpen of [true, false]) {
+            for (const inboxExpanded of [true, false]) {
+              const w = fit(vw, panelW, inboxW, panelOpen, inboxExpanded);
+              expect(w.panel).toBeGreaterThanOrEqual(PANEL_W_MIN);
+              expect(w.inbox).toBeGreaterThanOrEqual(INBOX_W_MIN);
+              expect(w.panel).toBeLessThanOrEqual(PANEL_W_CAP);
+              expect(w.inbox).toBeLessThanOrEqual(INBOX_W_CAP);
+              if (vw - GRAPH_STRIP_MIN >= PANEL_W_MIN + INBOX_W_MIN) expect(strip(vw, w, panelOpen, inboxExpanded)).toBeGreaterThanOrEqual(GRAPH_STRIP_MIN);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('the inbox shrinks only after the panel is at its minimum', () => {
+    expect(fit(1000, 900, 500)).toEqual({ panel: PANEL_W_MIN, inbox: 1000 - GRAPH_STRIP_MIN - PANEL_W_MIN - INBOX_EDGE_GAP });
+    expect(fit(1000, 400, 500)).toEqual({ panel: PANEL_W_MIN, inbox: 1000 - GRAPH_STRIP_MIN - PANEL_W_MIN - INBOX_EDGE_GAP });
+  });
+
+  it('a collapsed inbox takes no room from the panel, a closed panel none from the inbox', () => {
+    expect(fit(1280, 900, 340, true, false).panel).toBe(900);
+    expect(fit(1280, 900, 340, false, true).inbox).toBe(340);
+    expect(fit(1280, 900, 640, false, true).inbox).toBe(640);
+    expect(inboxFootprint(340, false)).toBe(0);
+    expect(inboxFootprint(340, true)).toBe(340 + INBOX_EDGE_GAP);
+  });
+
+  it('the picked sizes are wishes: the same picks give the full size back in a big window', () => {
+    expect(fit(1280, 900, 340).panel).toBeLessThan(900);
+    expect(fit(1920, 900, 340).panel).toBe(900);
+  });
+
+  it('does not throw on odd input', () => {
+    const w = fit(Number.NaN, Number.NaN, Number.NaN);
+    expect(w.panel).toBeGreaterThanOrEqual(PANEL_W_MIN);
+    expect(w.inbox).toBeGreaterThanOrEqual(INBOX_W_MIN);
   });
 });
 
@@ -144,9 +215,10 @@ describe('storage', () => {
 describe('inbox width', () => {
   it('keeps canvas free beside the inbox and the panel, within [min, cap]', () => {
     expect(maxInboxWidth(1600)).toBe(INBOX_W_CAP);
-    expect(maxInboxWidth(800)).toBe(800 - INBOX_STRIP_MIN);
-    expect(maxInboxWidth(1280, 520)).toBe(1280 - 520 - INBOX_STRIP_MIN);
+    expect(maxInboxWidth(800)).toBe(800 - GRAPH_STRIP_MIN);
+    expect(maxInboxWidth(1280, 520)).toBe(1280 - 520 - GRAPH_STRIP_MIN);
     expect(maxInboxWidth(900, 900)).toBe(INBOX_W_MIN);
+    expect(maxInboxWidth(1280, 640)).toBe(340); // 1280 - 640 - 300
     expect(maxInboxWidth(Number.NaN)).toBe(INBOX_W_DEFAULT);
   });
 
@@ -154,7 +226,7 @@ describe('inbox width', () => {
     expect(clampInboxWidth(100, 1600)).toBe(INBOX_W_MIN);
     expect(clampInboxWidth(5000, 1600)).toBe(INBOX_W_CAP);
     expect(clampInboxWidth(500, 1000)).toBe(500);
-    expect(clampInboxWidth(600, 800)).toBe(800 - INBOX_STRIP_MIN);
+    expect(clampInboxWidth(600, 800)).toBe(800 - GRAPH_STRIP_MIN);
     expect(clampInboxWidth(400.4, 1600)).toBe(400);
     for (const bad of [undefined, null, 'wide', Number.NaN, {}]) expect(clampInboxWidth(bad, 1600)).toBe(INBOX_W_DEFAULT);
   });

@@ -28,8 +28,8 @@
  *  - Console tools are named mcp__console__<tool>: milestones { set: string[] } then { done: index };
  *    request { title, kind, detail }; message { to, text }.
  *  - DOM: graph node `.node[data-agent="<id>"]`; milestone bar `.mbar` with one `i` per milestone, `i.d` when done.
- *    Inbox `.inbox article.card[data-item]`, `.c-who` (agent name), `.c-note` ("... is waiting for this" when blocking),
- *    buttons "+ add comment", "Accept", "Deny", comment box labelled "Comment for <name>".
+ *    Inbox `.inbox article.card[data-item]`, `.c-who` (agent name), `.c-verb.amb` ("needs approval" when blocking),
+ *    buttons "Add comment" (icon button), "Accept", "Deny", comment box labelled "Comment for <name>".
  *    History toggle `.inbox .hist-t`, rows `.inbox .hrow[data-item]` with `.h-c` for the comment.
  *    Chat `.panel.open .transcript`, notes `.msg.note` (`.note-head`, `.note-text`), tool names `.t-name`.
  */
@@ -65,8 +65,8 @@ const SEL = {
   inboxCard: (itemId: string) => `.inbox article.card[data-item="${itemId}"]`,
   pendingCards: '.inbox article.card.pending',
   cardWho: '.c-who',
-  cardNote: '.c-note',
-  addComment: '+ add comment',
+  cardNote: '.c-verb.amb',
+  addComment: 'Add comment',
   historyToggle: '.inbox .hist-t',
   historyRow: (itemId: string) => `.inbox .hrow[data-item="${itemId}"]`,
   transcript: '.panel.open .transcript',
@@ -389,7 +389,7 @@ async function scenarioE(page: Page): Promise<void> {
     const c = card(page, approval.id);
     await visible(c, 'blocking approval card in the user inbox');
     check((await c.getAttribute('data-blocking')) === 'true', 'the card is blocking');
-    check((await c.locator(SEL.cardNote).innerText()).includes('waiting'), 'the card says the worker is waiting');
+    check((await c.locator(SEL.cardNote).innerText()).includes('needs approval'), 'the card header says it needs approval (blocking)');
 
     await c.getByRole('button', { name: 'Deny', exact: true }).click();
     const items = await turnAfter(workerId, before, 'worker continues after the denial');
