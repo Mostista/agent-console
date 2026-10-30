@@ -5,7 +5,7 @@ import { createRuntime, seedDefaultAgent } from './runtime.js';
 const runtime = createRuntime({ dataDir: config.dataDir, log: (m) => console.log(`[agent] ${m}`) });
 if (seedDefaultAgent(runtime.manager)) console.log('[agent] seeded default orchestrator');
 
-const app = await buildApp({ manager: runtime.manager, hub: runtime.hub, sprites: runtime.sprites });
+const app = await buildApp({ manager: runtime.manager, console: runtime.console, hub: runtime.hub, sprites: runtime.sprites });
 
 const shutdown = async () => {
   await app.close(); // stops every agent process via the onClose hook

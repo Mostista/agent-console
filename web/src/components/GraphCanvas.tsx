@@ -13,9 +13,11 @@ import {
 import '@xyflow/react/dist/base.css';
 import { isBusy, present } from '../lib/agentView';
 import { formatTokens, shortModel } from '../lib/format';
+import { hasBlockingPending } from '../lib/inbox';
 import { NODE_H, NODE_W, layoutPositions, loadPositions, savePositions, type Positions } from '../lib/graphLayout';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
+import { MilestoneBar } from './MilestonesPane';
 import { Sprite } from './Sprite';
 
 type AgentNodeType = Node<{ agentId: string }, 'agent'>;
@@ -27,6 +29,8 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   const activity = useStore((s) => s.activity[id]);
   const selected = useStore((s) => s.panel === id);
   const setPanel = useStore((s) => s.setPanel);
+  const requests = useStore((s) => Object.values(s.inbox).filter((i) => i.agentId === id && i.status === 'pending').length);
+  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
   if (!agent) return null;
   const p = present(agent, activity);
   const busy = isBusy(agent.status.state);
@@ -40,8 +44,10 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   // Clicking is handled by ReactFlow's onNodeClick, which does not fire after a drag.
   return (
     <div className={`node${selected ? ' selected' : ''}`} role="button" tabIndex={0} data-agent={id} aria-label={`${agent.config.name}, ${p.label}`} onKeyDown={onKey}>
+      {requests > 0 && <span className="rq-chip">{requests === 1 ? '1 request' : `${requests} requests`}</span>}
       <div className="n-left">
-        <Sprite sprite={agent.config.sprite} size={48} working={busy} idle={!busy} />
+        <Sprite sprite={agent.config.sprite} size={48} working={busy} idle={!busy} bang={waiting} />
+        <MilestoneBar milestones={agent.status.milestones} working={busy} />
       </div>
       <div className="n-text">
         <div className="n-name">{agent.config.name}</div>
@@ -56,6 +62,9 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
             </span>
           )}
         </div>
+        <div className="n-meta" title="Tokens used so far, across all generations">
+          used {formatTokens(agent.status.tokensUsedTotal)} tok
+        </div>
       </div>
       <div className="n-status">
         <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
@@ -68,7 +77,8 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
 
 const NODE_TYPES = { agent: AgentNode };
 const FIT = { padding: 0.35, maxZoom: 1, duration: 220 } as const;
-const PANEL_W = 520;
+/** The slide-over is 520px wide and sits over the 340px inbox, so it covers only this much of the canvas. */
+const PANEL_OVER_CANVAS = 520 - 340;
 
 /** Zoom controls bottom-left, as in the mockup: out, percent (click: 100%), in, fit. */
 function ZoomControls() {
@@ -132,13 +142,13 @@ function Flow({ ids }: { ids: string[] }) {
   // Remember a manual placement once the drag ends (not on every mouse move).
   const onNodeDragStop = useCallback(() => savePositions(manualRef.current), []);
 
-  // Opening the slide-over covers the right 520px: slide the view left so the chosen card stays visible.
+  // Opening the slide-over covers the inbox and the right edge of the canvas: slide the view left so the chosen card stays visible.
   useEffect(() => {
     if (!panel || !wrap.current) return;
     const node = rf.getNode(panel);
     if (!node) return;
     const { x, y, zoom } = rf.getViewport();
-    const visibleW = wrap.current.clientWidth - PANEL_W;
+    const visibleW = wrap.current.clientWidth - PANEL_OVER_CANVAS;
     if (visibleW < NODE_W) return;
     const right = (node.position.x + NODE_W) * zoom + x;
     const left = node.position.x * zoom + x;

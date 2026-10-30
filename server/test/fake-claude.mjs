@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "garbage" (a non-JSON stdout line first), "hang" (never answers).
+// (tool_use + tool_result), "merge" (messages that arrive during its 300 ms turn are injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
 import readline from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -23,6 +23,8 @@ let tokens = 0;
 let cost = 0;
 let chain = Promise.resolve();
 let closed = false;
+let merging = false;
+const merged = [];
 
 process.stderr.write('[claude-code:unrecognized_model] {"model":"' + model + '"}\n');
 
@@ -37,6 +39,16 @@ async function handle(text) {
   out({ type: 'system', subtype: 'init', session_id: sessionId, model, cwd: process.cwd(), tools: [] });
   out({ type: 'user', message: { role: 'user', content: text }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
   if (text === 'slow') await sleep(400);
+  let replyText = text;
+  if (text === 'merge') {
+    merging = true;
+    await sleep(300);
+    merging = false;
+    for (const m of merged.splice(0)) {
+      out({ type: 'user', message: { role: 'user', content: m }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
+      replyText += `+${m}`;
+    }
+  }
 
   const ctxBase = 1000 + turn * 100;
   const mid = `msg_${sessionId.slice(0, 6)}_${turn}`;
@@ -49,7 +61,7 @@ async function handle(text) {
     out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'v24.0.0', is_error: false }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
   }
 
-  const reply = `echo: ${text}`;
+  const reply = `echo: ${replyText}`;
   if (partial) {
     out({ type: 'stream_event', event: { type: 'message_start', message: { id: mid, usage: usage() } }, parent_tool_use_id: null });
     out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, parent_tool_use_id: null });
@@ -86,7 +98,8 @@ rl.on('line', (line) => {
   } catch {
     return;
   }
-  chain = chain.then(() => handle(text));
+  if (merging) merged.push(text);
+  else chain = chain.then(() => handle(text));
 });
 rl.on('close', () => {
   closed = true;

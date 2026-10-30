@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type {
   AgentSummary,
   CreateAgentRequest,
+  InboxDecision,
+  InboxItem,
   PauseAllResponse,
   ServerMessage,
   Settings,
@@ -28,6 +30,8 @@ export const GRAPH_TAB = 'graph';
 const FIRST_PAGE = 200;
 const OLDER_PAGE = 100;
 const TABS_KEY = 'console.tabs';
+/** How long an answered card stays in the inbox as a compact "Accepted" card. */
+const FLASH_MS = 1600;
 
 export interface ConsoleState {
   conn: ConnectionState;
@@ -48,6 +52,10 @@ export interface ConsoleState {
   newAgentOpen: boolean;
   transcripts: Record<string, TranscriptState>;
   toast: string | null;
+  /** Every inbox item the server has told us about, by id. */
+  inbox: Record<string, InboxItem>;
+  /** Items the user just answered here: shown as a compact "Accepted" card for a moment before they move to History. */
+  flash: Record<string, true>;
 }
 
 interface Actions {
@@ -75,6 +83,8 @@ interface Actions {
   updateAgent(id: string, patch: UpdateAgentRequest): Promise<UpdateAgentResponse | null>;
   createAgent(req: CreateAgentRequest): Promise<AgentSummary>;
   updateSettings(patch: UpdateSettingsRequest): Promise<void>;
+  /** Answers an inbox card. Throws the server's error message so the card can show it. */
+  resolveInbox(id: string, decision: InboxDecision, comment: string | null): Promise<void>;
 }
 
 function loadTabs(): { tabs: string[]; active: string } {
@@ -131,6 +141,8 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       };
     });
 
+  const upsertInbox = (item: InboxItem) => set((s) => ({ inbox: { ...s.inbox, [item.id]: item } }));
+
   const flushDeltas = () => {
     const queue = deltaQueue;
     deltaQueue = [];
@@ -164,10 +176,12 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     newAgentOpen: false,
     transcripts: {},
     toast: null,
+    inbox: {},
+    flash: {},
 
     async boot() {
       set({ bootError: null });
-      const [agents, settings, usage] = await Promise.allSettled([api.listAgents(), api.getSettings(), api.usage()]);
+      const [agents, settings, usage, inbox] = await Promise.allSettled([api.listAgents(), api.getSettings(), api.usage(), api.inbox()]);
       if (agents.status === 'fulfilled') {
         for (const a of agents.value) upsertAgent(a);
         const known = new Set(agents.value.map((a) => a.config.id));
@@ -182,6 +196,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       }
       if (settings.status === 'fulfilled') set({ settings: settings.value });
       if (usage.status === 'fulfilled') set({ usage: usage.value });
+      if (inbox.status === 'fulfilled') for (const item of inbox.value) upsertInbox(item);
     },
 
     /** After a reconnect: refresh snapshots and catch up on transcript items missed while offline. */
@@ -235,6 +250,9 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
           break;
         case 'usage.updated':
           set({ usage: m.usage });
+          break;
+        case 'inbox.updated':
+          upsertInbox(m.item);
           break;
         case 'hello':
           break;
@@ -382,6 +400,21 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       get().openTab(agent.config.id);
       set({ newAgentOpen: false });
       return agent;
+    },
+
+    async resolveInbox(id, decision, comment) {
+      const res = await api.resolveInbox(id, decision, comment);
+      upsertInbox(res.item);
+      set((s) => ({ flash: { ...s.flash, [id]: true } }));
+      setTimeout(
+        () =>
+          set((s) => {
+            const flash = { ...s.flash };
+            delete flash[id];
+            return { flash };
+          }),
+        FLASH_MS,
+      );
     },
 
     async updateSettings(patch) {

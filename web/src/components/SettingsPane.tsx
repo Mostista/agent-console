@@ -5,6 +5,7 @@ import { HANDOFF_DEFAULT, HANDOFF_MAX, HANDOFF_MIN, MODEL_SWITCH_NOTE, ROLE_INFO
 import { useStore } from '../state/store';
 import { EffortControl } from './EffortControl';
 import { FallbackSelect, ModelSelect } from './ModelSelect';
+import { ReportsToSelect } from './ReportsToSelect';
 import { Segmented } from './Segmented';
 import { SpritePicker } from './SpritePicker';
 
@@ -103,6 +104,14 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
         ) : (
           <div className="role-static">{ROLE_INFO[c.role].label}</div>
         )}
+      </div>
+
+      <div className="set-sec">
+        <div className="set-l">
+          <label htmlFor={`reports-${c.id}`}>Reports to</label>
+          <span className="h">its requests and messages go to this orchestrator</span>
+        </div>
+        <ReportsToSelect id={`reports-${c.id}`} value={c.reportsTo} selfId={c.id} onChange={(reportsTo) => void commit({ reportsTo })} />
       </div>
 
       <div className="set-sec">

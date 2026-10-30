@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { supportsFastMode } from '@console/shared';
+import { CONSOLE_SERVER, consoleToolName, supportsFastMode } from '@console/shared';
 import type {
   AgentConfig,
+  Milestones,
+  PermissionMode,
   AgentState,
   AgentStatus,
   AgentSummary,
@@ -24,6 +26,7 @@ import type { SessionRow, Store } from '../store.js';
 import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
 import type { ParseOutput } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
+import { composePrompt } from '../console/protocol.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
@@ -32,17 +35,40 @@ export const DEFAULT_MAX_CONCURRENT = 4;
 /**
  * Everything that is baked into a running process's command line or env. When this differs between the config
  * and the process, the process is outdated and the next message restarts it (same session, new flags).
+ * `prompt` is the full appended prompt (role prompt + console protocol), `permissionMode` the global switch.
  */
-export function launchSignature(config: AgentConfig): string {
+export function launchSignature(config: AgentConfig, permissionMode: PermissionMode, prompt: string): string {
   return JSON.stringify([
     config.model,
     config.effort,
     config.fallbackModel,
     config.fastMode && supportsFastMode(config.model),
     config.mode,
-    effectiveRolePrompt(config),
+    prompt,
+    permissionMode,
   ]);
 }
+
+/** The console MCP server every agent gets (--mcp-config). */
+export interface McpServerSpec {
+  /** Executable, normally node. */
+  command: string;
+  /** Script and any loader flags. */
+  args: string[];
+  /** Base URL of this server, as the MCP process reaches it (http://127.0.0.1:<port>). */
+  url: string;
+}
+
+/** What the manager asks of the console service; wired after construction because the service needs the manager too. */
+export interface ConsoleHooks {
+  /** Secret for one agent's console-mcp process. */
+  tokenFor(agentId: string): string;
+  /** The agent's process ended (stopped, crashed, or being restarted): its open permission prompts can never be answered. */
+  onAgentStopped(agentId: string): void;
+}
+
+/** Tool that answers permission prompts when the global mode is not bypassPermissions. */
+export const PERMISSION_PROMPT_TOOL = consoleToolName('approve');
 
 export interface ManagerOptions {
   store: Store;
@@ -57,6 +83,8 @@ export interface ManagerOptions {
   partialMessages?: boolean;
   /** Grace period between closing stdin and killing the process. */
   stopGraceMs?: number;
+  /** Without it, agents start with no console tools (unit tests of the runtime). */
+  mcpServer?: McpServerSpec;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -80,6 +108,7 @@ interface Runtime {
   restart: { token: number } | null;
   token: number;
   fastMode: { state: string; reason: string | null } | null;
+  milestones: Milestones | null;
 }
 
 interface PendingMessage {
@@ -111,6 +140,7 @@ export class AgentManager {
   private readonly now: () => number;
   private readonly log: (message: string) => void;
   private windows: UsageWindows = { fiveHour: null, sevenDay: null, updatedAt: null };
+  private consoleHooks: ConsoleHooks | null = null;
 
   constructor(options: ManagerOptions) {
     this.opts = options;
@@ -140,6 +170,7 @@ export class AgentManager {
         restart: null,
         token: 0,
         fastMode: null,
+        milestones: row.milestones,
       });
     }
 
@@ -152,6 +183,11 @@ export class AgentManager {
       };
     }
     fs.mkdirSync(this.getSettings().workspaceDir, { recursive: true });
+  }
+
+  /** Connects the console service (tokens for console-mcp, cleanup when a process ends). */
+  attachConsole(hooks: ConsoleHooks): void {
+    this.consoleHooks = hooks;
   }
 
   // ---- settings ----
@@ -207,8 +243,10 @@ export class AgentManager {
       sprite: req.sprite ?? defaults.sprite,
       // Empty means "use the role's default prompt" (effectiveRolePrompt), resolved at launch time.
       systemPrompt: req.systemPrompt ?? '',
+      reportsTo: req.reportsTo ?? null,
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
+    this.checkReportsTo(config.id, config.reportsTo);
     this.store.insertAgent(config, this.iso());
     const rt: Runtime = {
       config,
@@ -226,6 +264,7 @@ export class AgentManager {
       restart: null,
       token: 0,
       fastMode: null,
+      milestones: null,
     };
     this.runtimes.set(config.id, rt);
     this.emitAgent(rt);
@@ -235,11 +274,29 @@ export class AgentManager {
   updateAgent(id: string, patch: UpdateAgentRequest): UpdateAgentResponse {
     const rt = this.mustGet(id);
     if (patch.customRole && rt.config.role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
+    if (patch.reportsTo !== undefined) this.checkReportsTo(id, patch.reportsTo);
     const next: AgentConfig = { ...rt.config, ...patch };
     this.store.updateAgentConfig(next);
     rt.config = next;
     this.emitAgent(rt);
     return { agent: this.summary(rt), appliesOnNextMessage: this.isOutdated(rt) };
+  }
+
+  /** An agent can only report to an existing orchestrator other than itself. */
+  private checkReportsTo(agentId: string, reportsTo: string | null | undefined): void {
+    if (reportsTo === null || reportsTo === undefined) return;
+    if (reportsTo === agentId) throw badRequest('an agent cannot report to itself');
+    const boss = this.runtimes.get(reportsTo);
+    if (!boss) throw badRequest(`reportsTo: no agent ${reportsTo}`);
+    if (boss.config.role !== 'orchestrator') throw badRequest('reportsTo must be an orchestrator');
+  }
+
+  /** The agent's own milestones (the `milestones` tool). Persisted and pushed to the UI. */
+  setMilestones(id: string, milestones: Milestones): void {
+    const rt = this.mustGet(id);
+    rt.milestones = milestones;
+    this.store.setMilestones(id, milestones);
+    this.emitAgent(rt);
   }
 
   // ---- messages ----
@@ -356,7 +413,45 @@ export class AgentManager {
 
   /** True when a live process was launched with a config that differs from the agent's current one. */
   private isOutdated(rt: Runtime): boolean {
-    return rt.proc !== null && rt.proc.alive && rt.launched !== null && rt.launched !== launchSignature(rt.config);
+    return rt.proc !== null && rt.proc.alive && rt.launched !== null && rt.launched !== this.signature(rt);
+  }
+
+  private signature(rt: Runtime): string {
+    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt));
+  }
+
+  /** Role prompt plus the console protocol note (only when the agent gets console tools). */
+  private fullPrompt(rt: Runtime): string {
+    const role = effectiveRolePrompt(rt.config);
+    if (!this.opts.mcpServer) return role;
+    const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
+    return composePrompt(role, boss?.config.name ?? null);
+  }
+
+  /** Writes the agent's --mcp-config file (the console server with this agent's id and secret). */
+  private writeMcpConfig(rt: Runtime, agentDir: string, withApprove: boolean): string | null {
+    const spec = this.opts.mcpServer;
+    if (!spec || !this.consoleHooks) return null;
+    const file = path.join(agentDir, 'mcp.json');
+    const config = {
+      mcpServers: {
+        [CONSOLE_SERVER]: {
+          type: 'stdio',
+          command: spec.command,
+          args: spec.args,
+          env: {
+            AGENT_ID: rt.config.id,
+            CONSOLE_URL: spec.url,
+            AGENT_TOKEN: this.consoleHooks.tokenFor(rt.config.id),
+            // The permission prompt tool is only listed (and only costs tokens) when a person must answer prompts.
+            ...(withApprove ? { CONSOLE_APPROVE: '1' } : {}),
+          },
+        },
+      },
+    };
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(config, null, 2));
+    return file;
   }
 
   private dispatch(rt: Runtime, text: string): void {
@@ -444,18 +539,23 @@ export class AgentManager {
     }
     const hookLogDir = path.join(this.opts.dataDir, 'logs', agentId, 'hooks');
     if (lean) fs.mkdirSync(hookLogDir, { recursive: true });
+    const mcpConfigPath = this.writeMcpConfig(rt, agentDir, settings.permissionMode !== 'bypassPermissions');
 
     const launch = buildLaunch(
       {
         model: rt.config.model,
         effort: rt.config.effort,
         mode: rt.config.mode,
-        rolePrompt: effectiveRolePrompt(rt.config),
+        rolePrompt: this.fullPrompt(rt),
         fallbackModel: rt.config.fallbackModel,
         sessionId: session.sessionId,
         resume,
         settingsPath: agentSettings ? settingsPath : null,
         hookLogDir: lean ? hookLogDir : null,
+        mcpConfigPath,
+        // Only when a person must answer: in Bypass nothing prompts, so the tool is not even registered as the prompt handler.
+        permissionPromptTool: mcpConfigPath && settings.permissionMode !== 'bypassPermissions' ? PERMISSION_PROMPT_TOOL : null,
+        allowedTools: mcpConfigPath ? [`mcp__${CONSOLE_SERVER}`] : [],
       },
       {
         claudeExe: this.opts.claudeExe,
@@ -466,7 +566,7 @@ export class AgentManager {
       },
     );
     rt.lastLaunch = launch;
-    rt.launched = launchSignature(rt.config);
+    rt.launched = this.signature(rt);
     rt.lastIncludesPrior = null;
 
     const sessionId = session.sessionId;
@@ -511,6 +611,7 @@ export class AgentManager {
 
   private onProcessExit(rt: Runtime, sessionId: string, proc: AgentProcess, exit: ProcessExit): void {
     rt.proc = null;
+    this.consoleHooks?.onAgentStopped(rt.config.id);
     const crashed = proc.status === 'error';
     const nowIso = this.iso();
     if (!crashed && exit.requested && rt.restart !== null && rt.restart.token === rt.token) {
@@ -623,6 +724,7 @@ export class AgentManager {
       costUsd: totals.costUsd,
       fastMode: rt.fastMode,
       queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length,
+      milestones: rt.milestones,
       error: rt.error,
       updatedAt: rt.updatedAt,
     };

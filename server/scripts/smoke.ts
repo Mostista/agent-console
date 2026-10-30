@@ -31,7 +31,7 @@ const dataDir = path.join(config.dataDir, `smoke-${new Date().toISOString().repl
 const runtime = createRuntime({ dataDir, log: (m) => console.log(`  [agent] ${m}`) });
 seedDefaultAgent(runtime.manager);
 process.env.LOG_LEVEL = 'silent';
-const app = await buildApp({ manager: runtime.manager, hub: runtime.hub, sprites: runtime.sprites });
+const app = await buildApp({ manager: runtime.manager, console: runtime.console, hub: runtime.hub, sprites: runtime.sprites });
 await app.listen({ host: config.host, port: 0 });
 const addr = app.server.address();
 const port = typeof addr === 'object' && addr ? addr.port : 0;

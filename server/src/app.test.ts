@@ -22,7 +22,7 @@ describe('app', () => {
     process.env.LOG_LEVEL = 'silent';
     rt = makeRuntime();
     seedDefaultAgent(rt.manager);
-    app = await buildApp({ manager: rt.manager, hub: rt.hub, sprites: rt.sprites });
+    app = await buildApp({ manager: rt.manager, console: rt.console, hub: rt.hub, sprites: rt.sprites });
   });
   afterAll(async () => {
     await app.close();

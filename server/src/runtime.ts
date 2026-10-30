@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { AgentManager, DEFAULT_HANDOFF_THRESHOLD } from './agent/manager.js';
-import { config, resolveClaudeExe } from './config.js';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { AgentManager, DEFAULT_HANDOFF_THRESHOLD, type McpServerSpec } from './agent/manager.js';
+import { config, repoRoot, resolveClaudeExe } from './config.js';
+import { ConsoleService } from './console/service.js';
 import { Hub } from './hub.js';
 import { Store } from './store.js';
 
@@ -13,6 +16,10 @@ export interface RuntimeOptions {
   dbFile?: string;
   partialMessages?: boolean;
   stopGraceMs?: number;
+  /** Base URL console-mcp uses to reach this server. Default: http://127.0.0.1:<config.port>. */
+  consoleUrl?: string;
+  /** Override how console-mcp is started (tests). Default: the built console-mcp, else its source through tsx. */
+  mcpServer?: McpServerSpec;
   log?: (message: string) => void;
 }
 
@@ -20,7 +27,18 @@ export interface Runtime {
   store: Store;
   hub: Hub;
   manager: AgentManager;
+  console: ConsoleService;
   sprites: string[];
+}
+
+/** How an agent's claude process starts console-mcp: the built file, or (a fresh checkout without a build) the source through tsx. */
+export function resolveMcpServer(url: string, root: string = repoRoot): McpServerSpec {
+  const dist = path.join(root, 'console-mcp', 'dist', 'index.js');
+  if (fs.existsSync(dist)) return { command: process.execPath, args: [dist], url };
+  const src = path.join(root, 'console-mcp', 'src', 'index.ts');
+  // The child's working directory is the workspace, so tsx must be given by absolute URL.
+  const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href;
+  return { command: process.execPath, args: ['--import', tsx, src], url };
 }
 
 export function loadSpriteIds(file: string = config.spritesFile): string[] {
@@ -42,9 +60,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     broadcast: (m) => hub.broadcast(m),
     partialMessages: options.partialMessages,
     stopGraceMs: options.stopGraceMs,
+    mcpServer: options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`),
     log: options.log,
   });
-  return { store, hub, manager, sprites };
+  const consoleService = new ConsoleService({ store, agents: manager, broadcast: (m) => hub.broadcast(m), log: options.log });
+  manager.attachConsole(consoleService);
+  return { store, hub, manager, console: consoleService, sprites };
 }
 
 /** Creates the default orchestrator when there are no agents yet. Returns true if it created one. */

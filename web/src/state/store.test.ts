@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentSummary, TranscriptItem } from '@console/shared';
+import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
 import { buildTimeline, emptyTranscript } from '../lib/transcript';
 import { GRAPH_TAB, useStore } from './store';
 
 function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): AgentSummary {
   return {
-    config: { id, name: id, role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '' },
+    config: { id, name: id, role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '', reportsTo: null },
     status: {
       agentId: id, state, generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 100_000,
-      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
+      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, milestones: null, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
     },
   };
 }
@@ -16,7 +16,7 @@ function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): Age
 const toolCall = (seq: number): TranscriptItem => ({ kind: 'tool_call', seq, ts: '2026-10-30T10:00:00.000Z', toolUseId: 't1', name: 'Bash', input: {}, startedAt: '2026-10-30T10:00:00.000Z' });
 
 beforeEach(() => {
-  useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true });
+  useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true, inbox: {}, flash: {} });
 });
 
 describe('store: agent updates', () => {
@@ -102,5 +102,66 @@ describe('store: tabs', () => {
     s.openTab('a');
     s.openTab('a');
     expect(useStore.getState().tabs).toEqual(['a']);
+  });
+});
+
+describe('store: inbox', () => {
+  const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
+    id, agentId: 'a', kind: 'question', title: id, detail: null, tool: null, status: 'pending', comment: null,
+    createdAt: '2026-10-30T10:00:00.000Z', resolvedAt: null, blocking: false, ...over,
+  });
+
+  it('keeps items from inbox.updated, replacing an item by id', () => {
+    const { handleMessage } = useStore.getState();
+    handleMessage({ type: 'inbox.updated', item: item('x') });
+    handleMessage({ type: 'inbox.updated', item: item('y') });
+    handleMessage({ type: 'inbox.updated', item: item('x', { status: 'accepted', comment: 'ok', resolvedAt: '2026-10-30T10:01:00.000Z' }) });
+    const { inbox } = useStore.getState();
+    expect(Object.keys(inbox).sort()).toEqual(['x', 'y']);
+    expect(inbox.x).toMatchObject({ status: 'accepted', comment: 'ok' });
+  });
+
+  it('answering a card posts the decision and comment, then shows it as a compact card for a moment', async () => {
+    vi.useFakeTimers();
+    try {
+      const answered = item('x', { status: 'vetoed', comment: 'no', resolvedAt: '2026-10-30T10:01:00.000Z' });
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ item: answered }), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
+      await useStore.getState().resolveInbox('x', 'veto', 'no');
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe('/api/inbox/x/resolve');
+      expect(JSON.parse(String(init.body))).toEqual({ decision: 'veto', comment: 'no' });
+      expect(useStore.getState().inbox.x?.status).toBe('vetoed');
+      expect(useStore.getState().flash.x).toBe(true);
+      vi.advanceTimersByTime(2000);
+      expect(useStore.getState().flash.x).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a failed answer throws the server message and leaves the card pending', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { code: 'already_resolved', message: 'this item is already accepted' } }), { status: 409 })));
+    try {
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
+      await expect(useStore.getState().resolveInbox('x', 'accept', null)).rejects.toThrow('already accepted');
+      expect(useStore.getState().flash.x).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows a console message from another agent as a note, not as the user', () => {
+    const items: TranscriptItem[] = [
+      { kind: 'user_message', seq: 1, ts: '2026-10-30T10:00:00.000Z', text: 'hello' },
+      { kind: 'user_message', seq: 2, ts: '2026-10-30T10:00:01.000Z', text: '[message from scraper] all 12 fixtures done' },
+      { kind: 'user_message', seq: 3, ts: '2026-10-30T10:00:02.000Z', text: '[console] Your request "Use Postgres" was ACCEPTED. Comment: pin v16' },
+    ];
+    const entries = buildTimeline({ ...emptyTranscript(), items, load: 'ready' });
+    expect(entries.map((e) => e.type)).toEqual(['user', 'note', 'note']);
+    expect(entries[1]).toMatchObject({ from: 'scraper', body: 'all 12 fixtures done' });
+    expect(entries[2]).toMatchObject({ from: null, body: 'Your request "Use Postgres" was ACCEPTED. Comment: pin v16' });
   });
 });

@@ -2,6 +2,7 @@
  * Pure transcript logic: merging server items, optimistic user messages, streamed deltas, and turning the
  * result into a flat timeline for the chat view. No React, no I/O, so it is easy to test.
  */
+import { parseConsoleText } from '@console/shared';
 import type {
   AssistantTextItem,
   ThinkingItem,
@@ -140,6 +141,8 @@ export type AgentEntry = { type: 'agent'; key: string; ts: string | null; blocks
 export type TimelineEntry =
   | { type: 'user'; key: string; text: string; ts: string | null; pending: PendingUser | null }
   | AgentEntry
+  /** A message the console put into the stream: from another agent (`from` is its name) or a console note such as the answer to a request (`from` is null). */
+  | { type: 'note'; key: string; from: string | null; body: string; ts: string | null }
   | { type: 'divider'; key: string; label: string; tone: 'muted' | 'danger' };
 
 /** Flattens confirmed items, streamed buffers and optimistic messages into what the chat view renders. */
@@ -163,7 +166,7 @@ export function buildTimeline(state: TranscriptState): TimelineEntry[] {
     switch (item.kind) {
       case 'user_message':
         cur = null;
-        entries.push({ type: 'user', key, text: item.text, ts: item.ts, pending: null });
+        entries.push(userEntry(key, item.text, item.ts));
         break;
       case 'assistant_text':
         if (item.text.trim() === '') break;
@@ -224,6 +227,13 @@ export function buildTimeline(state: TranscriptState): TimelineEntry[] {
     entries.push({ type: 'user', key: `p:${p.localId}`, text: p.text, ts: new Date(p.sentAt).toISOString(), pending: p });
   }
   return entries;
+}
+
+/** A replayed user message is either something the user typed or text the console wrote (agent message, request answer). */
+function userEntry(key: string, text: string, ts: string): TimelineEntry {
+  const parsed = parseConsoleText(text);
+  if (parsed === null) return { type: 'user', key, text, ts, pending: null };
+  return { type: 'note', key, from: parsed.kind === 'agent' ? parsed.from : null, body: parsed.body, ts };
 }
 
 function statusLabel(status: string, detail: string | undefined): string {

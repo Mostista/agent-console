@@ -23,6 +23,7 @@ The lead resolves entries and updates the mockup.
 - What I did meanwhile (closest mockup pattern): Showed only Chat and Settings. The other three are omitted rather than shown disabled, so nothing looks broken. They come with phases 3, 4 and 5.
 - Options I see: (a) omit until built (current); (b) show them greyed out with a "soon" tooltip.
 - Status: open
+- Phase 3 update: Requests and Milestones tabs are built (Chat, Requests, Milestones, Settings). Timeline is still omitted; it needs phase 5 data.
 
 ### New agent form
 - Phase / file: phase 2 / NewAgentModal.tsx
@@ -51,6 +52,7 @@ The lead resolves entries and updates the mockup.
 - What I did meanwhile (closest mockup pattern): Node cards from the mockup in a centred, wrapping row, 28/32px gaps, no edges, no milestone bar, no request chips, no inbox column, no zoom controls, no Completed shelf. Opening the slide-over shifts the cards left by half the panel width (the mockup shifts 90px, but its cards fill more of the canvas). Header summary reads "N agents · W working · I idle" and appends "E errors" only when there are some, so the parts always add up to the total.
 - Options I see: Replaced wholesale by phase 4.
 - Status: open
+- Phase 3 update: the inbox column, request chips, the amber "!" and milestone bars are built. Edges, legend and the Completed shelf are still phase 4.
 
 ### Status vocabulary and dot colours
 - Phase / file: phase 2 / agentView.ts
@@ -58,6 +60,7 @@ The lead resolves entries and updates the mockup.
 - What I did meanwhile (closest mockup pattern): working and starting: green dot, "Working" / "Starting". idle and waiting (process alive between turns): muted dot, "Idle" with the qualifier "not started" or "ready". stopped: muted, "Stopped". error: danger-red dot, "Error" plus the first line of the stderr tail. The tab dot follows the same colours. Amber is never used for status, since nothing needs attention yet (phase 3 requests will).
 - Options I see: Confirm; decide whether an agent that finished a turn should read "Idle" or "Waiting for you".
 - Status: open
+- Phase 3 update: amber is now used for one status only: a tab or panel dot turns amber while that agent has a pending blocking approval (its tool call is waiting for you).
 
 ### Chat extras the mockup does not show
 - Phase / file: phase 2 / chat/*
@@ -79,6 +82,7 @@ The lead resolves entries and updates the mockup.
 - What I did meanwhile (closest mockup pattern): Bypass = bypassPermissions, Default = manual, Accept edits = acceptEdits, Plan = plan. Until phase 3 adds the permission prompt tool, non-bypass modes make tool calls that need approval fail inside the agent, so the control is functional but not yet useful beyond Bypass.
 - Options I see: Phase 3.
 - Status: open
+- Phase 3 update: done. Outside Bypass the agents get `--permission-prompt-tool mcp__console__approve`; a blocking approval card appears in the inbox.
 
 ### Governor vs reviewer
 - Phase / file: phase 2 feedback / roles
@@ -120,6 +124,90 @@ The lead resolves entries and updates the mockup.
 - What the mockup doesn't cover: No fast mode control.
 - What I did meanwhile (closest mockup pattern): A toggle row (the mockup's .tg switch), shown only for models that support fast mode (Opus 5.5, Opus 5, Opus 4.8). The docs say that on subscription plans fast mode is billed from usage credits, not from the plan allowance, so the hint reads "Faster replies on Opus. Billed from your usage credits, not your plan allowance." instead of "uses your allowance faster". If the CLI reports fast mode off (for example usage credits are off on the account), an amber line under the toggle says why. On this account the probe returned fast_mode_state "off" with reason extra_usage_disabled, so fast mode needs usage credits turned on in claude.ai Settings > Usage.
 - Options I see: Keep the corrected wording.
+- Status: open
+
+### Approve / Deny instead of Accept / Veto on permission prompts
+- Phase / file: phase 3 / InboxCard.tsx
+- What the mockup doesn't cover: Cards only have Accept and Veto. The user decided that a blocking permission prompt reads Approve / Deny.
+- What I did meanwhile (closest mockup pattern): Same two buttons (amber primary, ghost secondary), labels Approve / Deny, only for the blocking card. Everything else keeps Accept / Veto.
+- Options I see: keep; or Accept / Veto everywhere.
+- Status: open
+
+### Blocking approval card
+- Phase / file: phase 3 / InboxCard.tsx
+- What the mockup doesn't cover: A card for a tool call that is waiting. The mockup note is "tester keeps working while you decide".
+- What I did meanwhile (closest mockup pattern): The Bash request card (tool pill, command block) with the note "<agent> is waiting for this" and an amber 6px dot (.sdot.wait). The verb in the head reads "needs approval" in amber (the mockup defines .c-verb.amb but never uses it). The sprite on the node gets the amber "!".
+- Options I see: keep the verb grey like the others.
+- Status: open
+
+### Card verbs for questions, and system notes
+- Phase / file: phase 3 / lib/inbox.ts
+- What the mockup doesn't cover: Only "requests" and "suggests" exist. The request tool also has kind "question" (and "approval", a non-blocking request for a yes/no).
+- What I did meanwhile (closest mockup pattern): approval = "requests", question = "asks", suggestion = "suggests", blocking = "needs approval". A rate-limited message leaves a quiet note (kind system) that never shows in the pending list: it goes straight to History with a "Note" tag and its explanation in the comment line. It is stored with status expired because nothing can be answered.
+- Options I see: show system notes as quiet cards in the inbox like the mockup's "decided on its own" card (phase 5).
+- Status: open
+
+### Empty inbox and empty History
+- Phase / file: phase 3 / InboxColumn.tsx
+- What the mockup doesn't cover: An inbox with nothing pending.
+- What I did meanwhile (closest mockup pattern): The Requests-tab empty box (dashed border, 12px muted): "Nothing needs you right now." above History. An empty History reads "Nothing handled yet."
+- Options I see: wording only.
+- Status: open
+
+### History rows: the comment text
+- Phase / file: phase 3 / InboxColumn.tsx
+- What the mockup doesn't cover: The mockup history row says "with comment" but does not show it. The user asked for the comment to show.
+- What I did meanwhile (closest mockup pattern): A third line in the row using the Requests tab's past-comment style (1px left border, 11px muted, "You: ...", one line with ellipsis, full text in the tooltip).
+- Options I see: show only "with comment" as in the mockup.
+- Status: open
+
+### Graph header "N requests" at zero
+- Phase / file: phase 3 / GraphView.tsx
+- What the mockup doesn't cover: The mockup keeps "0 requests" (grey) in the header. The brief says to add it in amber only when > 0.
+- What I did meanwhile (closest mockup pattern): The divider and "N requests" appear only when N > 0.
+- Options I see: always show it, grey at zero.
+- Status: open
+
+### "used ... tok" line on node cards
+- Phase / file: phase 3 / GraphCanvas.tsx
+- What the mockup doesn't cover: The node has no total-tokens line. The user asked for one under the context line.
+- What I did meanwhile (closest mockup pattern): A fourth mono 11px muted line "used 53.9k tok" in the text column. The card grows from 106px to 114px (row 58px to 66px; NODE_H in graphLayout.ts). The sprite and milestone bar keep their place at the top of the left column.
+- Options I see: keep; or drop the "ctx" line and show the two on one row.
+- Status: open
+
+### Milestone bar: current segment and reduced motion
+- Phase / file: phase 3 / MilestonesPane.tsx, inbox.css
+- What the mockup doesn't cover: The mockup pulses the current segment, defines a still variant (.still) it never uses, and shows no current segment on an idle node.
+- What I did meanwhile (closest mockup pattern): The current segment pulses only while the agent is working. With prefers-reduced-motion it becomes the .still look (transparent, 1px success ring) so it stays different from a pending segment. An idle agent shows done and pending segments only.
+- Options I see: always show the current segment.
+- Status: open
+
+### Milestones tab: no times
+- Phase / file: phase 3 / MilestonesPane.tsx
+- What the mockup doesn't cover: Each row shows a clock time (14:02). The milestones tool does not record when an item was finished.
+- What I did meanwhile (closest mockup pattern): The right-hand label reads "done", "in progress" or "pending".
+- Options I see: record a timestamp per finished item (small change in milestones.ts and the store).
+- Status: open
+
+### Messages from other agents in the chat
+- Phase / file: phase 3 / chat/ChatItems.tsx
+- What the mockup doesn't cover: Any message that is not from the user or the agent.
+- What I did meanwhile (closest mockup pattern): A quiet card (background --bg, 1px --border, 6px radius) beside the sender's 32px sprite (dimmed). Head line "message from <16px sprite> <name>" with the time on the right, then the text at 85% opacity. A worker's routed request reads "Request (question) ...". The console's answer to a request ("[console] Your request ... was ACCEPTED") uses the same card headed "console" with the Graph icon in the 32px square.
+- Options I see: show the answer as a plain divider line instead.
+- Status: open
+
+### Reports to
+- Phase / file: phase 3 / ReportsToSelect.tsx, AgentPanel.tsx
+- What the mockup doesn't cover: Which orchestrator an agent reports to.
+- What I did meanwhile (closest mockup pattern): A select in Settings and in the New agent form (the same select as Model), listing "None" and the orchestrators (not the agent itself). The panel header shows plain muted text "Reports to <name>" on its own line under the sub line, because the sub line is already full at 520px.
+- Options I see: put it in the sub line on wide tabs.
+- Status: open
+
+### Agent tool cards for the console tools
+- Phase / file: phase 3 / lib/format.ts
+- What the mockup doesn't cover: How an MCP tool is named on a tool card.
+- What I did meanwhile (closest mockup pattern): "console.message" instead of "mcp__console__message", with a one-line summary ("to scraper: ...", "question: ...", "set 4 milestones").
+- Options I see: keep the raw name.
 - Status: open
 
 ## Resolved

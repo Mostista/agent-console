@@ -1,0 +1,31 @@
+import { useShallow } from 'zustand/react/shallow';
+import { useStore } from '../state/store';
+
+interface Props {
+  id: string;
+  value: string | null;
+  /** The agent being edited (it cannot report to itself); null on the new agent form. */
+  selfId: string | null;
+  onChange: (orchestratorId: string | null) => void;
+}
+
+/** "Reports to": none, or one of the orchestrators. Decides where the agent's requests and messages go. */
+export function ReportsToSelect({ id, value, selfId, onChange }: Props) {
+  // Ids first (strings compare by value, so useShallow is stable); names are read from the agents map below.
+  const ids = useStore(useShallow((s) => s.order.filter((aid) => s.agents[aid]?.config.role === 'orchestrator' && aid !== selfId)));
+  const agents = useStore((s) => s.agents);
+  const orchestrators = ids.map((aid) => ({ id: aid, name: agents[aid]?.config.name ?? aid }));
+  // An orchestrator that no longer exists still shows up, so the select never lies about the stored value.
+  const missing = value !== null && !orchestrators.some((o) => o.id === value);
+  return (
+    <select id={id} value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)}>
+      <option value="">None</option>
+      {orchestrators.map((o) => (
+        <option key={o.id} value={o.id}>
+          {o.name}
+        </option>
+      ))}
+      {missing && <option value={value}>(unknown agent)</option>}
+    </select>
+  );
+}

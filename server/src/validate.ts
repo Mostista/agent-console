@@ -1,5 +1,7 @@
 import path from 'node:path';
 import type {
+  InboxDecision,
+  InboxStatus,
   AgentMode,
   AgentRole,
   CreateAgentRequest,
@@ -15,6 +17,7 @@ import { badRequest } from './errors.js';
 export const ROLES: readonly AgentRole[] = PICKER_ROLES;
 export const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const MODES: readonly AgentMode[] = ['off', 'lean', 'ultra'];
+export const INBOX_STATUSES: readonly InboxStatus[] = ['pending', 'accepted', 'vetoed', 'approved', 'denied', 'expired'];
 export const PERMISSION_MODES: readonly PermissionMode[] = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
 
 /** Explicit model ids only: "claude-haiku-5-5" yes, aliases such as "haiku" no (an alias can resolve to an older model). */
@@ -66,7 +69,7 @@ function sprite(value: unknown, sprites: readonly string[]): string {
   return oneOf('sprite', value, sprites);
 }
 
-const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt'] as const;
+const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt', 'reportsTo'] as const;
 
 function agentFields(b: Body, sprites: readonly string[], partial: boolean): UpdateAgentRequest & { role?: AgentRole } {
   const out: UpdateAgentRequest & { role?: AgentRole } = {};
@@ -84,6 +87,7 @@ function agentFields(b: Body, sprites: readonly string[], partial: boolean): Upd
   if (has('effort')) out.effort = oneOf('effort', b.effort, EFFORTS);
   if (has('mode')) out.mode = oneOf('mode', b.mode, MODES);
   if (has('handoffThreshold')) out.handoffThreshold = integer('handoffThreshold', b.handoffThreshold, 1000, 2_000_000);
+  if (b.reportsTo !== undefined) out.reportsTo = b.reportsTo === null ? null : text('reportsTo', b.reportsTo, 1, 100);
   if (has('sprite')) out.sprite = sprite(b.sprite, sprites);
   if (has('systemPrompt')) {
     if (typeof b.systemPrompt !== 'string' || b.systemPrompt.length > 20000) throw badRequest('systemPrompt must be a string of at most 20000 characters');
@@ -112,6 +116,22 @@ export function parseSendMessage(body: unknown): string {
   if (typeof b.text !== 'string' || b.text.trim() === '') throw badRequest('text must be a non-empty string');
   if (b.text.length > 200_000) throw badRequest('text is too long (max 200000 characters)');
   return b.text;
+}
+
+export const DECISIONS: readonly InboxDecision[] = ['accept', 'veto', 'approve', 'deny'];
+
+export function parseResolve(body: unknown): { decision: InboxDecision; comment: string | null } {
+  const b = asBody(body);
+  rejectUnknown(b, ['decision', 'comment']);
+  const decision = oneOf('decision', b.decision, DECISIONS);
+  if (b.comment !== undefined && b.comment !== null && typeof b.comment !== 'string') throw badRequest('comment must be a string');
+  return { decision, comment: typeof b.comment === 'string' && b.comment.trim() !== '' ? b.comment.trim().slice(0, 2000) : null };
+}
+
+export function parseInboxQuery(query: unknown): { status?: InboxStatus } {
+  const q = (typeof query === 'object' && query !== null ? query : {}) as Record<string, unknown>;
+  if (q.status === undefined || q.status === '') return {};
+  return { status: oneOf('status', q.status, INBOX_STATUSES) };
 }
 
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {

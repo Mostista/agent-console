@@ -6,7 +6,7 @@ export interface XY {
 }
 
 export const NODE_W = 176;
-export const NODE_H = 106;
+export const NODE_H = 114;
 const GAP_X = 40;
 const GAP_Y = 40;
 const STORAGE_KEY = 'console.graph.positions';

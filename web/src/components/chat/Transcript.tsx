@@ -4,7 +4,7 @@ import { isBusy } from '../../lib/agentView';
 import { buildTimeline } from '../../lib/transcript';
 import { useStore } from '../../state/store';
 import { Icon } from '../Icon';
-import { AgentMessage, Divider, UserMessage } from './ChatItems';
+import { AgentMessage, ConsoleNote, Divider, UserMessage } from './ChatItems';
 
 /** Distance from the bottom (px) within which the view keeps following new content. */
 const STICK_PX = 64;
@@ -95,6 +95,8 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
           switch (e.type) {
             case 'user':
               return <UserMessage key={e.key} agentId={id} text={e.text} ts={e.ts} pending={e.pending} />;
+            case 'note':
+              return <ConsoleNote key={e.key} from={e.from} body={e.body} ts={e.ts} />;
             case 'divider':
               return <Divider key={e.key} label={e.label} tone={e.tone} />;
             case 'agent': {

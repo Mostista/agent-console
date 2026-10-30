@@ -72,8 +72,9 @@ export class LineBuffer {
  * output and status changes via handlers.
  *
  * Status: starting (spawned) -> working (from `send` until the matching `result`) -> waiting (between turns)
- * -> stopped | error. Every `send` is answered by exactly one `result` (the CLI queues messages sent
- * mid-turn), so `working` is a counter of unanswered sends.
+ * -> stopped | error. `working` is a counter of unanswered sends. A message sent mid-turn is either queued for the next
+ * turn (its own `result`) or injected into the running turn after a tool call (one `result` for both). The CLI echoes every
+ * user message as a replay when it starts consuming it, so a `result` answers every message echoed since the last `result`.
  */
 export class AgentProcess {
   readonly parser: EventParser;
@@ -86,6 +87,8 @@ export class AgentProcess {
   private readonly stderrTail: string[] = [];
   private currentStatus: ProcessStatus = 'starting';
   private unanswered = 0;
+  /** User messages echoed (replayed) since the last result: all of them are answered by the next result. */
+  private echoed = 0;
   private stopRequested = false;
   private exited = false;
   private exitPromise: Promise<ProcessExit>;
@@ -182,8 +185,10 @@ export class AgentProcess {
     // Output first, status second: the turn_end item is stored before listeners see "waiting".
     this.handlers.onOutput(output, line);
     if (this.currentStatus === 'starting' && this.unanswered === 0) this.setStatus('waiting');
+    if (output.items.some((i) => i.kind === 'user_message' && !i.parentToolUseId)) this.echoed++;
     if (output.turnEnded) {
-      this.unanswered = Math.max(0, this.unanswered - 1);
+      this.unanswered = Math.max(0, this.unanswered - Math.max(1, this.echoed));
+      this.echoed = 0;
       if (this.unanswered === 0) this.setStatus('waiting');
     }
   }

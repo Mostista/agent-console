@@ -1,5 +1,6 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { isBusy, present } from '../lib/agentView';
+import { hasBlockingPending } from '../lib/inbox';
 import { PERMISSION_OPTIONS } from '../lib/models';
 import { GRAPH_TAB, useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -12,6 +13,8 @@ function AgentTab({ id, index }: { id: string; index: number }) {
   const agent = useStore((s) => s.agents[id]);
   const active = useStore((s) => s.active === id);
   const activity = useStore((s) => s.activity[id]);
+  // Amber only when the agent's tool call is waiting for the user's approval; nothing else turns the dot amber.
+  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
   const setActive = useStore((s) => s.setActive);
   const closeTab = useStore((s) => s.closeTab);
   if (!agent) return null;
@@ -48,7 +51,7 @@ function AgentTab({ id, index }: { id: string; index: number }) {
     >
       <Sprite sprite={agent.config.sprite} size={16} working={isBusy(agent.status.state)} />
       <span>{agent.config.name}</span>
-      <span className={`dot ${p.tone}`} title={p.label} />
+      <span className={`dot ${waiting ? 'wait' : p.tone}`} title={waiting ? 'Waiting for your approval' : p.label} />
       <button
         type="button"
         className="x"

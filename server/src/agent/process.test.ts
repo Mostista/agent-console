@@ -55,6 +55,31 @@ async function until(cond: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
+describe('AgentProcess: messages injected into a running turn', () => {
+  it('stays working until the result that answers both, then goes back to waiting', async () => {
+    const h = start();
+    h.proc.send('merge');
+    await new Promise((r) => setTimeout(r, 80));
+    h.proc.send('second'); // arrives mid-turn: the CLI injects it, so only ONE result follows
+    await until(() => h.statuses.at(-1) === 'waiting' && h.outputs.some((o) => o.turnEnded));
+    expect(h.outputs.filter((o) => o.turnEnded)).toHaveLength(1);
+    expect(h.proc.status).toBe('waiting');
+    await h.proc.stop();
+    const exit = await h.exit;
+    expect(exit.requested).toBe(true);
+    expect(h.proc.status).toBe('stopped'); // not "error": no turn was left unanswered
+  });
+
+  it('a queued second message (its own turn) keeps the process working until that second result', async () => {
+    const h = start();
+    h.proc.send('slow');
+    h.proc.send('slow');
+    await until(() => h.statuses.at(-1) === 'waiting');
+    expect(h.outputs.filter((o) => o.turnEnded)).toHaveLength(2); // not "waiting" after the first result
+    await h.proc.stop();
+  });
+});
+
 describe('LineBuffer', () => {
   it('reassembles lines split across chunks, including multi-byte characters', () => {
     const lb = new LineBuffer();

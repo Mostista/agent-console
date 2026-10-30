@@ -132,8 +132,9 @@ describe('launch settings and role prompts', () => {
     for (const id of [w, r, n]) rt.manager.sendMessage(id, 'x');
     await until(() => [w, r, n].every((id) => stateOf(rt, id) === 'waiting'));
     expect(argOf(rt, w, '--append-system-prompt')).toContain('check every requirement');
-    expect(argOf(rt, r, '--append-system-prompt')).toBe('Mine.');
-    expect(rt.manager.inspect(n).launch!.args).not.toContain('--append-system-prompt');
+    expect(argOf(rt, r, '--append-system-prompt')).toMatch(/^Mine\.\n\nConsole tools/);
+    // no role prompt: the console protocol note alone
+    expect(argOf(rt, n, '--append-system-prompt')).toMatch(/^Console tools/);
     expect(rt.manager.getAgent(n).config).toMatchObject({ role: 'none', customRole: 'Scribe' });
   });
 
