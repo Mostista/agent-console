@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AgentPanel } from './components/AgentPanel';
+import { GlobalSettings } from './components/GlobalSettings';
 import { GraphView } from './components/GraphView';
 import { MenuHost } from './components/MenuHost';
 import { NewAgentModal } from './components/NewAgentModal';
@@ -8,7 +9,8 @@ import { Toast } from './components/Toast';
 import { UsageBar } from './components/UsageBar';
 import { ConsoleSocket } from './lib/socket';
 import { useMenu } from './state/menuStore';
-import { GRAPH_TAB, useStore } from './state/store';
+import { startNotifications } from './lib/notificationsRuntime';
+import { GRAPH_TAB, SETTINGS_TAB, useStore } from './state/store';
 
 const HASH_PREFIX = '#agent=';
 
@@ -30,6 +32,9 @@ function useAppWiring() {
     void useStore.getState().boot();
     return () => socket.stop();
   }, []);
+
+  // Desktop notifications: watches the store and the websocket stream; never asks the browser for permission by itself.
+  useEffect(() => startNotifications(), []);
 
   // hash -> panel
   useEffect(() => {
@@ -83,6 +88,7 @@ function ActiveView() {
   const agent = useStore((s) => s.agents[s.active]);
   const loaded = useStore((s) => s.loaded);
   if (active === GRAPH_TAB) return <GraphView />;
+  if (active === SETTINGS_TAB) return <GlobalSettings />;
   if (!agent) {
     return <main className="main">{loaded ? <div className="empty">This agent no longer exists.</div> : <div className="empty dim">Loading…</div>}</main>;
   }

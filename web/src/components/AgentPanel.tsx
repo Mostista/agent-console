@@ -28,8 +28,9 @@ import { MilestonesPane } from './MilestonesPane';
 import { RequestsPane } from './RequestsPane';
 import { SettingsPane } from './SettingsPane';
 import { Sprite } from './Sprite';
+import { TimelinePane } from './TimelinePane';
 
-type PaneTab = 'chat' | 'requests' | 'milestones' | 'settings';
+type PaneTab = 'chat' | 'requests' | 'milestones' | 'timeline' | 'settings';
 
 interface AgentPanelProps {
   agent: AgentSummary;
@@ -249,6 +250,9 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
         <button type="button" role="tab" aria-selected={tab === 'milestones'} className={`p-tab${tab === 'milestones' ? ' on' : ''}`} onClick={() => setTab('milestones')}>
           Milestones
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'timeline'} className={`p-tab${tab === 'timeline' ? ' on' : ''}`} onClick={() => setTab('timeline')}>
+          Timeline
+        </button>
         <button type="button" role="tab" aria-selected={tab === 'settings'} className={`p-tab${tab === 'settings' ? ' on' : ''}`} onClick={() => setTab('settings')}>
           Settings
         </button>
@@ -267,6 +271,10 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
         ) : tab === 'milestones' ? (
           <section className="pane">
             <MilestonesPane agent={agent} />
+          </section>
+        ) : tab === 'timeline' ? (
+          <section className="pane">
+            <TimelinePane agent={agent} />
           </section>
         ) : (
           <section className="pane">

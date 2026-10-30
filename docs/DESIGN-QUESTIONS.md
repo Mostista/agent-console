@@ -24,6 +24,7 @@ The lead resolves entries and updates the mockup.
 - Options I see: (a) omit until built (current); (b) show them greyed out with a "soon" tooltip.
 - Status: open
 - Phase 3 update: Requests and Milestones tabs are built (Chat, Requests, Milestones, Settings). Timeline is still omitted; it needs phase 5 data.
+- Phase 4 update: the Timeline tab is built (Chat, Requests, Milestones, Timeline, Settings). The agent's Settings tab now holds only that agent's own settings; the app-wide ones moved to the global Settings tab.
 
 ### New agent form
 - Phase / file: phase 2 / NewAgentModal.tsx
@@ -270,6 +271,34 @@ The lead resolves entries and updates the mockup.
 - What the mockup doesn't cover: A drag handle on the slide-over's left edge, a splitter between the header and the tabs, and a folded long message.
 - What I did meanwhile (closest mockup pattern): Both handles are invisible 2px lines that show in --border-hi on hover and focus and turn --accent while dragging (a vertical one on the panel's left edge, a horizontal one under the context meter); double-click resets, arrow keys nudge. The header has three stops it snaps to: header only, header + context bar (the new default, so the chat is taller), and everything. Below "everything" the header uses tighter padding and hides the "Reports to" line. With the header-only stop the context meter is not visible at all. A message from another agent is cut at 6 lines with a fade to --bg and a muted "Expand" / "Collapse" link-btn under it.
 - Options I see: a thin context bar under the header at the header-only stop; a visible grip on the handles.
+- Status: open
+
+### Global Settings tab (phase 4)
+- Phase / file: phase 4 / GlobalSettings.tsx, settings.css, TabStrip.tsx
+- What the mockup doesn't cover: The mockup has the sliders icon but no Settings page.
+- What I did meanwhile (closest mockup pattern): The icon opens a "Settings" tab in the tab strip (sliders glyph, close x, middle-click closes, Ctrl+N like an agent tab, remembered across reloads; the icon shows pressed while it is open). The page is a centred 640px column of three sections (Notifications, Agents, Permissions), each a small uppercase heading over a --panel card with --border hairlines, rows of label + one-line hint + control, using the existing .seg, .tg, .txt and .btn controls. Notifications is a table (event | Notify switch | Sound switch) with one "When" segmented row under it; the sound switch is disabled while its event is off; turning a sound on plays the chime as a preview. The milestone "every [N] milestones" field and its Team-wide / Per agent control sit under the Milestones row and stay visible (dimmed) while it is off. Permissions are four radio rows with one plain line each (the top-bar switch stays). Agents holds the messaging rule (moved from the agent tab), the workspace folder (path + "Change..." which opens the existing "Working folder for all agents" dialog) and "Agents working at once" (1 to 32).
+- Options I see: put the sliders page in a modal instead of a tab; add "default model/effort for new agents" (nothing stores it yet, so it is not built).
+- Status: open
+
+### Browser permission banner and silent system sound (phase 4)
+- Phase / file: phase 4 / GlobalSettings.tsx, notificationsRuntime.ts
+- What the mockup doesn't cover: How to ask for the browser's notification permission, and what to show when it is blocked.
+- What I did meanwhile (closest mockup pattern): A banner row at the top of the Notifications card, never shown as a popup and never requested on page load. Not asked yet: --accent-bg row with a solid "Allow desktop notifications" button. Allowed: a muted row with a green check and a "Send a test" button. Blocked: amber text saying how to re-enable it in the address bar's site settings, no button. Notifications are created `silent` so the system sound never doubles the console's own chime or ignores the sound switch; the chime (two soft sine notes from the Web Audio API) also plays when the browser has not allowed notifications.
+- Options I see: because "waiting on you" and "finished" are on by default but do nothing until the browser permission is granted, a one-time quiet hint (for example on the first pending request) could point to Settings -> Notifications. Not built, since the user asked for no prompt on load.
+- Status: open
+
+### Timeline tab (phase 4)
+- Phase / file: phase 4 / TimelinePane.tsx, settings.css
+- What the mockup doesn't cover: The mockup timeline is a plain list of time + text with a dotted spine; the user asked for filter chips, glyphs, relative times and links to other agents.
+- What I did meanwhile (closest mockup pattern): A sticky row of filter chips (All, Milestones, Messages, Requests, Lifecycle, Errors; pill buttons using --border / --raised like the segmented control) above one compact row per event: a 13px line glyph (green for milestone and finished, amber for requests, red for errors, muted otherwise), the text, and a mono relative time on the right (the exact time on hover). The mockup's dotted spine is dropped in favour of hairline separators like the Milestones list. The other agent's name in a message event is underlined in --border-hi and opens its chat tab. Empty: "No events yet." A filter with no matches: "Nothing under <chip>."
+- Options I see: restore the spine; group events by day once a timeline spans several days.
+- Status: open
+
+### Notification counters reset on page load (phase 4)
+- Phase / file: phase 4 / notifications.ts
+- What the mockup doesn't cover: Whether "every X milestones" keeps counting across reloads.
+- What I did meanwhile: The count lives in memory and starts at 0 when the page opens (only milestone events that arrive while the page is open count). Nothing that already existed when the page opened (pending requests, finished or crashed agents, a usage window already above 90%) notifies.
+- Options I see: persist the counters in localStorage.
 - Status: open
 
 ## Resolved

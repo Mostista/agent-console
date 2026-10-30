@@ -3,7 +3,7 @@ import { isBusy, present } from '../lib/agentView';
 import { hasBlockingPending } from '../lib/inbox';
 import { PERMISSION_OPTIONS } from '../lib/models';
 import { useMenu } from '../state/menuStore';
-import { GRAPH_TAB, useStore } from '../state/store';
+import { GRAPH_TAB, SETTINGS_TAB, useStore } from '../state/store';
 import { Icon } from './Icon';
 import { InlineName, StatusBubble } from './NodeExtras';
 import { Segmented } from './Segmented';
@@ -76,6 +76,54 @@ function AgentTab({ id, index }: { id: string; index: number }) {
   );
 }
 
+function SettingsTab({ index }: { index: number }) {
+  const active = useStore((s) => s.active === SETTINGS_TAB);
+  const setActive = useStore((s) => s.setActive);
+  const closeTab = useStore((s) => s.closeTab);
+  const hint = index < 8 ? `Ctrl+${index + 2}` : undefined;
+  return (
+    <div
+      className={`tab page-tab${active ? ' active' : ''}`}
+      role="tab"
+      tabIndex={0}
+      aria-selected={active}
+      data-hint={hint}
+      data-page="settings"
+      onClick={() => setActive(SETTINGS_TAB)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setActive(SETTINGS_TAB);
+        }
+      }}
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          closeTab(SETTINGS_TAB);
+        }
+      }}
+    >
+      <Icon name="sliders" />
+      <span>Settings</span>
+      <button
+        type="button"
+        className="x"
+        aria-label="Close Settings"
+        title="Close tab"
+        onClick={(e) => {
+          e.stopPropagation();
+          closeTab(SETTINGS_TAB);
+        }}
+      >
+        <Icon name="x" />
+      </button>
+    </div>
+  );
+}
+
 export function TabStrip() {
   const tabs = useStore((s) => s.tabs);
   const active = useStore((s) => s.active);
@@ -83,6 +131,7 @@ export function TabStrip() {
   const setActive = useStore((s) => s.setActive);
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
   const updateSettings = useStore((s) => s.updateSettings);
+  const openSettings = useStore((s) => s.openSettings);
 
   return (
     <header className="tabbar">
@@ -98,9 +147,7 @@ export function TabStrip() {
           <Icon name="grid" />
           <span>Graph</span>
         </button>
-        {tabs.map((id, i) => (
-          <AgentTab key={id} id={id} index={i} />
-        ))}
+        {tabs.map((id, i) => (id === SETTINGS_TAB ? <SettingsTab key={id} index={i} /> : <AgentTab key={id} id={id} index={i} />))}
         <button type="button" className="tab-add" title="New agent" aria-label="New agent" onClick={() => setNewAgentOpen(true)}>
           <Icon name="plus" />
         </button>
@@ -113,7 +160,7 @@ export function TabStrip() {
           options={PERMISSION_OPTIONS.map((o) => ({ value: o.mode, label: o.label }))}
           onChange={(mode) => void updateSettings({ permissionMode: mode })}
         />
-        <button type="button" className="icon-btn" title="Settings" aria-label="Settings">
+        <button type="button" className="icon-btn" title="Settings" aria-label="Settings" aria-pressed={active === SETTINGS_TAB} onClick={openSettings}>
           <Icon name="sliders" />
         </button>
       </div>
