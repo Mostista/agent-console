@@ -16,7 +16,7 @@ function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): Age
 const toolCall = (seq: number): TranscriptItem => ({ kind: 'tool_call', seq, ts: '2026-10-30T10:00:00.000Z', toolUseId: 't1', name: 'Bash', input: {}, startedAt: '2026-10-30T10:00:00.000Z' });
 
 beforeEach(() => {
-  useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true, inbox: {}, flash: {} });
+  useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true, inbox: {}, flash: {}, answering: {} });
 });
 
 describe('store: agent updates', () => {
@@ -148,6 +148,57 @@ describe('store: inbox', () => {
       useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
       await expect(useStore.getState().resolveInbox('x', 'accept', null)).rejects.toThrow('already accepted');
       expect(useStore.getState().flash.x).toBeUndefined();
+      expect(useStore.getState().answering.x).toBeUndefined();
+      expect(useStore.getState().inbox.x?.status).toBe('pending');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows the answer at once, and an inbox.updated that beats the HTTP response does not drop the card', async () => {
+    vi.useFakeTimers();
+    let respond!: (res: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => (respond = resolve))));
+    try {
+      const accepted = item('x', { status: 'accepted', comment: 'fine', resolvedAt: '2026-10-30T10:01:00.000Z' });
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
+      const done = useStore.getState().resolveInbox('x', 'accept', 'fine');
+      // Before any reply: flagged as answered, so the card stays mounted in its compact view.
+      expect(useStore.getState()).toMatchObject({ flash: { x: true }, answering: { x: { decision: 'accept', comment: 'fine' } } });
+      expect(useStore.getState().inbox.x?.status).toBe('pending');
+
+      // The websocket update arrives first.
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: accepted });
+      expect(useStore.getState().flash.x).toBe(true);
+      expect(useStore.getState().inbox.x?.status).toBe('accepted');
+
+      // Then the HTTP response: same item, nothing removed.
+      respond(new Response(JSON.stringify({ item: accepted }), { status: 200 }));
+      await done;
+      expect(useStore.getState().flash.x).toBe(true);
+      expect(useStore.getState().answering.x).toBeUndefined();
+      expect(useStore.getState().inbox.x).toMatchObject({ status: 'accepted', comment: 'fine' });
+      vi.advanceTimersByTime(2000);
+      expect(useStore.getState().flash.x).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('answering twice sends once, and answering an item that is already answered sends nothing', async () => {
+    const accepted = item('x', { status: 'accepted', resolvedAt: '2026-10-30T10:01:00.000Z' });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ item: accepted }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: item('x') });
+      const first = useStore.getState().resolveInbox('x', 'accept', null);
+      const second = useStore.getState().resolveInbox('x', 'accept', null);
+      await Promise.all([first, second]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await useStore.getState().resolveInbox('x', 'veto', 'late');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(useStore.getState().inbox.x?.status).toBe('accepted');
     } finally {
       vi.unstubAllGlobals();
     }

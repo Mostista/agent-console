@@ -8,12 +8,15 @@ import { Icon } from './Icon';
 import { InboxCard } from './InboxCard';
 import { Sprite } from './Sprite';
 
-/** One row of History: sprite, title, "agent · time", the comment if there is one, and the outcome tag. */
+/** One row of History: sprite, title, "agent · time · with comment", the comment as a quiet line that expands, and the outcome tag. */
 export function HistoryRow({ item, withAgent = true }: { item: InboxItem; withAgent?: boolean }) {
   const agent = useStore((s) => s.agents[item.agentId]);
   const now = useNow();
+  const [open, setOpen] = useState(false);
   const tag = statusTag(item);
-  const sub = [withAgent ? (agent?.config.name ?? 'agent') : null, relativeTime(item.resolvedAt ?? item.createdAt, now)].filter(Boolean).join(' · ');
+  const sub = [withAgent ? (agent?.config.name ?? 'agent') : null, relativeTime(item.resolvedAt ?? item.createdAt, now), item.comment ? 'with comment' : null]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <div className="hrow" data-item={item.id}>
       {agent ? <Sprite sprite={agent.config.sprite} size={16} /> : <span className="sw s16" />}
@@ -23,9 +26,9 @@ export function HistoryRow({ item, withAgent = true }: { item: InboxItem; withAg
         </div>
         <div className="h-s">{sub}</div>
         {item.comment && (
-          <div className="h-c" title={item.comment}>
-            <b>You:</b> {item.comment}
-          </div>
+          <button type="button" className={`h-c h-cbtn${open ? ' open' : ''}`} aria-expanded={open} title={open ? 'Hide comment' : 'Show comment'} onClick={() => setOpen((o) => !o)}>
+            {item.comment}
+          </button>
         )}
         {!item.comment && item.kind === 'system' && item.detail && (
           <div className="h-c" title={item.detail}>

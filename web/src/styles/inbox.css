@@ -434,6 +434,26 @@
   color: var(--text);
   opacity: 0.85;
 }
+/* the comment in History: a quiet line that expands to the full text on click */
+.h-cbtn {
+  display: block;
+  width: 100%;
+  margin-top: var(--sp-2);
+  padding: 0 0 0 var(--sp-4);
+  background: none;
+  border: 0;
+  border-left: 1px solid var(--border-hi);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.h-cbtn:hover {
+  color: var(--text);
+}
+.h-cbtn.open {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .tag {
   height: 18px;
   padding: 0 6px;

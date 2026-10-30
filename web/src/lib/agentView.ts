@@ -4,10 +4,12 @@ export type Tone = 'work' | 'idle' | 'error';
 
 export interface AgentPresentation {
   tone: Tone;
-  /** "Working", "Idle", ... */
+  /** "Working", "Idle", "Waiting for you" ... */
   label: string;
   /** Short qualifier after the label, may be empty. */
   detail: string;
+  /** A blocking approval is pending: the dot is amber and the label reads "Waiting for you". */
+  waiting: boolean;
 }
 
 const LABELS: Record<AgentState, string> = {
@@ -23,18 +25,23 @@ export function isBusy(state: AgentState): boolean {
   return state === 'working' || state === 'starting';
 }
 
-/** Label, dot colour and qualifier for an agent's status line. `activity` is what the agent is doing right now. */
-export function present(agent: AgentSummary, activity: string | undefined): AgentPresentation {
+/**
+ * Label, dot colour and qualifier for an agent's status line. `activity` is what the agent is doing right now.
+ * `waiting`: the agent has a blocking approval pending. The status text then reads "Waiting for you" and the caller colours only the dot.
+ */
+export function present(agent: AgentSummary, activity: string | undefined, waiting = false): AgentPresentation {
   const { state, queued, error } = agent.status;
   const tone: Tone = isBusy(state) ? 'work' : state === 'error' ? 'error' : 'idle';
+  let label = LABELS[state];
   let detail = '';
-  if (state === 'working') detail = activity ?? '';
+  if (waiting) label = 'Waiting for you';
+  else if (state === 'working') detail = activity ?? '';
   else if (state === 'starting') detail = 'launching claude';
   else if (state === 'idle') detail = 'not started';
   else if (state === 'waiting') detail = 'ready';
   else if (state === 'error') detail = (error ?? '').split('\n', 1)[0]?.slice(0, 60) ?? '';
   if (queued > 0) detail = detail ? `${detail} · ${queued} queued` : `${queued} queued`;
-  return { tone, label: LABELS[state], detail };
+  return { tone, label, detail, waiting };
 }
 
 /** Live "what is it doing" label for a transcript item kind: a string to set, null to clear, undefined for no change. */
