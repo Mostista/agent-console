@@ -1,5 +1,8 @@
 import type {
+  AgentFilesResponse,
   AgentSummary,
+  ImageInput,
+  UploadAttachmentResponse,
   ApiErrorBody,
   BatchRequest,
   BatchResponse,
@@ -107,6 +110,42 @@ async function request<T>(method: string, url: string, body?: unknown, retried =
   return (await res.json()) as T;
 }
 
+/**
+ * A request that is not JSON-in/JSON-out (a raw upload) or that reads local files (so it needs the secret on a GET too).
+ * Same secret handling as `request`: fetched once, fetched again when the server restarted and rejects it.
+ */
+async function secretFetch(url: string, init: RequestInit, retried = false): Promise<Response> {
+  const headers = { ...(init.headers as Record<string, string> | undefined), [USER_SECRET_HEADER]: await sessionSecret(retried) };
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers });
+  } catch {
+    throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
+  }
+  if (res.status === 401 && !retried) {
+    let code = '';
+    try {
+      code = ((await res.clone().json()) as ApiErrorBody).error.code;
+    } catch {
+      /* not our error shape */
+    }
+    if (code === 'bad_secret') return secretFetch(url, init, true);
+  }
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`;
+    let code = 'http';
+    try {
+      const err = (await res.json()) as ApiErrorBody;
+      message = err.error.message;
+      code = err.error.code;
+    } catch {
+      /* keep the status line */
+    }
+    throw new ApiRequestError(message, res.status, code);
+  }
+  return res;
+}
+
 /** Newest page of a transcript is requested with `before` set to this. */
 export const LATEST = Number.MAX_SAFE_INTEGER;
 
@@ -114,7 +153,18 @@ export const api = {
   listAgents: () => request<AgentSummary[]>('GET', '/api/agents'),
   createAgent: (req: CreateAgentRequest) => request<AgentSummary>('POST', '/api/agents', req),
   updateAgent: (id: string, patch: UpdateAgentRequest) => request<UpdateAgentResponse>('PATCH', `/api/agents/${id}`, patch),
-  sendMessage: (id: string, text: string) => request<SendMessageResponse>('POST', `/api/agents/${id}/messages`, { text }),
+  sendMessage: (id: string, text: string, images?: ImageInput[]) =>
+    request<SendMessageResponse>('POST', `/api/agents/${id}/messages`, images && images.length > 0 ? { text, images } : { text }),
+  /** Saves a file in the agent's working folder (attachments/) and returns where. */
+  uploadAttachment: async (id: string, file: File): Promise<UploadAttachmentResponse> => {
+    const res = await secretFetch(`/api/agents/${id}/attachments`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) }, body: file });
+    return (await res.json()) as UploadAttachmentResponse;
+  },
+  /** Files and folders in the agent's working folder that match `q`, for the @ picker. */
+  agentFiles: async (id: string, q: string, signal?: AbortSignal): Promise<AgentFilesResponse> => {
+    const res = await secretFetch(`/api/agents/${id}/files?q=${encodeURIComponent(q)}`, { signal });
+    return (await res.json()) as AgentFilesResponse;
+  },
   pauseAll: () => request<PauseAllResponse>('POST', '/api/agents/pause-all'),
   /** Ends a pause-all without sending a message. */
   resume: () => request<ResumeResponse>('POST', '/api/agents/resume'),

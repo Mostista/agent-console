@@ -6,11 +6,13 @@ import type {
   AgentRole,
   CreateAgentRequest,
   EffortLevel,
+  ImageInput,
   PermissionMode,
   UpdateAgentRequest,
   UpdateSettingsRequest,
 } from '@console/shared';
 import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, PICKER_ROLES } from '@console/shared';
+import { parseImages } from './agent/input.js';
 import { badRequest } from './errors.js';
 
 /** Roles a request may set. 'governor' is internal (phase 5) and not accepted from the API. */
@@ -116,6 +118,17 @@ export function parseSendMessage(body: unknown): string {
   if (typeof b.text !== 'string' || b.text.trim() === '') throw badRequest('text must be a non-empty string');
   if (b.text.length > 200_000) throw badRequest('text is too long (max 200000 characters)');
   return b.text;
+}
+
+/** The user's chat message: text (may be empty when images are attached) plus optional images. */
+export function parseUserMessage(body: unknown): { text: string; images: ImageInput[] } {
+  const b = asBody(body);
+  rejectUnknown(b, ['text', 'images']);
+  const images = parseImages(b.images);
+  if (typeof b.text !== 'string') throw badRequest('text must be a string');
+  if (images.length === 0 && b.text.trim() === '') throw badRequest('text must be a non-empty string');
+  if (b.text.length > 200_000) throw badRequest('text is too long (max 200000 characters)');
+  return { text: b.text, images };
 }
 
 export const DECISIONS: readonly InboxDecision[] = ['accept', 'veto', 'approve', 'deny'];

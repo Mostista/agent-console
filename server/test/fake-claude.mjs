@@ -29,7 +29,8 @@ const merged = [];
 
 process.stderr.write('[claude-code:unrecognized_model] {"model":"' + model + '"}\n');
 
-async function handle(text) {
+// `content` is what the stdin line carried: a string, or content blocks (text and images). It is echoed back as the replay.
+async function handle(text, content = text) {
   turn++;
   if (text === 'crash') {
     process.stderr.write('fatal: simulated crash\n');
@@ -38,7 +39,7 @@ async function handle(text) {
   if (text === 'hang') return new Promise(() => {});
   if (text === 'garbage') process.stdout.write('this is not json\n');
   out({ type: 'system', subtype: 'init', session_id: sessionId, model, cwd: process.cwd(), tools: [] });
-  out({ type: 'user', message: { role: 'user', content: text }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
+  out({ type: 'user', message: { role: 'user', content }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
   if (text === 'slow') await sleep(400);
   let replyText = text;
   if (text === 'merge') {
@@ -103,15 +104,17 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   if (!line.trim()) return;
   let text = '';
+  let content = '';
   try {
-    text = JSON.parse(line).message.content;
+    content = JSON.parse(line).message.content;
+    text = typeof content === 'string' ? content : content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   } catch {
     return;
   }
   if (merging) {
     merged.push(text);
     endMerge?.();
-  } else chain = chain.then(() => handle(text));
+  } else chain = chain.then(() => handle(text, content));
 });
 rl.on('close', () => {
   closed = true;

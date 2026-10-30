@@ -50,11 +50,11 @@ async function main(): Promise<void> {
     await composer.fill('Write a 300 word story about a lighthouse keeper.');
     await composer.press('Enter');
     await page.locator('.panel .md.streaming').last().waitFor({ timeout: 90_000 });
-    await page.locator('.panel .btn.stop').click();
+    await page.locator('.panel .cbar button[aria-label="Stop"]').click();
     await waitFor(async () => ['stopped', 'waiting', 'idle'].includes((await agentState(id)).state), 'agent stopped', 20_000);
     await page.locator('.panel .fin-note', { hasText: 'stopped' }).last().waitFor({ timeout: 5000 });
     check(true, 'Stop ends the turn and the transcript shows a "stopped" line');
-    check((await page.locator('.panel .btn.stop').count()) === 0, 'Stop button disappears once the agent is not working');
+    check((await page.locator('.panel .cbar button[aria-label="Stop"]').count()) === 0, 'Stop button disappears once the agent is not working');
   } finally {
     await api('PATCH', `/api/agents/${id}`, { model: originalModel }).catch(() => undefined);
     if (errors.length > 0) log(`browser errors:\n  ${errors.join('\n  ')}`);

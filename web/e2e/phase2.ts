@@ -123,7 +123,7 @@ async function liveChat(page: Page, id: string): Promise<void> {
   check(true, 'user message shows optimistically');
 
   await waitFor(async () => (await agentState(id)).state === 'working', 'agent working', 30_000);
-  check(await page.locator('.panel .btn.stop').isVisible(), 'Stop button visible while working');
+  check(await page.locator('.panel .cbar button[aria-label="Stop"]').isVisible(), 'Stop button visible while working');
 
   await waitFor(async () => (await page.locator('.panel .tool').count()) > 0, 'tool card to appear', 120_000);
   check(true, 'Bash tool card appears');
