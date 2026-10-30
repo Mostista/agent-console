@@ -244,7 +244,8 @@
   align-items: center;
   gap: var(--sp-2);
 }
-/* "Open in tab" collapses to its icon (aria-label + tooltip stay) when the header is narrow */
+/* "Open in tab" collapses to its icon (aria-label + tooltip stay) when the header is narrow. It keeps its button outline, so the
+   external-link glyph still reads as an action and not as part of the title. */
 @container phead (max-width: 540px) {
   .p-open .p-open-lbl {
     display: none;
@@ -253,11 +254,12 @@
     width: 28px;
     height: 28px;
     padding: 0;
-    border-color: transparent;
-    color: var(--muted);
+    border-color: var(--border-hi);
+    color: var(--text);
   }
   .p-open:hover {
-    color: var(--text);
+    border-color: var(--accent-line);
+    color: var(--accent-hi);
   }
 }
 

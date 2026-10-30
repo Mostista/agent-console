@@ -150,6 +150,40 @@
   }
 }
 
+/* ---------- the graph's top bar ("New agent" + stats) ---------- */
+/*
+ * The bar spans only the canvas that the open panel leaves free (the panel overlays the canvas's right side, and --panel-w is 0px
+ * without one). "New agent" never shrinks or gets cut; the stats go first: the tree of states, then the rest, when the room runs short.
+ */
+.c-top {
+  right: calc(var(--panel-w, 0px) + 12px);
+  container-type: inline-size;
+  container-name: ctop;
+  pointer-events: none;
+}
+.c-top > * {
+  pointer-events: auto;
+}
+.c-top > .btn {
+  flex: none;
+  white-space: nowrap;
+}
+.c-top > .c-stats {
+  min-width: 0;
+  white-space: nowrap;
+}
+@container ctop (max-width: 430px) {
+  .c-stats .c-branch,
+  .c-stats .c-rows {
+    display: none;
+  }
+}
+@container ctop (max-width: 300px) {
+  .c-top > .c-stats {
+    display: none;
+  }
+}
+
 /* ---------- the graph view's right column ---------- */
 /*
  * The inbox is positioned over the canvas, not a grid column of its own, so it can be dragged. Docked (the default) it keeps the
@@ -435,15 +469,22 @@
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  height: 32px;
+  min-height: 32px;
+  padding: 2px 0;
+}
+/* the name has priority: it wraps (at the hyphens) rather than being cut, and the verb drops below it when there is no room beside it */
+.c-id {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: 1.3;
 }
 .c-who {
   font-size: var(--fs-sm2);
   font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+.c-who.amb {
+  color: var(--accent);
 }
 .c-verb {
   font-size: var(--fs-sm);
@@ -454,6 +495,7 @@
   color: var(--accent);
 }
 .c-time {
+  flex: none;
   margin-left: auto;
   font-size: var(--fs-xs2);
   color: var(--muted);
@@ -510,24 +552,37 @@
   font-weight: 500;
   color: var(--danger);
 }
-/* permission cards: the tool pill and whose words the line below is, then the purpose, then the command behind a toggle */
-.c-tool {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
+/* permission cards: the purpose is the title, with the tool pill in front and a quiet "i" after it, then the command behind a toggle */
+.c-purpose-row {
   margin-top: var(--sp-2);
 }
-.c-tool .tool-pill {
-  margin-right: 0;
-  vertical-align: baseline;
-}
-.c-says-l {
-  font-size: var(--fs-xs2);
-  font-weight: 500;
+.c-info {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-left: 2px;
+  vertical-align: -2px;
   color: var(--muted);
+  opacity: 0.8;
+  cursor: help;
+  border-radius: 50%;
 }
-.c-purpose {
-  margin-top: var(--sp-2);
+.c-info:hover,
+.c-info:focus-visible {
+  color: var(--text);
+  opacity: 1;
+}
+.c-info svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+.c-info circle:last-child {
+  fill: currentColor;
 }
 .show-cmd {
   margin: var(--sp-3) 0 0 -6px;
@@ -550,19 +605,8 @@
   color: var(--muted);
   user-select: none;
 }
-.c-note {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin-top: var(--sp-3);
-  font-size: var(--fs-xs2);
-  color: var(--muted);
-}
-.add-c {
-  margin-top: var(--sp-3);
-}
 .c-comment {
-  margin-top: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 .c-comment textarea {
   width: 100%;
@@ -591,6 +635,20 @@
 }
 .c-actions .btn {
   padding: 0 9px;
+}
+/* "add comment": a quiet icon button at the end of the action row */
+.c-actions .add-c {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+}
+.c-actions .add-c .ico {
+  width: 15px;
+  height: 15px;
+}
+.c-actions .add-c.on {
+  color: var(--accent);
+  background: var(--accent-bg);
 }
 .c-done {
   display: flex;
@@ -908,12 +966,24 @@
   font-size: var(--fs-xs2);
   color: var(--muted);
 }
+/* one line: "message from" and the time keep their size, a long sender name is cut with an ellipsis (full name in the tooltip) */
+.note-head > span,
+.note-head > .sw,
+.note-head > svg {
+  flex: none;
+  white-space: nowrap;
+}
 .note-head b {
+  min-width: 0;
   font-weight: 600;
   color: var(--text);
   opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .note-head .mono {
+  flex: none;
   margin-left: auto;
   font-size: var(--fs-xs);
 }
@@ -925,7 +995,4 @@
   opacity: 0.85;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.add-c {
-  margin-left: -6px;
 }

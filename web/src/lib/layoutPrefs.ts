@@ -6,7 +6,7 @@ import { useSyncExternalStore } from 'react';
 
 export const PANEL_W_DEFAULT = 520;
 export const PANEL_W_MIN = 360;
-/** The graph strip that must stay usable to the left of the slide-over. */
+/** The graph strip that must stay usable beside the slide-over and the expanded inbox: whatever they take, this much canvas is left. */
 export const GRAPH_STRIP_MIN = 300;
 /** Never wider than this, however large the window is. */
 export const PANEL_W_CAP = 1400;
@@ -25,14 +25,12 @@ const SNAP_PX = 8;
 export const INBOX_W_DEFAULT = 340;
 export const INBOX_W_MIN = 280;
 export const INBOX_W_CAP = 640;
-/** Canvas that must stay visible beside the inbox (and the agent panel). */
-export const INBOX_STRIP_MIN = 240;
 /** A floating inbox is as tall as the area allows, up to this, unless the user dragged its bottom edge. */
 export const INBOX_H_DEFAULT = 620;
 export const INBOX_H_MIN = 200;
 export const INBOX_H_CAP = 1200;
 /** Space kept between a floating inbox and the edges of the area (matches INBOX_GAP in lib/inbox.ts). */
-const INBOX_EDGE_GAP = 12;
+export const INBOX_EDGE_GAP = 12;
 
 export interface LayoutPrefs {
   /** Width the user picked for the slide-over. The width actually shown also depends on the window (see clampPanelWidth). */
@@ -50,21 +48,25 @@ function finite(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n);
 }
 
-/** Widest the slide-over may be in a window of this width: leaves a usable strip of graph. Never below the minimum. */
-export function maxPanelWidth(viewportW: number): number {
-  const room = finite(viewportW) ? viewportW - GRAPH_STRIP_MIN : PANEL_W_DEFAULT;
+/**
+ * Widest the slide-over may be in a window of this width: leaves a usable strip of graph beside it and the expanded inbox
+ * (`inboxW`, 0 when the inbox is collapsed). Never below the minimum, never above the cap.
+ */
+export function maxPanelWidth(viewportW: number, inboxW = 0): number {
+  const taken = finite(inboxW) ? Math.max(0, inboxW) : 0;
+  const room = finite(viewportW) ? viewportW - GRAPH_STRIP_MIN - taken : PANEL_W_DEFAULT;
   return Math.max(PANEL_W_MIN, Math.min(PANEL_W_CAP, Math.round(room)));
 }
 
-/** Clamps a slide-over width to [min, max for this window]. A non-number gives the default (clamped). */
-export function clampPanelWidth(w: unknown, viewportW: number): number {
+/** Clamps a slide-over width to [min, max for this window and inbox]. A non-number gives the default (clamped). */
+export function clampPanelWidth(w: unknown, viewportW: number, inboxW = 0): number {
   const v = finite(w) ? w : PANEL_W_DEFAULT;
-  return Math.round(Math.min(maxPanelWidth(viewportW), Math.max(PANEL_W_MIN, v)));
+  return Math.round(Math.min(maxPanelWidth(viewportW, inboxW), Math.max(PANEL_W_MIN, v)));
 }
 
 /** Widest the inbox may be: leaves a strip of canvas free beside it and the agent panel. Never below the minimum, never above the cap. */
 export function maxInboxWidth(containerW: number, panelW = 0): number {
-  const room = finite(containerW) ? containerW - (finite(panelW) ? Math.max(0, panelW) : 0) - INBOX_STRIP_MIN : INBOX_W_DEFAULT;
+  const room = finite(containerW) ? containerW - (finite(panelW) ? Math.max(0, panelW) : 0) - GRAPH_STRIP_MIN : INBOX_W_DEFAULT;
   return Math.max(INBOX_W_MIN, Math.min(INBOX_W_CAP, Math.round(room)));
 }
 
@@ -72,6 +74,38 @@ export function maxInboxWidth(containerW: number, panelW = 0): number {
 export function clampInboxWidth(w: unknown, containerW: number, panelW = 0): number {
   const v = finite(w) ? w : INBOX_W_DEFAULT;
   return Math.round(Math.min(maxInboxWidth(containerW, panelW), Math.max(INBOX_W_MIN, v)));
+}
+
+export interface FitInput {
+  /** Window width. */
+  vw: number;
+  /** The widths the user picked (what is stored). */
+  panelW: number;
+  inboxW: number;
+  /** An agent panel is open (it takes room beside the inbox). */
+  panelOpen: boolean;
+  /** The inbox is docked or floating and expanded (it takes room beside the panel); a collapsed one is just a header. */
+  inboxExpanded: boolean;
+}
+
+/**
+ * The widths to show, so that the panel and the expanded inbox together always leave GRAPH_STRIP_MIN of canvas.
+ * The picked sizes are wishes: they are kept as they are, and give way here when the window is small (the panel first, down to its
+ * minimum, then the inbox down to its minimum) and come back when there is room again. When even both minimums do not fit, the
+ * minimums win (the window is simply too small).
+ */
+export function fitWidths(f: FitInput): { panel: number; inbox: number } {
+  const budget = (finite(f.vw) ? f.vw : PANEL_W_CAP + GRAPH_STRIP_MIN) - GRAPH_STRIP_MIN;
+  const wantInbox = clampInboxWidth(f.inboxW, INBOX_W_CAP + GRAPH_STRIP_MIN);
+  const wantPanel = clampPanelWidth(f.panelW, PANEL_W_CAP + GRAPH_STRIP_MIN);
+  const panel = Math.max(PANEL_W_MIN, Math.min(wantPanel, Math.round(budget - inboxFootprint(wantInbox, f.inboxExpanded))));
+  const inbox = Math.max(INBOX_W_MIN, Math.min(wantInbox, Math.round(budget - (f.panelOpen ? panel : 0) - (f.inboxExpanded ? INBOX_EDGE_GAP : 0))));
+  return { panel, inbox };
+}
+
+/** The room an inbox takes beside the panel: its width plus the gap a floating one keeps from the edge (docked, it just has a little to spare). 0 when collapsed. */
+export function inboxFootprint(width: number, expanded: boolean): number {
+  return expanded ? width + INBOX_EDGE_GAP : 0;
 }
 
 /** Tallest a floating inbox may be inside an area of this height. Never below the minimum. */
@@ -168,7 +202,7 @@ export function loadLayoutPrefs(storage: StorageLike | null = defaultStorage(), 
       // The stored width is the user's wish, so clamp it only against the hard limits here; the window decides at render time.
       panelW: clampPanelWidth(o.panelW, Number.isFinite(viewportW) ? viewportW : PANEL_W_CAP + GRAPH_STRIP_MIN),
       topH: clampTopHeight(o.topH),
-      inboxW: clampInboxWidth(o.inboxW, INBOX_W_CAP + INBOX_STRIP_MIN),
+      inboxW: clampInboxWidth(o.inboxW, INBOX_W_CAP + GRAPH_STRIP_MIN),
       inboxH: finite(o.inboxH) ? Math.round(Math.min(INBOX_H_CAP, Math.max(INBOX_H_MIN, o.inboxH))) : null,
     };
   } catch {
@@ -200,7 +234,7 @@ export function setLayoutPrefs(patch: Partial<LayoutPrefs>, opts: { persist?: bo
   const next: LayoutPrefs = {
     panelW: patch.panelW === undefined ? prev.panelW : clampPanelWidth(patch.panelW, PANEL_W_CAP + GRAPH_STRIP_MIN),
     topH: patch.topH === undefined ? prev.topH : clampTopHeight(patch.topH),
-    inboxW: patch.inboxW === undefined ? prev.inboxW : clampInboxWidth(patch.inboxW, INBOX_W_CAP + INBOX_STRIP_MIN),
+    inboxW: patch.inboxW === undefined ? prev.inboxW : clampInboxWidth(patch.inboxW, INBOX_W_CAP + GRAPH_STRIP_MIN),
     inboxH:
       patch.inboxH === undefined
         ? prev.inboxH
@@ -224,7 +258,24 @@ export function useLayoutPrefs(): LayoutPrefs {
   return useSyncExternalStore(subscribe, getLayoutPrefs, () => DEFAULT_PREFS);
 }
 
-/** The slide-over width actually shown in this window. */
+function subscribeViewport(l: () => void): () => void {
+  window.addEventListener('resize', l);
+  return () => window.removeEventListener('resize', l);
+}
+
+/** The window width, shared by every component that lays itself out against it, so they all re-fit in the same render. */
+export function useViewportWidth(): number {
+  return useSyncExternalStore(subscribeViewport, () => window.innerWidth, () => 1280);
+}
+
+/**
+ * The slide-over width actually shown. The panel publishes it as --panel-width (it knows whether the inbox takes room beside it);
+ * before that, or without a panel, it is the picked width clamped against the window alone.
+ */
 export function effectivePanelWidth(viewportW = typeof window === 'undefined' ? 1280 : window.innerWidth): number {
+  if (typeof document !== 'undefined') {
+    const published = Number.parseFloat(document.documentElement.style.getPropertyValue('--panel-width'));
+    if (Number.isFinite(published) && published > 0) return published;
+  }
   return clampPanelWidth(getLayoutPrefs().panelW, viewportW);
 }

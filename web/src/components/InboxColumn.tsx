@@ -15,17 +15,19 @@ import {
 } from '../lib/inbox';
 import { beginDrag } from '../lib/dragResize';
 import {
+  INBOX_EDGE_GAP,
   INBOX_W_DEFAULT,
   clampInboxHeight,
   clampInboxWidth,
   dragInboxWidth,
-  effectivePanelWidth,
+  fitWidths,
   inboxResizeEdge,
   maxInboxHeight,
   maxInboxWidth,
   nudgeInboxWidth,
   setLayoutPrefs,
   useLayoutPrefs,
+  useViewportWidth,
 } from '../lib/layoutPrefs';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
@@ -197,8 +199,12 @@ export function InboxColumn() {
     ro.observe(parent);
     return () => ro.disconnect();
   }, []);
-  const panelW = panelOpen ? effectivePanelWidth(window.innerWidth) : 0;
-  const width = clampInboxWidth(prefs.inboxW, area.w, panelW);
+  // The panel (when open) and this inbox share the window and always leave a usable strip of graph; the panel gives way first.
+  const vw = useViewportWidth();
+  const fit = fitWidths({ vw, panelW: prefs.panelW, inboxW: prefs.inboxW, panelOpen, inboxExpanded: !collapsed });
+  // (the panel is the room the inbox must leave free; a gap of 12px beside it is part of the picture, so the clamp includes it)
+  const panelW = panelOpen ? fit.panel + INBOX_EDGE_GAP : 0;
+  const width = fit.inbox;
   // The docked grid column on .main reads the same width, so publish it on <html> (like the agent panel does with --panel-w).
   useLayoutEffect(() => {
     document.documentElement.style.setProperty('--inbox-w', `${width}px`);
@@ -316,7 +322,7 @@ export function InboxColumn() {
 
   return (
     <aside ref={rootRef} className={className} style={style} aria-label="Inbox" data-side={pos.side} data-docked={docked || undefined}>
-      <WidthHandle rootRef={rootRef} side={pos.side} width={width} area={area.w} panelW={panelW} />
+      <WidthHandle rootRef={rootRef} side={pos.side} width={width} area={vw} panelW={panelW} />
       {floating && !collapsed && <HeightHandle rootRef={rootRef} area={area.h} value={clampInboxHeight(prefs.inboxH, area.h)} />}
       <div className="in-head" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => finish(e, true)} onPointerCancel={(e) => finish(e, false)}>
         <button type="button" className="in-grip" aria-label="Move inbox. Drag the header, or use the arrow keys: left and right pick a side, up and down move it." title="Drag to move the inbox" onKeyDown={onGripKey}>

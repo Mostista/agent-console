@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, type MouseEvent } from 'react';
 import { copyText } from '../lib/clipboard';
 import { useHighlightVersion } from '../lib/highlight';
 import { renderMarkdown } from '../lib/markdown';
+import { scrollEdges } from '../lib/scrollHints';
 import { fileUrl, openPathWithToast, useSecret } from '../lib/openPath';
 import { useChat } from './chat/ChatContext';
 import { ImageRow } from './chat/Images';
@@ -33,6 +34,35 @@ export const Markdown = memo(function Markdown({ text, streaming = false, previe
       if (img.getAttribute('src') !== src) img.setAttribute('src', src);
     }
   }, [rendered.html, secret]);
+
+  // Code blocks and tables scroll sideways inside their own box. While there is more beyond an edge, the box says so
+  // (data-more="l" / "r" / "lr" on the frame: the CSS fades that edge).
+  useLayoutEffect(() => {
+    const root = box.current;
+    if (!root) return;
+    const scrollers = Array.from(root.querySelectorAll<HTMLElement>('.tbl-s, .code pre'));
+    if (scrollers.length === 0) return;
+    const update = (el: HTMLElement) => {
+      const frame = el.parentElement;
+      if (!frame) return;
+      const more = scrollEdges(el.scrollLeft, el.scrollWidth, el.clientWidth);
+      if (more === '') frame.removeAttribute('data-more');
+      else if (frame.getAttribute('data-more') !== more) frame.setAttribute('data-more', more);
+    };
+    const onScroll = (e: Event) => update(e.currentTarget as HTMLElement);
+    const all = () => scrollers.forEach(update);
+    const ro = new ResizeObserver(all);
+    for (const el of scrollers) {
+      el.addEventListener('scroll', onScroll, { passive: true });
+      ro.observe(el);
+      if (el.firstElementChild) ro.observe(el.firstElementChild); // the table / code element: its width is what overflows
+    }
+    all();
+    return () => {
+      ro.disconnect();
+      for (const el of scrollers) el.removeEventListener('scroll', onScroll);
+    };
+  }, [rendered.html]);
 
   const onClick = (e: MouseEvent<HTMLDivElement>) => {
     const el = e.target as HTMLElement;

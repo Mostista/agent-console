@@ -223,7 +223,9 @@ async function main(): Promise<void> {
       await page.waitForSelector('.panel.open');
       await page.waitForTimeout(500);
       const panel = await box(page, '.panel.open');
-      check(Math.round(panel.width) === pw, `panel is ${pw}px wide`);
+      // the panel and the expanded inbox always leave a 300px strip of graph (and a 12px gap): the panel gives way first
+      const wantPanel = Math.min(pw, 1440 - 300 - 12 - Math.round((await box(page, '.inbox')).width));
+      check(Math.round(panel.width) === wantPanel, `panel is ${wantPanel}px wide (picked ${pw})`);
       // inbox on the right, then on the left
       for (const side of ['right', 'left'] as const) {
         await page.locator('.in-grip').focus();
@@ -236,10 +238,11 @@ async function main(): Promise<void> {
         const hdl = await widthHandle(page);
         await drag(page, hdl, { x: side === 'right' ? 5 : 1435, y: hdl.y });
         const wide = await box(page, '.inbox');
-        const max = Math.max(280, Math.min(640, 1440 - (pw) - 240));
+        const shownPanel = Math.round((await box(page, '.panel.open')).width);
+        const max = Math.max(280, Math.min(640, 1440 - shownPanel - 12 - 300));
         check(Math.round(wide.width) === max, `${pw}px panel, inbox ${side}: widest is ${max} (got ${Math.round(wide.width)})`);
         if (side === 'right') check(wide.x + wide.width <= (await box(page, '.panel.open')).x + 1, `${pw}px panel: widest inbox still clear of the panel`);
-        else check(wide.x + wide.width <= 1440 - pw - 100, `${pw}px panel, inbox left: leaves graph strip`);
+        else check(wide.x + wide.width <= 1440 - shownPanel - 300 + 1, `${pw}px panel, inbox left: leaves a 300px graph strip`);
         await shot(page, `inbox-resize-${side}-${pw}.png`);
         // header while all this happens
         const rep = await headerReport(page);
