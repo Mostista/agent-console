@@ -26,26 +26,66 @@ describe('routeRequest', () => {
 });
 
 describe('messageDenial', () => {
-  it('anyone may message their own orchestrator', () => {
-    for (const s of [w1, rev, none]) expect(messageDenial(s, orch)).toBeNull();
+  type Policy = 'anyone' | 'team' | 'orchestrator';
+  const ghost = a('w5', 'worker', 'gone', 'orphan');
+  const people = [orch, orch2, w1, w2, w3, loner, rev, none, ghost];
+  const by = (n: string) => people.find((p) => p.id === n)!;
+
+  // sender -> recipient ids that are ALLOWED (everything else is denied), per policy
+  const allowed: Record<Policy, Record<string, string[]>> = {
+    anyone: Object.fromEntries(people.map((p) => [p.id, people.filter((q) => q.id !== p.id).map((q) => q.id)])),
+    team: {
+      o1: ['o2', 'w1', 'w2', 'r1', 'n1'], // its own team, other orchestrators, reviewers
+      o2: ['o1', 'w3', 'r1'],
+      w1: ['o1', 'w2', 'r1', 'n1'], // boss + siblings + reviewers
+      w2: ['o1', 'w1', 'r1', 'n1'],
+      w3: ['o2', 'r1'],
+      w4: ['r1'],
+      r1: people.filter((q) => q.id !== 'r1').map((q) => q.id), // reviewers message anyone
+      n1: ['o1', 'w1', 'w2', 'r1'],
+      w5: ['r1'],
+    },
+    orchestrator: {
+      o1: ['w1', 'w2', 'r1', 'n1'],
+      o2: ['w3'],
+      w1: ['o1'],
+      w2: ['o1'],
+      w3: ['o2'],
+      w4: [],
+      r1: ['o1'],
+      n1: ['o1'],
+      w5: [],
+    },
+  };
+
+  for (const policy of ['anyone', 'team', 'orchestrator'] as const) {
+    describe(policy, () => {
+      for (const sender of people) {
+        for (const recipient of people) {
+          if (sender.id === recipient.id) continue;
+          const ok = allowed[policy][sender.id]!.includes(recipient.id);
+          it(`${sender.id} (${sender.role}) -> ${recipient.id} (${recipient.role}): ${ok ? 'allowed' : 'denied'}`, () => {
+            const res = messageDenial(by(sender.id), by(recipient.id), policy, people);
+            if (ok) expect(res).toBeNull();
+            else expect(res).toMatch(/^error: not allowed/);
+          });
+        }
+      }
+    });
+  }
+
+  it('nobody messages themselves, under any policy', () => {
+    for (const policy of ['anyone', 'team', 'orchestrator'] as const) expect(messageDenial(orch, orch, policy, all)).toMatch(/yourself/);
   });
-  it('an orchestrator may message anyone, a reviewer too', () => {
-    for (const r of [w1, w3, loner, rev, orch2]) expect(messageDenial(orch, r)).toBeNull();
-    for (const r of [w1, w3, loner, orch]) expect(messageDenial(rev, r)).toBeNull();
+  it('an unlinked agent (or one whose orchestrator is gone) is told to ask the user to set Reports to', () => {
+    for (const policy of ['team', 'orchestrator'] as const) {
+      expect(messageDenial(loner, w1, policy, people)).toMatch(/Reports to/);
+      expect(messageDenial(ghost, w1, policy, people)).toMatch(/Reports to/);
+    }
   });
-  it('workers may message other workers only under the same orchestrator', () => {
-    expect(messageDenial(w1, w2)).toBeNull();
-    expect(messageDenial(w1, w3)).toMatch(/not allowed/);
-    expect(messageDenial(loner, w1)).toMatch(/no orchestrator/);
-  });
-  it('workers may not message another orchestrator, a reviewer or a none agent', () => {
-    expect(messageDenial(w1, orch2)).toMatch(/not allowed/);
-    expect(messageDenial(w1, rev)).toMatch(/not allowed/);
-    expect(messageDenial(w1, none)).toMatch(/not allowed/);
-    expect(messageDenial(none, w1)).toMatch(/not allowed/);
-  });
-  it('nobody messages themselves', () => {
-    expect(messageDenial(orch, orch)).toMatch(/yourself/);
+  it('a linked agent is not told to link itself', () => {
+    expect(messageDenial(w1, w3, 'team', people)).not.toMatch(/Reports to/);
+    expect(messageDenial(w1, w2, 'orchestrator', people)).toMatch(/only your orchestrator/);
   });
 });
 

@@ -10,6 +10,7 @@ import {
   type InboxKind,
   type InboxStatus,
   type Milestones,
+  type MessagePolicy,
   type PermissionMode,
   type ServerMessage,
 } from '@console/shared';
@@ -33,6 +34,8 @@ export interface ConsoleAgents {
   setMilestones(id: string, milestones: Milestones): void;
   /** The global permission switch as it is now. */
   permissionMode(): PermissionMode;
+  /** Who agents may message (default 'anyone' when absent). */
+  messagePolicy?(): MessagePolicy;
 }
 
 export interface ConsoleServiceOptions {
@@ -222,7 +225,7 @@ export class ConsoleService {
     const list = this.routingAgents();
     const recipient = findRecipient(input.to, list);
     if (typeof recipient === 'string') return recipient;
-    const denied = messageDenial(sender, recipient);
+    const denied = messageDenial(sender, recipient, this.agents.messagePolicy?.() ?? 'anyone', list);
     if (denied) return denied;
     const verdict = this.guard.attempt(sender.id, recipient.id);
     if (!verdict.ok) return this.refuse(sender, recipient, verdict.reason);
