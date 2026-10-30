@@ -50,11 +50,11 @@ async function connect(baseUrl: string, extra: Partial<ConsoleMcpOptions> = {}) 
 const textOf = (r: unknown): string => ((r as { content: Array<{ text: string }> }).content[0] as { text: string }).text;
 
 describe('console-mcp tools', () => {
-  it('lists the four agent tools, plus approve only when asked', async () => {
+  it('lists the five agent tools, plus approve only when asked', async () => {
     const plain = await connect('http://127.0.0.1:1');
-    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note']);
+    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note', 'finish']);
     const withApprove = await connect('http://127.0.0.1:1', { includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note', 'approve']);
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note', 'finish', 'approve']);
   });
 
   it('keeps the tool listing small: one-line descriptions, flat schemas', () => {
@@ -63,8 +63,11 @@ describe('console-mcp tools', () => {
       expect(t.description!.length).toBeLessThan(120);
       for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
     }
-    // Rough budget guard (about 4 characters per token): the four agent tools stay under 300 tokens of JSON.
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(1200);
+    // Rough budget guard (about 4 characters per token): the five agent tools stay under 330 tokens of JSON.
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(1320);
+    // `finish` is the cheapest tool there is: it is in every agent's context on every request.
+    const finish = TOOLS.find((t) => t.name === 'finish')!;
+    expect(JSON.stringify(finish).length).toBeLessThan(230);
   });
 
   it('sends each call to its endpoint with the agent id and token, and returns the short reply', async () => {
@@ -83,6 +86,8 @@ describe('console-mcp tools', () => {
     expect(c.seen[2]).toMatchObject({ url: '/api/console/message', body: { to: 'x', text: 'hi' } });
     await client.callTool({ name: 'request', arguments: { title: 't', kind: 'question' } });
     expect(c.seen[3]!.url).toBe('/api/console/request');
+    await client.callTool({ name: 'finish', arguments: { outcome: 'Did it', decisions: ['a'] } });
+    expect(c.seen[4]).toMatchObject({ method: 'POST', url: '/api/console/finish', body: { outcome: 'Did it', decisions: ['a'] } });
   });
 
   it('reports a rejected token or unknown tool as a short error', async () => {

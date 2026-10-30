@@ -170,7 +170,7 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       db.close();
 
       const store = new Store(file);
-      expect(store.appliedMigrations().map((m) => m.id)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(store.appliedMigrations().map((m) => m.id)).toEqual(MIGRATIONS.map((m) => m.id));
       const row = store.listAgents()[0]!;
       expect(row.config).toMatchObject({ id: 'a1', name: 'old', systemPrompt: 'keep me', reportsTo: null });
       expect(row.milestones).toBeNull();
@@ -193,7 +193,7 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       expect(reopened.listAgents()[0]).toMatchObject({ milestones: { items: ['a', 'b', 'c'], done: [0], current: 1 }, config: { reportsTo: 'a1' } });
       reopened.close();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });

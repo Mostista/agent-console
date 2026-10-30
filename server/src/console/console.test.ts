@@ -331,7 +331,7 @@ describe('launch wiring', () => {
     expect(argOf(rt, w1, '--append-system-prompt')).toContain(PROTOCOL_NOTE);
     expect(argOf(rt, w1, '--append-system-prompt')).toMatch(/You report to boss\.$/);
     expect(argOf(rt, orch, '--append-system-prompt')).not.toContain('You report to');
-    expect(PROTOCOL_NOTE.split(/\s+/).length).toBeLessThan(80);
+    expect(PROTOCOL_NOTE.split(/\s+/).length).toBeLessThan(90);
   });
 });
 

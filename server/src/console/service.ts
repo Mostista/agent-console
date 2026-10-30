@@ -15,6 +15,7 @@ import {
   type ServerMessage,
 } from '@console/shared';
 import { ApiError, badRequest, notFound } from '../errors.js';
+import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
 import { LoopGuard, type GuardReason } from './guard.js';
 import { AUTO_APPROVED_COMMENT, isBypass, pendingPermissionPrompts } from './bypass.js';
@@ -36,6 +37,8 @@ export interface ConsoleAgents {
   permissionMode(): PermissionMode;
   /** Who agents may message (default 'anyone' when absent). */
   messagePolicy?(): MessagePolicy;
+  /** The agent called `finish`: its turn ends, then it is stopped and moved to the shelf. Throws when it already finished. */
+  requestFinish?(id: string, input: { outcome: string; decisions: string[] }): void;
 }
 
 export interface ConsoleServiceOptions {
@@ -45,6 +48,8 @@ export interface ConsoleServiceOptions {
   now?: () => number;
   log?: (message: string) => void;
   guard?: LoopGuard;
+  /** Message log and timeline. Default: one over `store` and `broadcast`. */
+  journal?: Journal;
 }
 
 /** The answer to a permission prompt, in the JSON shape Claude Code expects from a permission prompt tool. */
@@ -58,6 +63,9 @@ const MAX_DETAIL = 2000;
 const MAX_AGENT_SAYS = 400;
 const MAX_NOTE = 20_000;
 const MAX_MESSAGE = 8000;
+const MAX_OUTCOME = 1500;
+const MAX_DECISION = 300;
+const MAX_DECISIONS = 8;
 /** Open (unanswered) `request`s one agent may have in the user's inbox. */
 export const MAX_OPEN_REQUESTS = 5;
 /** Handled items the websocket hello replays besides the pending ones. */
@@ -119,6 +127,7 @@ export function describeToolUse(
  */
 export class ConsoleService {
   readonly guard: LoopGuard;
+  private readonly journal: Journal;
   private readonly store: Store;
   private readonly agents: ConsoleAgents;
   private readonly broadcast: (m: ServerMessage) => void;
@@ -136,6 +145,7 @@ export class ConsoleService {
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => undefined);
     this.guard = options.guard ?? new LoopGuard(this.now);
+    this.journal = options.journal ?? new Journal(this.store, this.broadcast, this.now);
     // Permission prompts waited on a process that died with the previous server.
     this.store.expirePendingBlocking(this.iso());
   }
@@ -170,6 +180,11 @@ export class ConsoleService {
     const res = applyMilestones(current, input);
     if (!res.ok) return `error: ${res.error}`;
     this.agents.setMilestones(agentId, res.milestones);
+    // A new list starts from nothing; otherwise every item that is done now and was not before is a milestone reached.
+    const before = new Set(input.set === undefined ? (current?.done ?? []) : []);
+    for (const i of res.milestones.done) {
+      if (!before.has(i)) this.journal.event(agentId, 'milestone', `Reached milestone ${i + 1} of ${res.milestones.items.length}: ${res.milestones.items[i]}`);
+    }
     return `ok ${milestoneProgress(res.milestones)}${res.warning ? ` (warning: ${res.warning})` : ''}`;
   }
 
@@ -183,12 +198,15 @@ export class ConsoleService {
     if (!kind) return `error: kind must be one of ${REQUEST_KINDS.join(', ')}`;
     const detail = str(input.detail)?.trim() ?? null;
 
-    const route = routeRequest(sender, this.routingAgents());
+    // An orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
+    const route = routeRequest(sender, this.routingAgents().filter((a) => !this.isFinished(a.id)));
     if (route.to === 'orchestrator') {
       const boss = route.orchestrator;
       const verdict = this.guard.attempt(sender.id, boss.id);
       if (!verdict.ok) return this.refuse(sender, boss, verdict.reason);
       this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
+      this.journal.message(sender.id, boss.id, `Request (${kind}): ${clip(title, MAX_TITLE)}${detail ? ` - ${detail}` : ''}`);
+      this.journal.event(sender.id, 'request', `Asked ${boss.name}: ${title}`, boss.id);
       return `ok ${shortId()} sent to ${boss.name}`;
     }
 
@@ -212,6 +230,7 @@ export class ConsoleService {
     };
     this.store.insertInboxItem(item);
     this.emit(item);
+    this.journal.event(agentId, 'request', `Asked you: ${title}`);
     return `ok ${item.id}`;
   }
 
@@ -227,9 +246,17 @@ export class ConsoleService {
     if (typeof recipient === 'string') return recipient;
     const denied = messageDenial(sender, recipient, this.agents.messagePolicy?.() ?? 'anyone', list);
     if (denied) return denied;
+    if (this.isFinished(recipient.id)) return `error: ${recipient.name} has finished`;
     const verdict = this.guard.attempt(sender.id, recipient.id);
     if (!verdict.ok) return this.refuse(sender, recipient, verdict.reason);
-    this.agents.sendMessage(recipient.id, formatAgentMessage(sender.name, clip(text, MAX_MESSAGE)), { automated: true });
+    try {
+      this.agents.sendMessage(recipient.id, formatAgentMessage(sender.name, clip(text, MAX_MESSAGE)), { automated: true });
+    } catch (err) {
+      return `error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    this.journal.message(sender.id, recipient.id, text);
+    this.journal.event(sender.id, 'message_sent', `Messaged ${recipient.name}`, recipient.id);
+    this.journal.event(recipient.id, 'message_received', `Message from ${sender.name}`, sender.id);
     return 'ok';
   }
 
@@ -240,7 +267,32 @@ export class ConsoleService {
     const note = str(text);
     if (!note) return 'error: text is required';
     this.store.addHandoffNote(agentId, clip(note, MAX_NOTE), this.iso());
+    this.journal.event(agentId, 'handoff', 'Wrote a handoff note');
     return 'ok';
+  }
+
+  // ---- finish ----
+
+  /**
+   * The agent says its whole task is done. The manager stops it after the current turn and fills in who it worked with,
+   * how long it took and the tokens used. Returns the short reply the agent sees.
+   */
+  finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string {
+    this.mustAgent(agentId);
+    const outcome = str(input.outcome)?.trim();
+    if (!outcome) return 'error: outcome is required';
+    let decisions: string[] = [];
+    if (input.decisions !== undefined) {
+      if (!Array.isArray(input.decisions) || input.decisions.some((d) => typeof d !== 'string')) return 'error: decisions must be a list of strings';
+      decisions = (input.decisions as string[]).map((d) => d.trim()).filter((d) => d !== '').slice(0, MAX_DECISIONS).map((d) => clip(d, MAX_DECISION));
+    }
+    if (this.isFinished(agentId)) return 'error: you have already finished';
+    try {
+      this.agents.requestFinish?.(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions });
+    } catch (err) {
+      return `error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    return 'ok: you are finished. Reply with one short closing line.';
   }
 
   // ---- permission prompts (the only blocking case) ----
@@ -501,6 +553,10 @@ export class ConsoleService {
 
   private agentList(): AgentSummary[] {
     return this.agents.listAgents();
+  }
+
+  private isFinished(id: string): boolean {
+    return this.agentList().some((a) => a.config.id === id && a.finished != null);
   }
 
   private agentById(id: string): { milestones: Milestones | null } | undefined {
