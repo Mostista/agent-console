@@ -3,6 +3,7 @@ import {
   AUTO_COMPACT_WINDOW,
   LEAN_TOOLS,
   ULTRA_SYSTEM_PROMPT,
+  buildAgentSettings,
   buildHookSettings,
   buildLaunch,
   cleanEnv,
@@ -34,7 +35,7 @@ const base: LaunchConfig = {
   rolePrompt: '',
   sessionId: SESSION,
   resume: false,
-  hookSettingsPath: 'C:/data/agents/a1/settings.json',
+  settingsPath: 'C:/data/agents/a1/settings.json',
   hookLogDir: 'C:/data/logs/a1/hooks',
 };
 
@@ -54,7 +55,7 @@ const COMMON = [
 
 describe('buildLaunch', () => {
   it('off: common args only, no lean env, no hook', () => {
-    const l = buildLaunch(base, globals);
+    const l = buildLaunch({ ...base, settingsPath: null }, globals);
     expect(l.file).toBe('C:/bin/claude.exe');
     expect(l.args).toEqual(COMMON);
     expect(l.cwd).toBe('C:/ws');
@@ -125,7 +126,7 @@ describe('buildLaunch', () => {
   });
 
   it('lean without hook settings skips --settings and FILTER_LOG_DIR', () => {
-    const l = buildLaunch({ ...base, mode: 'lean', hookSettingsPath: null, hookLogDir: null }, globals);
+    const l = buildLaunch({ ...base, mode: 'lean', settingsPath: null, hookLogDir: null }, globals);
     expect(l.args).not.toContain('--settings');
     expect(l.env.FILTER_LOG_DIR).toBeUndefined();
   });
@@ -179,5 +180,42 @@ describe('buildHookSettings', () => {
         ],
       },
     });
+  });
+});
+
+describe('fallback model and fast mode', () => {
+  it('passes --fallback-model after --effort, and skips it when null or equal to the model', () => {
+    const l = buildLaunch({ ...base, fallbackModel: 'claude-sonnet-5-5' }, globals);
+    expect(l.args[l.args.indexOf('--fallback-model') + 1]).toBe('claude-sonnet-5-5');
+    expect(l.args.indexOf('--fallback-model')).toBeGreaterThan(l.args.indexOf('--effort'));
+    expect(buildLaunch({ ...base, fallbackModel: null }, globals).args).not.toContain('--fallback-model');
+    expect(buildLaunch({ ...base, fallbackModel: 'claude-haiku-5-5' }, globals).args).not.toContain('--fallback-model');
+  });
+
+  it('off mode with a settings file (fast mode alone) passes --settings', () => {
+    const l = buildLaunch({ ...base, mode: 'off' }, globals);
+    expect(l.args.slice(-2)).toEqual(['--settings', 'C:/data/agents/a1/settings.json']);
+    expect(l.env.FILTER_LOG_DIR).toBeUndefined(); // the hook (and its log dir) is lean/ultra only
+  });
+});
+
+describe('buildAgentSettings', () => {
+  const hook = 'C:/h/read-guard-hook.mjs';
+  it('off without fast mode needs no settings file', () => {
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-opus-5-5', fastMode: false, readGuardHook: hook })).toBeNull();
+  });
+  it('fast mode on a supporting model writes fastMode: true (off mode: alone)', () => {
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-opus-5-5', fastMode: true, readGuardHook: hook })).toEqual({ fastMode: true });
+  });
+  it('lean/ultra combine the read-guard hook with fastMode', () => {
+    const s = buildAgentSettings({ mode: 'lean', model: 'claude-opus-4-8', fastMode: true, readGuardHook: hook });
+    expect(s).toMatchObject({ fastMode: true, hooks: { PreToolUse: [{ matcher: 'Read' }] } });
+  });
+  it('never writes fastMode for models without support (Sonnet, Haiku, custom ids)', () => {
+    for (const model of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-4-7', 'claude-my-custom']) {
+      const s = buildAgentSettings({ mode: 'lean', model, fastMode: true, readGuardHook: hook });
+      expect(s, model).not.toHaveProperty('fastMode');
+    }
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: true, readGuardHook: hook })).toBeNull();
   });
 });

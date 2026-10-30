@@ -71,7 +71,7 @@ describe('app', () => {
     const body = patched.json() as UpdateAgentResponse;
     expect(body.agent.config.name).toBe('w2');
     expect(body.agent.status.handoffThreshold).toBe(60000);
-    expect(body.appliesOnNextStart).toBe(false);
+    expect(body.appliesOnNextMessage).toBe(false);
   });
 
   it('validates request bodies with clear errors', async () => {
@@ -160,5 +160,28 @@ describe('app', () => {
     expect(errorOf(await send('PATCH', '/api/settings', { maxConcurrentAgents: 0 })).message).toMatch(/between 1 and 32/);
     expect((await send('PATCH', '/api/settings', {})).statusCode).toBe(400);
     await send('PATCH', '/api/settings', { maxConcurrentAgents: 4, permissionMode: 'bypassPermissions' });
+  });
+  it('POST /api/agents/pause-all stops working agents and reports them (and "Nothing to pause" when none)', async () => {
+    const a = (await send('POST', '/api/agents', { name: 'pa-hang' })).json() as AgentSummary;
+    await send('POST', `/api/agents/${a.config.id}/messages`, { text: 'hang' });
+    await until(() => rt.manager.getAgent(a.config.id).status.state === 'working');
+    const res = await send('POST', '/api/agents/pause-all');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ stopped: 1, names: ['pa-hang'] });
+    expect(rt.manager.getAgent(a.config.id).status.state).toBe('stopped');
+    expect((await send('POST', '/api/agents/pause-all')).json()).toEqual({ stopped: 0, names: [] });
+  });
+
+  it('accepts the four roles with a custom name, rejects governor and misplaced custom names', async () => {
+    const ok = await send('POST', '/api/agents', { name: 'scribe', role: 'none', customRole: ' Scribe ', fallbackModel: 'claude-haiku-5-5', fastMode: false });
+    expect(ok.statusCode).toBe(201);
+    expect((ok.json() as AgentSummary).config).toMatchObject({ role: 'none', customRole: 'Scribe', fallbackModel: 'claude-haiku-5-5', systemPrompt: '' });
+    expect((await send('POST', '/api/agents', { name: 'r', role: 'reviewer' })).statusCode).toBe(201);
+    expect(errorOf(await send('POST', '/api/agents', { name: 'g', role: 'governor' })).message).toMatch(/role must be one of/);
+    expect(errorOf(await send('POST', '/api/agents', { name: 'x', role: 'worker', customRole: 'Scribe' })).message).toMatch(/role "none"/);
+    expect(errorOf(await send('POST', '/api/agents', { name: 'x', fallbackModel: 'sonnet' })).message).toMatch(/fallbackModel must be an explicit model id/);
+    expect(errorOf(await send('POST', '/api/agents', { name: 'x', fastMode: 'yes' })).message).toMatch(/fastMode must be true or false/);
+    // custom model ids: any explicit claude- id, with an optional [1m] suffix
+    expect((await send('POST', '/api/agents', { name: 'c', model: 'claude-opus-4-6[1m]' })).statusCode).toBe(201);
   });
 });

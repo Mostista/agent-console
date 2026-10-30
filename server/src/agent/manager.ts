@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { supportsFastMode } from '@console/shared';
 import type {
   AgentConfig,
   AgentState,
@@ -8,6 +9,7 @@ import type {
   AgentSummary,
   CreateAgentRequest,
   NewTranscriptItem,
+  PauseAllResponse,
   ServerMessage,
   Settings,
   TranscriptItem,
@@ -19,27 +21,28 @@ import type {
 } from '@console/shared';
 import { badRequest, notFound } from '../errors.js';
 import type { SessionRow, Store } from '../store.js';
-import { buildHookSettings, buildLaunch, type Launch } from './launch.js';
+import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
 import type { ParseOutput } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
+import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
 export const DEFAULT_MAX_CONCURRENT = 4;
 
-/** Placeholder role prompts; phases 3 and 5 replace them with the console protocol. */
-const ROLE_DEFAULTS: Record<AgentConfig['role'], { model: string; sprite: string; systemPrompt: string }> = {
-  orchestrator: {
-    model: 'claude-opus-5-5',
-    sprite: 'wizard',
-    systemPrompt:
-      'You are the orchestrator of a small team of coding agents. You talk to the user, break their goals into tasks, and keep answers short.',
-  },
-  governor: { model: 'claude-haiku-5-5', sprite: 'sage', systemPrompt: '' },
-  worker: { model: 'claude-sonnet-5-5', sprite: 'knight', systemPrompt: '' },
-};
-
-/** Config fields that only take effect when a new process starts. */
-const LAUNCH_FIELDS = ['model', 'effort', 'mode', 'systemPrompt'] as const;
+/**
+ * Everything that is baked into a running process's command line or env. When this differs between the config
+ * and the process, the process is outdated and the next message restarts it (same session, new flags).
+ */
+export function launchSignature(config: AgentConfig): string {
+  return JSON.stringify([
+    config.model,
+    config.effort,
+    config.fallbackModel,
+    config.fastMode && supportsFastMode(config.model),
+    config.mode,
+    effectiveRolePrompt(config),
+  ]);
+}
 
 export interface ManagerOptions {
   store: Store;
@@ -69,6 +72,14 @@ interface Runtime {
   updatedAt: string;
   lastLaunch: Launch | null;
   lastIncludesPrior: boolean | null;
+  /** launchSignature of the config the current process was started with. */
+  launched: string | null;
+  /** Messages held back because a config change is waiting for the current turn to end. */
+  deferred: string[];
+  /** Set while a config-change restart is in flight. A newer `token` than the one stored cancels it. */
+  restart: { token: number } | null;
+  token: number;
+  fastMode: { state: string; reason: string | null } | null;
 }
 
 interface PendingMessage {
@@ -86,9 +97,11 @@ export interface AgentInspection {
  * Owns every agent: config, lifecycle, the concurrency cap, persistence of what processes emit, and
  * broadcasting changes.
  *
- * Config changes (model, effort, mode, role prompt) apply on the NEXT process start: a running process keeps
- * the flags it was launched with so its prompt cache stays valid. Handoffs (phase 6) are what restart
- * processes on purpose. Name, sprite and handoff threshold take effect immediately.
+ * Config changes (model, effort, fallback model, fast mode, token mode, role prompt) apply from the agent's NEXT
+ * MESSAGE: a running process keeps the flags it was launched with, and when the next message finds it outdated
+ * the manager stops it gracefully and starts a new one with `--resume <same session>` and the new flags (the
+ * conversation is kept). A change made mid-turn applies after the current turn: messages sent in between are
+ * held back until the turn ends. Name, sprite and handoff threshold take effect immediately.
  */
 export class AgentManager {
   private readonly runtimes = new Map<string, Runtime>();
@@ -122,6 +135,11 @@ export class AgentManager {
         updatedAt: this.iso(),
         lastLaunch: null,
         lastIncludesPrior: null,
+        launched: null,
+        deferred: [],
+        restart: null,
+        token: 0,
+        fastMode: null,
       });
     }
 
@@ -174,16 +192,21 @@ export class AgentManager {
   createAgent(req: CreateAgentRequest): AgentSummary {
     const role = req.role ?? 'worker';
     const defaults = ROLE_DEFAULTS[role];
+    if (req.customRole && role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
     const config: AgentConfig = {
       id: crypto.randomUUID(),
       name: req.name,
       role,
+      customRole: role === 'none' ? (req.customRole ?? null) : null,
       model: req.model ?? defaults.model,
       effort: req.effort ?? 'medium',
+      fallbackModel: req.fallbackModel ?? null,
+      fastMode: req.fastMode ?? false,
       mode: req.mode ?? 'lean',
       handoffThreshold: req.handoffThreshold ?? DEFAULT_HANDOFF_THRESHOLD,
       sprite: req.sprite ?? defaults.sprite,
-      systemPrompt: req.systemPrompt ?? defaults.systemPrompt,
+      // Empty means "use the role's default prompt" (effectiveRolePrompt), resolved at launch time.
+      systemPrompt: req.systemPrompt ?? '',
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
     this.store.insertAgent(config, this.iso());
@@ -198,6 +221,11 @@ export class AgentManager {
       updatedAt: this.iso(),
       lastLaunch: null,
       lastIncludesPrior: null,
+      launched: null,
+      deferred: [],
+      restart: null,
+      token: 0,
+      fastMode: null,
     };
     this.runtimes.set(config.id, rt);
     this.emitAgent(rt);
@@ -206,13 +234,12 @@ export class AgentManager {
 
   updateAgent(id: string, patch: UpdateAgentRequest): UpdateAgentResponse {
     const rt = this.mustGet(id);
-    const before = rt.config;
-    const next: AgentConfig = { ...before, ...patch };
+    if (patch.customRole && rt.config.role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
+    const next: AgentConfig = { ...rt.config, ...patch };
     this.store.updateAgentConfig(next);
     rt.config = next;
-    const launchChanged = LAUNCH_FIELDS.some((f) => before[f] !== next[f]);
     this.emitAgent(rt);
-    return { agent: this.summary(rt), appliesOnNextStart: launchChanged && rt.proc !== null && rt.proc.alive };
+    return { agent: this.summary(rt), appliesOnNextMessage: this.isOutdated(rt) };
   }
 
   // ---- messages ----
@@ -235,16 +262,34 @@ export class AgentManager {
   /** Drops the agent's queued messages and stops its process (graceful, then kill). */
   async stop(id: string): Promise<AgentSummary> {
     const rt = this.mustGet(id);
-    const hadQueue = this.pending.some((p) => p.agentId === id);
+    const hadQueue = this.pending.some((p) => p.agentId === id) || rt.deferred.length > 0;
     this.pending = this.pending.filter((p) => p.agentId !== id);
+    rt.deferred = [];
+    rt.token++; // cancels a config-change restart that is still waiting for the old process to exit
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
     else if (hadQueue) this.emitAgent(rt);
     else if (rt.state !== 'idle' && rt.state !== 'stopped') this.setState(rt, 'stopped', null);
     return this.summary(rt);
   }
 
+  /**
+   * Stops every agent that is working, starting, queued, or waiting to restart. Returns how many and their names.
+   * Idle agents (process alive between turns) are left alone: there is nothing to pause.
+   */
+  async pauseAll(): Promise<PauseAllResponse> {
+    const targets = [...this.runtimes.values()].filter(
+      (rt) => this.isActive(rt) || rt.restart !== null || rt.deferred.length > 0 || this.pending.some((p) => p.agentId === rt.config.id),
+    );
+    await Promise.all(targets.map((rt) => this.stop(rt.config.id)));
+    return { stopped: targets.length, names: targets.map((rt) => rt.config.name) };
+  }
+
   async shutdown(): Promise<void> {
     this.pending = [];
+    for (const rt of this.runtimes.values()) {
+      rt.token++;
+      rt.deferred = [];
+    }
     await Promise.all([...this.runtimes.values()].map((rt) => (rt.proc?.alive ? rt.proc.stop(this.opts.stopGraceMs) : undefined)));
   }
 
@@ -309,9 +354,59 @@ export class AgentManager {
     }
   }
 
+  /** True when a live process was launched with a config that differs from the agent's current one. */
+  private isOutdated(rt: Runtime): boolean {
+    return rt.proc !== null && rt.proc.alive && rt.launched !== null && rt.launched !== launchSignature(rt.config);
+  }
+
   private dispatch(rt: Runtime, text: string): void {
-    const proc = this.ensureProcess(rt);
-    proc.send(text);
+    // A restart is in flight, or the process is mid-turn with an outdated config: hold the message until the
+    // turn has ended, then restart and send (flushDeferred).
+    if (rt.restart || (this.isOutdated(rt) && this.isActive(rt))) {
+      rt.deferred.push(text);
+      this.emitAgent(rt);
+      return;
+    }
+    if (this.isOutdated(rt)) {
+      this.restartAndSend(rt, [text]);
+      return;
+    }
+    this.ensureProcess(rt).send(text);
+  }
+
+  /** Sends held-back messages once the turn has ended (restarting first when the config changed meanwhile). */
+  private flushDeferred(rt: Runtime): void {
+    if (rt.deferred.length === 0 || rt.restart) return;
+    const texts = rt.deferred;
+    rt.deferred = [];
+    if (this.isOutdated(rt)) this.restartAndSend(rt, texts);
+    else {
+      const proc = this.ensureProcess(rt);
+      for (const t of texts) proc.send(t);
+      this.emitAgent(rt);
+    }
+  }
+
+  /** Graceful stop, then a new process on the same session (`--resume`) with the current flags. */
+  private restartAndSend(rt: Runtime, texts: string[]): void {
+    const old = rt.proc;
+    if (!old) return;
+    const token = rt.token;
+    rt.restart = { token };
+    this.log(`[${rt.config.name}] config changed: restarting on the same session`);
+    void (async () => {
+      try {
+        await old.stop(this.opts.stopGraceMs);
+        if (rt.token !== token) return; // stopped or shut down meanwhile
+        const proc = this.ensureProcess(rt);
+        for (const t of texts) proc.send(t);
+      } catch (err) {
+        this.setState(rt, 'error', err instanceof Error ? err.message : String(err));
+      } finally {
+        if (rt.restart?.token === token) rt.restart = null;
+      }
+      if (rt.token === token) this.flushDeferred(rt);
+    })();
   }
 
   // ---- internals: process lifecycle ----
@@ -336,10 +431,16 @@ export class AgentManager {
 
     const lean = rt.config.mode !== 'off';
     const agentDir = path.join(this.opts.dataDir, 'agents', agentId);
-    const hookSettingsPath = path.join(agentDir, 'settings.json');
-    if (lean) {
+    const settingsPath = path.join(agentDir, 'settings.json');
+    const agentSettings = buildAgentSettings({
+      mode: rt.config.mode,
+      model: rt.config.model,
+      fastMode: rt.config.fastMode,
+      readGuardHook: this.opts.readGuardHook,
+    });
+    if (agentSettings) {
       fs.mkdirSync(agentDir, { recursive: true });
-      fs.writeFileSync(hookSettingsPath, JSON.stringify(buildHookSettings(this.opts.readGuardHook), null, 2));
+      fs.writeFileSync(settingsPath, JSON.stringify(agentSettings, null, 2));
     }
     const hookLogDir = path.join(this.opts.dataDir, 'logs', agentId, 'hooks');
     if (lean) fs.mkdirSync(hookLogDir, { recursive: true });
@@ -349,10 +450,11 @@ export class AgentManager {
         model: rt.config.model,
         effort: rt.config.effort,
         mode: rt.config.mode,
-        rolePrompt: rt.config.systemPrompt,
+        rolePrompt: effectiveRolePrompt(rt.config),
+        fallbackModel: rt.config.fallbackModel,
         sessionId: session.sessionId,
         resume,
-        hookSettingsPath: lean ? hookSettingsPath : null,
+        settingsPath: agentSettings ? settingsPath : null,
         hookLogDir: lean ? hookLogDir : null,
       },
       {
@@ -364,6 +466,7 @@ export class AgentManager {
       },
     );
     rt.lastLaunch = launch;
+    rt.launched = launchSignature(rt.config);
     rt.lastIncludesPrior = null;
 
     const sessionId = session.sessionId;
@@ -399,7 +502,10 @@ export class AgentManager {
     // Terminal states are handled in onProcessExit, together with the exit details.
     if (status === 'starting' || status === 'working' || status === 'waiting') {
       this.setState(rt, status, null);
-      if (status === 'waiting') this.drain();
+      if (status === 'waiting') {
+        this.flushDeferred(rt);
+        this.drain();
+      }
     }
   }
 
@@ -407,6 +513,12 @@ export class AgentManager {
     rt.proc = null;
     const crashed = proc.status === 'error';
     const nowIso = this.iso();
+    if (!crashed && exit.requested && rt.restart !== null && rt.restart.token === rt.token) {
+      // Config-change restart: the new process follows right away, so the agent never shows as stopped.
+      this.store.endSession(sessionId, 'restart', nowIso);
+      return;
+    }
+    rt.deferred = [];
     if (crashed) {
       const message = exit.stderrTail || `claude exited unexpectedly (code ${exit.code ?? exit.signal ?? 'unknown'})`;
       this.store.endSession(sessionId, 'crashed', nowIso);
@@ -431,6 +543,10 @@ export class AgentManager {
     for (const r of out.tokenRecords) this.store.upsertTokenRecord(agentId, sessionId, r);
 
     let changed = out.init !== undefined;
+    if (out.fastMode && (rt.fastMode?.state !== out.fastMode.state || rt.fastMode?.reason !== out.fastMode.reason)) {
+      rt.fastMode = out.fastMode;
+      changed = true;
+    }
     if (out.context !== undefined || out.contextWindow !== undefined) {
       if (out.context !== undefined) rt.contextTokens = out.context;
       if (out.contextWindow !== undefined) rt.contextWindow = out.contextWindow;
@@ -505,7 +621,8 @@ export class AgentManager {
       tokensUsedTotal: totals.tokensUsed,
       tokensThisGen: rt.session?.tokensUsed ?? 0,
       costUsd: totals.costUsd,
-      queued: this.pending.filter((p) => p.agentId === rt.config.id).length,
+      fastMode: rt.fastMode,
+      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length,
       error: rt.error,
       updatedAt: rt.updatedAt,
     };

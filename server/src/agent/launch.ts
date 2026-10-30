@@ -1,4 +1,4 @@
-import type { AgentMode, EffortLevel, PermissionMode } from '@console/shared';
+import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode } from '@console/shared';
 
 /**
  * ALL mode and flag knowledge for launching `claude` lives in this file, so research results can
@@ -9,7 +9,13 @@ import type { AgentMode, EffortLevel, PermissionMode } from '@console/shared';
  * - `--include-partial-messages` EXISTS: emits `stream_event` lines (text/thinking deltas), used so the
  *   UI can stream token by token. On by default; `globals.partialMessages = false` turns it off.
  * - `--append-system-prompt <prompt>` EXISTS: carries the role prompt in off/lean.
- * - `--settings <file-or-json>` EXISTS: carries the per-agent hooks file (read guard).
+ * - `--settings <file-or-json>` EXISTS (a single value): carries the per-agent settings file, which holds the
+ *   read-guard hook (lean/ultra) and `"fastMode": true` (Opus models that support it).
+ * - `--fallback-model <model>` EXISTS: comma-separated list tried in order when the model is overloaded or
+ *   unavailable; the primary is retried at the start of each user turn. We pass one id.
+ * - Fast mode headless: `claude -p --settings '{"fastMode": true}'` (docs: fast-mode, CLI >= 2.1.205). The CLI
+ *   reports the outcome in `system/init` and `result` as `fast_mode_state` ("on"/"off") and, when off,
+ *   `fast_mode_disabled_reason`. On Max it is billed from usage credits ("extra_usage_disabled" if they are off).
  * - `--disable-slash-commands` is deliberately NOT used: it saves 0 tokens and breaks `/compact`,
  *   which the handoff fallback needs (research: opus-context REPORT, section 4).
  *
@@ -49,9 +55,11 @@ export interface LaunchConfig {
   /** Session to create (`--session-id`) or continue (`--resume`). */
   sessionId: string;
   resume: boolean;
-  /** Per-agent settings file with the read-guard hook. Used in lean and ultra only. */
-  hookSettingsPath: string | null;
-  /** Directory for the hook's state and logs (FILTER_LOG_DIR). Used with hookSettingsPath. */
+  /** Fallback model id (--fallback-model). Skipped when null or equal to `model`. */
+  fallbackModel?: string | null;
+  /** Per-agent settings file (read-guard hook and/or fastMode), passed as --settings. Null: no settings file. */
+  settingsPath: string | null;
+  /** Directory for the hook's state and logs (FILTER_LOG_DIR). Used in lean and ultra with settingsPath. */
   hookLogDir: string | null;
 }
 
@@ -100,13 +108,12 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
   if (globals.partialMessages ?? true) args.push('--include-partial-messages');
   args.push('--strict-mcp-config', '--model', config.model);
   if (config.effort) args.push('--effort', config.effort);
+  if (config.fallbackModel && config.fallbackModel !== config.model) args.push('--fallback-model', config.fallbackModel);
   args.push('--permission-mode', globals.permissionMode);
   args.push(config.resume ? '--resume' : '--session-id', config.sessionId);
 
-  if (lean) {
-    args.push('--tools', LEAN_TOOLS, '--exclude-dynamic-system-prompt-sections');
-    if (config.hookSettingsPath) args.push('--settings', config.hookSettingsPath);
-  }
+  if (lean) args.push('--tools', LEAN_TOOLS, '--exclude-dynamic-system-prompt-sections');
+  if (config.settingsPath) args.push('--settings', config.settingsPath);
 
   if (config.mode === 'ultra') {
     // Ultra replaces the default system prompt, so the role prompt joins the short prompt.
@@ -120,7 +127,7 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
   const env = cleanEnv(globals.baseEnv ?? process.env);
   if (lean) {
     Object.assign(env, LEAN_ENV);
-    if (config.hookSettingsPath && config.hookLogDir) env.FILTER_LOG_DIR = config.hookLogDir;
+    if (config.settingsPath && config.hookLogDir) env.FILTER_LOG_DIR = config.hookLogDir;
   }
   env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(globals.autoCompactWindow ?? AUTO_COMPACT_WINDOW);
 
@@ -135,4 +142,23 @@ export function buildHookSettings(hookScriptPath: string): { hooks: { PreToolUse
       PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: `node "${script}"` }] }],
     },
   };
+}
+
+export interface AgentSettingsInput {
+  mode: AgentMode;
+  model: string;
+  fastMode: boolean;
+  /** Read-guard hook script; used in lean and ultra. */
+  readGuardHook: string;
+}
+
+/**
+ * Contents of the per-agent --settings file, or null when the agent needs none (off mode without fast mode).
+ * `fastMode` only takes effect for models that support it, so it is never written for the others.
+ */
+export function buildAgentSettings(input: AgentSettingsInput): Record<string, unknown> | null {
+  const settings: Record<string, unknown> = {};
+  if (input.mode !== 'off') Object.assign(settings, buildHookSettings(input.readGuardHook));
+  if (input.fastMode && supportsFastMode(input.model)) settings.fastMode = true;
+  return Object.keys(settings).length > 0 ? settings : null;
 }

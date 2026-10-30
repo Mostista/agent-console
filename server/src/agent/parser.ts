@@ -75,6 +75,8 @@ export interface ParseOutput {
   rateLimit?: RateLimitWindows;
   turnEnded?: TurnSummary;
   init?: { sessionId: string; model: string };
+  /** Fast mode as the CLI reports it in `system/init` and `result` (`fast_mode_state`, `fast_mode_disabled_reason`). */
+  fastMode?: { state: string; reason: string | null };
   /** True when the line was dropped (not JSON, no type, unknown type, or malformed). */
   skipped?: boolean;
 }
@@ -93,6 +95,12 @@ type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** `fast_mode_state` / `fast_mode_disabled_reason` as found on init and result events, if present. */
+export function fastModeOf(ev: Json): { state: string; reason: string | null } | null {
+  if (typeof ev.fast_mode_state !== 'string') return null;
+  return { state: ev.fast_mode_state, reason: typeof ev.fast_mode_disabled_reason === 'string' ? ev.fast_mode_disabled_reason : null };
+}
 
 export function sumUsage(u: TurnUsage): number {
   return u.input + u.cacheCreation + u.cacheRead + u.output;
@@ -312,6 +320,8 @@ export class EventParser {
         this.session = str(ev.session_id) || this.session;
         this.modelId = str(ev.model) || this.modelId;
         if (this.session && this.modelId) out.init = { sessionId: this.session, model: this.modelId };
+        const fast = fastModeOf(ev);
+        if (fast) out.fastMode = fast;
         return;
       }
       case 'status': {
@@ -474,6 +484,8 @@ export class EventParser {
   private onResult(ev: Json, nowMs: number, out: ParseOutput): void {
     const ts = eventIso(ev, nowMs);
     const usage = readUsage(ev.usage);
+    const fast = fastModeOf(ev);
+    if (fast) out.fastMode = fast;
 
     // True up the placeholder output_tokens of this turn's main-loop requests against the turn total.
     const lastId = this.turnMainMessageIds[this.turnMainMessageIds.length - 1];

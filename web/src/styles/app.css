@@ -512,6 +512,33 @@ input[type='range']::-moz-range-thumb {
   font-size: var(--fs-sm);
 }
 
+.pause-result {
+  font: var(--fs-xs2) var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pause-result.bad {
+  color: var(--danger);
+}
+.spin {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  border: 1.5px solid var(--border-hi);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* A disabled button that is busy keeps full contrast so the spinner and label stay readable. */
+.btn:disabled[aria-busy='true'] {
+  opacity: 0.8;
+}
+
 /* ---------- toast ---------- */
 .toast {
   position: fixed;

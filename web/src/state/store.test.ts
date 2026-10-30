@@ -5,10 +5,10 @@ import { GRAPH_TAB, useStore } from './store';
 
 function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): AgentSummary {
   return {
-    config: { id, name: id, role: 'worker', model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '' },
+    config: { id, name: id, role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '' },
     status: {
       agentId: id, state, generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 100_000,
-      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, queued: 0, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
+      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
     },
   };
 }
@@ -17,6 +17,22 @@ const toolCall = (seq: number): TranscriptItem => ({ kind: 'tool_call', seq, ts:
 
 beforeEach(() => {
   useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true });
+});
+
+describe('store: agent updates', () => {
+  it('keeps the newest version when an older response arrives late', () => {
+    const { handleMessage } = useStore.getState();
+    const newer = agent('a');
+    newer.config.model = 'claude-opus-5-5';
+    newer.status.updatedAt = '2026-10-30T10:00:02.000Z';
+    const older = agent('a');
+    older.status.updatedAt = '2026-10-30T10:00:01.000Z';
+    handleMessage({ type: 'agent.updated', agent: newer });
+    handleMessage({ type: 'agent.updated', agent: older }); // e.g. the HTTP response of an earlier PATCH
+    expect(useStore.getState().agents.a?.config.model).toBe('claude-opus-5-5');
+    handleMessage({ type: 'agent.updated', agent: { ...older, status: { ...older.status, updatedAt: '2026-10-30T10:00:02.000Z' } } });
+    expect(useStore.getState().agents.a?.config.model).toBe('claude-haiku-5-5'); // equal timestamps: the later arrival is taken
+  });
 });
 
 describe('store: live messages', () => {

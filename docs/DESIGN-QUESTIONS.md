@@ -80,6 +80,48 @@ The lead resolves entries and updates the mockup.
 - Options I see: Phase 3.
 - Status: open
 
+### Governor vs reviewer
+- Phase / file: phase 2 feedback / roles
+- What the mockup doesn't cover: The user added a "reviewer" role (reviews everyone's work). The plan also has a governor that periodically reviews the team.
+- What I did meanwhile (closest mockup pattern): Kept 'governor' in the role type for internal use (phase 5) and hid it from every picker and from API input. Reviewer is a normal role with a default prompt.
+- Options I see: Governor vs reviewer: should the periodic team review (add/remove agents) become a reviewer duty, so there is one reviewing role instead of two?
+- Status: open
+
+### Composer chips and menus
+- Phase / file: phase 2 feedback / chat/Composer.tsx, Menu.tsx
+- What the mockup doesn't cover: The mockup has one popover (usage) and no per-message model, effort or token-mode controls.
+- What I did meanwhile (closest mockup pattern): Three mono muted chips in the composer footer (hover: raised background). Each opens a popover above it, styled like the usage popover (panel background, border-hi, 8px radius, .pop shadow, uppercase 11px group headings, hairline separators). Model rows are one line each (name, mono id, context window, check); effort and mode rows have a muted sub-line. A choice PATCHes at once and closes the menu. Esc closes the menu, not the panel.
+- Options I see: Keep, or move model/effort/mode into one combined menu.
+- Status: open
+
+### Graph zoom controls and navigation
+- Phase / file: phase 2 feedback / GraphCanvas.tsx
+- What the mockup doesn't cover: Edges and the legend arrive in phase 4. The mockup puts zoom controls bottom-left beside the legend.
+- What I did meanwhile (closest mockup pattern): The mockup's zoom group (minus, percent, plus, fit) bottom-left, without the legend. Percent resets to 100%; fit frames every card up to 100% zoom. The dot grid is React Flow's Background in the mockup's colour (20px grid). Opening the slide-over pans the view just enough to keep the chosen card out from under the panel. Cards can be dragged; the position is remembered per agent in localStorage.
+- Options I see: Keep.
+- Status: open
+
+### Role shown in the panel header
+- Phase / file: phase 2 feedback / AgentPanel.tsx
+- What the mockup doesn't cover: The mockup does not show an agent's role on the panel header.
+- What I did meanwhile (closest mockup pattern): The role name (the custom name for role "none", for example "Scribe") is the first item of the header's sub line, before the model, separated by the same dot. The Settings tab has a Role row (read-only for the three real roles; a text field for "none").
+- Options I see: Also show it on the graph node, or only in the panel.
+- Status: open
+
+### Pause all feedback
+- Phase / file: phase 2 feedback / UsageBar.tsx
+- What the mockup doesn't cover: Only the button exists in the mockup.
+- What I did meanwhile (closest mockup pattern): While the request runs the button shows a small spinner and "Pausing..." and is disabled. Then a muted mono result ("Stopped 3 agents" or "Nothing to pause", danger colour for an error) sits left of the button for 4 seconds.
+- Options I see: Show the result as a toast instead.
+- Status: open
+
+### Fast mode wording and billing
+- Phase / file: phase 2 feedback / SettingsPane.tsx
+- What the mockup doesn't cover: No fast mode control.
+- What I did meanwhile (closest mockup pattern): A toggle row (the mockup's .tg switch), shown only for models that support fast mode (Opus 5.5, Opus 5, Opus 4.8). The docs say that on subscription plans fast mode is billed from usage credits, not from the plan allowance, so the hint reads "Faster replies on Opus. Billed from your usage credits, not your plan allowance." instead of "uses your allowance faster". If the CLI reports fast mode off (for example usage credits are off on the account), an amber line under the toggle says why. On this account the probe returned fast_mode_state "off" with reason extra_usage_disabled, so fast mode needs usage credits turned on in claude.ai Settings > Usage.
+- Options I see: Keep the corrected wording.
+- Status: open
+
 ## Resolved
 
 (none yet)

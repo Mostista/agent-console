@@ -2,6 +2,7 @@ import type {
   AgentSummary,
   ApiErrorBody,
   CreateAgentRequest,
+  PauseAllResponse,
   SendMessageResponse,
   Settings,
   TranscriptResponse,
@@ -56,6 +57,7 @@ export const api = {
   createAgent: (req: CreateAgentRequest) => request<AgentSummary>('POST', '/api/agents', req),
   updateAgent: (id: string, patch: UpdateAgentRequest) => request<UpdateAgentResponse>('PATCH', `/api/agents/${id}`, patch),
   sendMessage: (id: string, text: string) => request<SendMessageResponse>('POST', `/api/agents/${id}/messages`, { text }),
+  pauseAll: () => request<PauseAllResponse>('POST', '/api/agents/pause-all'),
   stop: (id: string) => request<AgentSummary>('POST', `/api/agents/${id}/stop`),
   /** `before`: the newest `limit` items below that seq. `after`: items above that seq (catch-up). */
   transcript: (id: string, q: { before?: number; after?: number; limit?: number }) => {

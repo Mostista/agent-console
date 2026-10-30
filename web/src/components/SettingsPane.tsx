@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentSummary, UpdateAgentRequest } from '@console/shared';
+import { MAX_CUSTOM_ROLE, type AgentSummary, type UpdateAgentRequest } from '@console/shared';
 import { formatTokens } from '../lib/format';
-import { EFFORTS, HANDOFF_DEFAULT, HANDOFF_MAX, HANDOFF_MIN, MODELS, TOKEN_MODES } from '../lib/models';
+import { HANDOFF_DEFAULT, HANDOFF_MAX, HANDOFF_MIN, MODEL_SWITCH_NOTE, ROLE_INFO, TOKEN_MODES, fastModeReasonText, findModel, supportsFastMode } from '../lib/models';
 import { useStore } from '../state/store';
+import { EffortControl } from './EffortControl';
+import { FallbackSelect, ModelSelect } from './ModelSelect';
 import { Segmented } from './Segmented';
 import { SpritePicker } from './SpritePicker';
 
@@ -52,12 +54,27 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
     if (prompt !== c.systemPrompt) void commit({ systemPrompt: prompt });
   };
 
-  const knownModel = MODELS.some((m) => m.id === c.model);
+  // Custom role name (role "none"): saved when the field loses focus.
+  const [customRole, setCustomRole] = useState(c.customRole ?? '');
+  const editingRole = useRef(false);
+  useEffect(() => {
+    if (!editingRole.current) setCustomRole(c.customRole ?? '');
+  }, [c.customRole]);
+  const commitRole = () => {
+    editingRole.current = false;
+    const next = customRole.trim();
+    if (next !== (c.customRole ?? '')) void commit({ customRole: next === '' ? null : next });
+  };
+
+  const model = findModel(c.model);
+  const canFast = supportsFastMode(c.model);
+  const fastReported = agent.status.fastMode;
+  const fastBlocked = c.fastMode && fastReported?.state === 'off';
 
   return (
     <div className="settings">
       <div className="set-note">
-        <span>Changes apply from the agent&apos;s next session.</span>
+        <span>Applies from your next message</span>
         <span className={`mono save-state ${save}`} role="status">
           {SAVE_LABEL[save]}
         </span>
@@ -65,17 +82,45 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
 
       <div className="set-sec">
         <div className="set-l">
+          <span>Role</span>
+          <span className="h">{c.role === 'none' ? 'shown instead of a role' : ROLE_INFO[c.role].description}</span>
+        </div>
+        {c.role === 'none' ? (
+          <input
+            className="txt"
+            value={customRole}
+            maxLength={MAX_CUSTOM_ROLE}
+            placeholder="No role. Type a name to show, e.g. Scribe"
+            aria-label="Custom role name"
+            autoComplete="off"
+            onFocus={() => {
+              editingRole.current = true;
+            }}
+            onChange={(e) => setCustomRole(e.target.value)}
+            onBlur={commitRole}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          />
+        ) : (
+          <div className="role-static">{ROLE_INFO[c.role].label}</div>
+        )}
+      </div>
+
+      <div className="set-sec">
+        <div className="set-l">
           <label htmlFor={`model-${c.id}`}>Model</label>
           <span className="h mono">{c.model}</span>
         </div>
-        <select id={`model-${c.id}`} value={c.model} onChange={(e) => void commit({ model: e.target.value })}>
-          {!knownModel && <option value={c.model}>{c.model}</option>}
-          {MODELS.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
+        <ModelSelect id={`model-${c.id}`} value={c.model} onChange={(model) => void commit({ model })} />
+        {model && <p className="set-hint">{model.contextWindow >= 1_000_000 ? '1M' : '200k'} context window.</p>}
+        {agent.status.contextTokens > 0 && <p className="set-hint">{MODEL_SWITCH_NOTE}.</p>}
+      </div>
+
+      <div className="set-sec">
+        <div className="set-l">
+          <label htmlFor={`fallback-${c.id}`}>Fallback model</label>
+          <span className="h">used if the model is overloaded</span>
+        </div>
+        <FallbackSelect id={`fallback-${c.id}`} value={c.fallbackModel} primary={c.model} onChange={(fallbackModel) => void commit({ fallbackModel })} />
       </div>
 
       <div className="set-sec">
@@ -83,8 +128,23 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
           <span>Effort</span>
           <span className="h">thinking budget per turn</span>
         </div>
-        <Segmented full label="Effort" value={c.effort} options={EFFORTS.map((e) => ({ value: e, label: e }))} onChange={(effort) => void commit({ effort })} />
+        <EffortControl value={c.effort} onChange={(effort) => void commit({ effort })} />
       </div>
+
+      {canFast && (
+        <div className="set-sec">
+          <div className="switch-row">
+            <div>
+              <div className="set-l tight">
+                <span id={`fast-l-${c.id}`}>Fast mode</span>
+              </div>
+              <p className="set-hint tight">Faster replies on Opus. Billed from your usage credits, not your plan allowance.</p>
+            </div>
+            <button type="button" role="switch" aria-checked={c.fastMode} aria-labelledby={`fast-l-${c.id}`} className={`tg${c.fastMode ? ' on' : ''}`} onClick={() => void commit({ fastMode: !c.fastMode })} />
+          </div>
+          {fastBlocked && <p className="set-hint warn">{fastModeReasonText(fastReported?.reason ?? null)}</p>}
+        </div>
+      )}
 
       <div className="set-sec">
         <div className="set-l">
@@ -148,7 +208,7 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
           id={`prompt-${c.id}`}
           className="sp"
           value={prompt}
-          placeholder="Optional. Describe what this agent is for and how it should work."
+          placeholder="Optional. Leave empty to use the default prompt for this agent's role."
           onFocus={() => {
             editingPrompt.current = true;
           }}

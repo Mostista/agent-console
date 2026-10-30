@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AgentSummary } from '@console/shared';
 import { isBusy, present } from '../lib/agentView';
 import { formatTokens, shortModel } from '../lib/format';
+import { roleName } from '../lib/models';
 import { useStore } from '../state/store';
 import { Composer } from './chat/Composer';
 import { Transcript } from './chat/Transcript';
@@ -59,6 +60,10 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
             </span>
           </div>
           <div className="p-sub">
+            <span className="role-tag" title="Role">
+              {roleName(agent.config)}
+            </span>
+            <span className="sep" />
             <span className="mono" title={agent.config.model}>
               {shortModel(agent.config.model)}
             </span>

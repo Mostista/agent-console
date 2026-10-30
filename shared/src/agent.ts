@@ -1,6 +1,11 @@
 /** Agent configuration and live status types. Later phases extend these. */
 
-export type AgentRole = 'orchestrator' | 'governor' | 'worker';
+/**
+ * - orchestrator / worker / reviewer: the three real roles (each has a default role prompt on the server)
+ * - none: no role; `customRole` holds an optional display name (e.g. "Scribe")
+ * - governor: internal, for the periodic team review (phase 5); never offered in pickers
+ */
+export type AgentRole = 'orchestrator' | 'worker' | 'reviewer' | 'none' | 'governor';
 
 /** Values accepted by the CLI's `--effort` flag. */
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -15,15 +20,21 @@ export interface AgentConfig {
   id: string;
   name: string;
   role: AgentRole;
+  /** Display name for role "none"; null otherwise. */
+  customRole: string | null;
   /** Explicit model id, e.g. "claude-haiku-5-5". Never an alias. */
   model: string;
   effort: EffortLevel;
+  /** Passed as --fallback-model: tried when the model is overloaded or unavailable. Null: none. */
+  fallbackModel: string | null;
+  /** Fast mode (Opus only). Ignored for models without supportsFastMode. */
+  fastMode: boolean;
   mode: AgentMode;
   /** Context size (tokens) at which the server starts a handoff to a new generation. */
   handoffThreshold: number;
   /** Sprite id from assets/sprites.json. */
   sprite: string;
-  /** Role prompt: goes into --append-system-prompt (or into the short system prompt in ultra mode). */
+  /** Role prompt: goes into --append-system-prompt (or into the short system prompt in ultra mode). Empty: the server uses the role's default prompt. */
   systemPrompt: string;
 }
 
@@ -53,7 +64,9 @@ export interface AgentStatus {
   tokensThisGen: number;
   /** Estimated cost across all generations (not billing on a Max plan). */
   costUsd: number;
-  /** Messages waiting for a free working slot (concurrency cap). */
+  /** Fast mode as reported by the CLI (`fast_mode_state` / `fast_mode_disabled_reason`); null until the first event. */
+  fastMode: { state: string; reason: string | null } | null;
+  /** Messages waiting for a free working slot (concurrency cap) or for the current turn to end before a config-change restart. */
   queued: number;
   /** Stderr tail or message when state is "error". */
   error: string | null;

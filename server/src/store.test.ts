@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS, Store } from './store.js';
 
 describe('Store', () => {
@@ -27,7 +28,7 @@ describe('Store', () => {
 
 describe('Store runtime tables', () => {
   const config = {
-    id: 'a1', name: 'n', role: 'worker' as const, model: 'claude-haiku-5-5', effort: 'low' as const,
+    id: 'a1', name: 'n', role: 'worker' as const, customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'low' as const,
     mode: 'lean' as const, handoffThreshold: 100000, sprite: 'knight', systemPrompt: '',
   };
 
@@ -83,5 +84,38 @@ describe('Store runtime tables', () => {
     expect(store.getSetting('k')).toBe('v2');
     expect(store.getSetting('missing')).toBeUndefined();
     store.close();
+  });
+});
+
+describe('migration 3 (roles, fallback model, fast mode)', () => {
+  it('keeps existing agents, defaults the new columns and clears the old placeholder orchestrator prompt', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-mig-'));
+    try {
+      const file = path.join(dir, 'console.db');
+      const db = new DatabaseSync(file);
+      db.exec('CREATE TABLE migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);');
+      for (const m of MIGRATIONS.filter((x) => x.id <= 2)) {
+        db.exec(m.sql);
+        db.prepare('INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)').run(m.id, m.name, 't');
+      }
+      const ins = db.prepare(
+        `INSERT INTO agents (id, name, role, model, effort, mode, handoff_threshold, sprite, system_prompt, state, created_at) VALUES (?, ?, ?, 'claude-opus-5-5', 'medium', 'lean', 100000, 'wizard', ?, 'idle', 't')`,
+      );
+      ins.run('o1', 'orchestrator', 'orchestrator', 'You are the orchestrator of a small team of coding agents. You talk to the user, break their goals into tasks, and keep answers short.');
+      ins.run('w1', 'worker', 'worker', 'My own prompt');
+      ins.run('g1', 'governor', 'governor', '');
+      db.close();
+
+      const store = new Store(file);
+      const byId = Object.fromEntries(store.listAgents().map((a) => [a.config.id, a.config]));
+      expect(byId.o1).toMatchObject({ role: 'orchestrator', customRole: null, fallbackModel: null, fastMode: false, systemPrompt: '' });
+      expect(byId.w1?.systemPrompt).toBe('My own prompt');
+      expect(byId.g1?.role).toBe('governor'); // kept, though no longer offered in pickers
+      store.updateAgentConfig({ ...byId.w1!, role: 'worker', fallbackModel: 'claude-haiku-5-5', fastMode: true, customRole: null });
+      expect(store.getAgent('w1')?.config).toMatchObject({ fallbackModel: 'claude-haiku-5-5', fastMode: true });
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -3,6 +3,7 @@ import websocket from '@fastify/websocket';
 import type {
   ApiErrorBody,
   HealthResponse,
+  PauseAllResponse,
   SendMessageResponse,
   ServerMessage,
   TranscriptResponse,
@@ -65,6 +66,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const created = manager.createAgent(parseCreateAgent(req.body, sprites));
     return reply.status(201).send(created);
   });
+  // Registered before the :id routes. Stops every working, starting or queued agent.
+  app.post('/api/agents/pause-all', async (): Promise<PauseAllResponse> => manager.pauseAll());
   app.get<{ Params: { id: string } }>('/api/agents/:id', async (req) => manager.getAgent(req.params.id));
   app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req) =>
     manager.updateAgent(req.params.id, parseUpdateAgent(req.body, sprites)),

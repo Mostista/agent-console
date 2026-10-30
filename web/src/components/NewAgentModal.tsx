@@ -1,23 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AgentMode, AgentRole, EffortLevel } from '@console/shared';
-import { EFFORTS, MODELS, SPRITES, TOKEN_MODES } from '../lib/models';
+import { ROLE_DEFAULTS, SPRITES, TOKEN_MODES } from '../lib/models';
 import { useStore } from '../state/store';
+import { EffortControl } from './EffortControl';
 import { Icon } from './Icon';
+import { ModelSelect } from './ModelSelect';
+import { RolePicker } from './RolePicker';
 import { Segmented } from './Segmented';
 import { SpritePicker } from './SpritePicker';
-
-const ROLES: ReadonlyArray<{ id: AgentRole; label: string }> = [
-  { id: 'worker', label: 'Worker' },
-  { id: 'orchestrator', label: 'Orchestrator' },
-  { id: 'governor', label: 'Governor' },
-];
-
-/** Same defaults the server applies per role, so changing the role moves the model and sprite with it. */
-const ROLE_DEFAULTS: Record<AgentRole, { model: string; sprite: string }> = {
-  worker: { model: 'claude-sonnet-5-5', sprite: 'knight' },
-  orchestrator: { model: 'claude-opus-5-5', sprite: 'wizard' },
-  governor: { model: 'claude-haiku-5-5', sprite: 'sage' },
-};
 
 export function NewAgentModal() {
   const open = useStore((s) => s.newAgentOpen);
@@ -30,6 +20,7 @@ function Form() {
   const createAgent = useStore((s) => s.createAgent);
   const [name, setName] = useState('');
   const [role, setRole] = useState<AgentRole>('worker');
+  const [customRole, setCustomRole] = useState('');
   const [model, setModel] = useState(ROLE_DEFAULTS.worker.model);
   const [effort, setEffort] = useState<EffortLevel>('medium');
   const [mode, setMode] = useState<AgentMode>('lean');
@@ -46,8 +37,10 @@ function Form() {
 
   const chooseRole = (r: AgentRole) => {
     setRole(r);
-    if (!touched.current.model) setModel(ROLE_DEFAULTS[r].model);
-    if (!touched.current.sprite && SPRITES.some((s) => s.id === ROLE_DEFAULTS[r].sprite)) setSprite(ROLE_DEFAULTS[r].sprite);
+    const defaults = ROLE_DEFAULTS[r as keyof typeof ROLE_DEFAULTS];
+    if (!defaults) return;
+    if (!touched.current.model) setModel(defaults.model);
+    if (!touched.current.sprite && SPRITES.some((s) => s.id === defaults.sprite)) setSprite(defaults.sprite);
   };
 
   const submit = async (e: FormEvent) => {
@@ -56,7 +49,16 @@ function Form() {
     setBusy(true);
     setError(null);
     try {
-      await createAgent({ name: name.trim(), role, model, effort, mode, sprite, systemPrompt: prompt });
+      await createAgent({
+        name: name.trim(),
+        role,
+        ...(role === 'none' && customRole.trim() !== '' ? { customRole: customRole.trim() } : {}),
+        model,
+        effort,
+        mode,
+        sprite,
+        systemPrompt: prompt,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
@@ -83,34 +85,27 @@ function Form() {
             <div className="set-l">
               <span>Role</span>
             </div>
-            <Segmented full label="Role" value={role} options={ROLES.map((r) => ({ value: r.id, label: r.label }))} onChange={chooseRole} />
+            <RolePicker role={role} customRole={customRole} onRole={chooseRole} onCustomRole={setCustomRole} />
           </div>
-          <div className="set-sec two">
-            <div>
-              <div className="set-l">
-                <label htmlFor="na-model">Model</label>
-              </div>
-              <select
-                id="na-model"
-                value={model}
-                onChange={(e) => {
-                  touched.current.model = true;
-                  setModel(e.target.value);
-                }}
-              >
-                {MODELS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+          <div className="set-sec">
+            <div className="set-l">
+              <label htmlFor="na-model">Model</label>
             </div>
-            <div>
-              <div className="set-l">
-                <span>Effort</span>
-              </div>
-              <Segmented full label="Effort" value={effort} options={EFFORTS.map((x) => ({ value: x, label: x }))} onChange={setEffort} />
+            <ModelSelect
+              id="na-model"
+              value={model}
+              onChange={(m) => {
+                touched.current.model = true;
+                setModel(m);
+              }}
+            />
+          </div>
+          <div className="set-sec">
+            <div className="set-l">
+              <span>Effort</span>
+              <span className="h">thinking budget per turn</span>
             </div>
+            <EffortControl value={effort} onChange={setEffort} />
           </div>
           <div className="set-sec">
             <div className="set-l">
@@ -137,7 +132,7 @@ function Form() {
               <label htmlFor="na-prompt">System prompt</label>
               <span className="h">optional</span>
             </div>
-            <textarea id="na-prompt" className="sp short" value={prompt} placeholder="What this agent is for and how it should work." onChange={(e) => setPrompt(e.target.value)} />
+            <textarea id="na-prompt" className="sp short" value={prompt} placeholder="Optional. Leave empty to use the default prompt for the role." onChange={(e) => setPrompt(e.target.value)} />
           </div>
         </div>
         <div className="m-foot">

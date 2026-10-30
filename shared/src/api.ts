@@ -4,8 +4,12 @@ import type { TranscriptItem } from './transcript.js';
 export interface CreateAgentRequest {
   name: string;
   role?: AgentRole;
+  /** Only with role "none". */
+  customRole?: string | null;
   model?: string;
   effort?: EffortLevel;
+  fallbackModel?: string | null;
+  fastMode?: boolean;
   mode?: AgentMode;
   handoffThreshold?: number;
   sprite?: string;
@@ -17,8 +21,8 @@ export type UpdateAgentRequest = Partial<Omit<CreateAgentRequest, 'role'>>;
 
 export interface UpdateAgentResponse {
   agent: AgentSummary;
-  /** True when a launch-relevant field (model, effort, mode, systemPrompt) changed while a process is running; applies on the next process start. */
-  appliesOnNextStart: boolean;
+  /** True when a launch-relevant field changed while a process is running: the next message restarts it (same session) with the new flags. */
+  appliesOnNextMessage: boolean;
 }
 
 export interface SendMessageRequest {
@@ -45,6 +49,12 @@ export interface Settings {
 }
 
 export type UpdateSettingsRequest = Partial<Settings>;
+
+export interface PauseAllResponse {
+  /** Number of agents that were working, starting or had queued messages, and are now stopped. */
+  stopped: number;
+  names: string[];
+}
 
 export interface ApiErrorBody {
   error: { code: string; message: string };

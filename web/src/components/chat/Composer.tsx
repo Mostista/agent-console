@@ -1,14 +1,131 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { AgentSummary } from '@console/shared';
+import type { AgentMode, AgentSummary, EffortLevel } from '@console/shared';
 import { isBusy } from '../../lib/agentView';
 import { shortModel } from '../../lib/format';
+import { CURRENT_MODELS, EFFORT_OPTIONS, MODE_LABEL, MODE_SHORT, MODEL_SWITCH_NOTE, OLDER_MODELS, TOKEN_MODES, effortLabel, formatWindow } from '../../lib/models';
+import type { ModelInfo } from '../../lib/models';
 import { useStore } from '../../state/store';
+import { CustomModelField } from '../CustomModelField';
 import { Icon } from '../Icon';
+import { ChipMenu } from '../Menu';
 
 const MIN_H = 46;
 const MAX_H = 180;
 
-const MODE_LABEL = { off: 'full', lean: 'lean', ultra: 'ultra-lean' } as const;
+function ModelRow({ m, on, onPick }: { m: ModelInfo; on: boolean; onPick: () => void }) {
+  return (
+    <button type="button" role="menuitemradio" aria-checked={on} className={`opt inline${on ? ' on' : ''}`} onClick={onPick}>
+      <span className="o-main">
+        <span className="o-name">{m.label}</span>
+        <span className="o-id mono">{m.id}</span>
+      </span>
+      <span className="o-meta mono">{formatWindow(m.contextWindow)}</span>
+      <span className="o-check">{on && <Icon name="check" />}</span>
+    </button>
+  );
+}
+
+function ModelMenu({ agent, close }: { agent: AgentSummary; close: () => void }) {
+  const update = useStore((s) => s.updateAgent);
+  const [custom, setCustom] = useState(false);
+  const current = agent.config.model;
+  const pick = (model: string) => {
+    close();
+    if (model !== current) void update(agent.config.id, { model });
+  };
+  // The conversation exists once the agent has context: changing model then re-reads it once at full price.
+  const hasConversation = agent.status.contextTokens > 0;
+  return (
+    <>
+      <h3>Current</h3>
+      {CURRENT_MODELS.map((m) => (
+        <ModelRow key={m.id} m={m} on={m.id === current} onPick={() => pick(m.id)} />
+      ))}
+      <h3>Older</h3>
+      {OLDER_MODELS.map((m) => (
+        <ModelRow key={m.id} m={m} on={m.id === current} onPick={() => pick(m.id)} />
+      ))}
+      <div className="menu-sep" />
+      {custom ? (
+        <div className="menu-custom">
+          <CustomModelField submitLabel="Use" onSubmit={pick} />
+        </div>
+      ) : (
+        <button type="button" role="menuitem" className="opt" onClick={() => setCustom(true)}>
+          <span className="o-main">
+            <span className="o-name">Custom model id…</span>
+          </span>
+        </button>
+      )}
+      {hasConversation && <p className="menu-note">{MODEL_SWITCH_NOTE}</p>}
+    </>
+  );
+}
+
+function EffortMenu({ agent, close }: { agent: AgentSummary; close: () => void }) {
+  const update = useStore((s) => s.updateAgent);
+  return (
+    <>
+      <h3>Effort</h3>
+      {EFFORT_OPTIONS.map((o) => {
+        const on = o.id === agent.config.effort;
+        return (
+          <button
+            key={o.id}
+            type="button"
+            role="menuitemradio"
+            aria-checked={on}
+            className={`opt${on ? ' on' : ''}`}
+            onClick={() => {
+              close();
+              if (!on) void update(agent.config.id, { effort: o.id as EffortLevel });
+            }}
+          >
+            <span className="o-main">
+              <span className="o-name">{o.label}</span>
+              {o.hint && <span className="o-hint">{o.hint}</span>}
+            </span>
+            <span className="o-check">{on && <Icon name="check" />}</span>
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+function ModeMenu({ agent, close }: { agent: AgentSummary; close: () => void }) {
+  const update = useStore((s) => s.updateAgent);
+  return (
+    <>
+      <h3>Token mode</h3>
+      {TOKEN_MODES.map((m) => {
+        const on = m.id === agent.config.mode;
+        return (
+          <button
+            key={m.id}
+            type="button"
+            role="menuitemradio"
+            aria-checked={on}
+            className={`opt${on ? ' on' : ''}`}
+            onClick={() => {
+              close();
+              if (!on) void update(agent.config.id, { mode: m.id as AgentMode });
+            }}
+          >
+            <span className="o-main">
+              <span className="o-name">
+                {m.label}
+                {m.tag && <span className="o-tag mono">{m.tag}</span>}
+              </span>
+              <span className="o-hint">{MODE_SHORT[m.id]}</span>
+            </span>
+            <span className="o-check">{on && <Icon name="check" />}</span>
+          </button>
+        );
+      })}
+    </>
+  );
+}
 
 export function Composer({ agent }: { agent: AgentSummary }) {
   const id = agent.config.id;
@@ -57,8 +174,18 @@ export function Composer({ agent }: { agent: AgentSummary }) {
           rows={1}
         />
         <div className="cbar">
-          <span>
-            {shortModel(c.model)} · {c.effort} · {MODE_LABEL[c.mode]}
+          <span className="chips">
+            <ChipMenu label="Model" value={shortModel(c.model)} title="Change model (applies from your next message)">
+              {(close) => <ModelMenu agent={agent} close={close} />}
+            </ChipMenu>
+            <span className="chip-dot">·</span>
+            <ChipMenu label="Effort" value={effortLabel(c.effort)} title="Change effort (applies from your next message)">
+              {(close) => <EffortMenu agent={agent} close={close} />}
+            </ChipMenu>
+            <span className="chip-dot">·</span>
+            <ChipMenu label="Token mode" value={MODE_LABEL[c.mode]} title="Change token mode (applies from your next message)">
+              {(close) => <ModeMenu agent={agent} close={close} />}
+            </ChipMenu>
           </span>
           <span className="cbar-r">
             {busy && (

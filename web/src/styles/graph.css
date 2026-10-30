@@ -1,4 +1,4 @@
-/* Graph tab placeholder (phase 4 replaces the layout): node cards from the mockup, centred in a wrapping row. */
+/* Graph tab: React Flow canvas (pan / zoom / drag), the mockup's node cards and zoom controls. Edges and the inbox come in phase 4. */
 .c-top {
   position: absolute;
   top: 12px;
@@ -21,27 +21,6 @@
   color: var(--danger);
 }
 
-.cards {
-  position: absolute;
-  left: 50%;
-  top: calc(50% - 30px);
-  width: min(836px, calc(100% - 48px));
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 28px 32px;
-  transform: translate(calc(-50% + var(--tx, 0px)), -50%) scale(var(--z, 1));
-  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-.main.has-panel .cards {
-  --tx: -260px;
-}
-@media (max-width: 1359px) {
-  .main.has-panel .cards {
-    --z: 0.92;
-  }
-}
-
 .node {
   position: relative;
   width: 176px;
@@ -57,6 +36,8 @@
   border-radius: var(--r-lg);
   cursor: pointer;
   text-align: left;
+  user-select: none;
+  outline: 0;
   transition:
     background 0.12s,
     border-color 0.12s;
@@ -64,6 +45,10 @@
 .node:hover {
   background: var(--raised);
   border-color: var(--border-hi);
+}
+.node:focus-visible {
+  border-color: var(--border-hi);
+  box-shadow: 0 0 0 1px var(--border-hi);
 }
 .node.selected {
   border-color: var(--accent);
@@ -177,4 +162,79 @@
   position: static;
   transform: none;
   margin: auto;
+}
+
+/* ---------- React Flow, stripped to the theme ---------- */
+.canvas.has-flow {
+  background-image: none;
+}
+.rf-wrap {
+  position: absolute;
+  inset: 0;
+}
+.rf-wrap .react-flow {
+  --xy-background-color: transparent;
+  --xy-node-border-radius: var(--r-lg);
+  background: transparent;
+  font-family: inherit;
+}
+.rf-wrap .react-flow__pane {
+  cursor: grab;
+}
+.rf-wrap .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+.rf-wrap .react-flow__node {
+  cursor: pointer;
+}
+.rf-wrap .react-flow__node.dragging .node {
+  cursor: grabbing;
+  background: var(--raised);
+  border-color: var(--border-hi);
+}
+.rf-wrap .react-flow__attribution {
+  display: none;
+}
+.rf-wrap .react-flow__renderer {
+  outline: 0;
+}
+
+/* zoom controls (mockup .zoom / .zgroup), bottom-left of the canvas */
+.zoom {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  padding: 0 12px 12px;
+}
+.zgroup {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.zgroup button {
+  height: 28px;
+  min-width: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.zgroup button:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.zgroup button + button {
+  border-left: 1px solid var(--border);
+}
+.zgroup .pct {
+  font: var(--fs-xs2) var(--mono);
+  color: var(--text);
+  min-width: 52px;
 }
