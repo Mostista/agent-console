@@ -17,6 +17,7 @@ function team() {
   const rt = makeRuntime();
   runtimes.push(rt);
   const m = rt.manager;
+  m.updateSettings({ permissionMode: 'manual' }); // permission prompts only reach the inbox outside Bypass
   const orch = m.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   const w1 = m.createAgent({ name: 'scraper', role: 'worker', reportsTo: orch }).config.id;
   const w2 = m.createAgent({ name: 'tester', role: 'worker', reportsTo: orch }).config.id;
@@ -315,6 +316,7 @@ describe('13. delivery failure on accept/veto', () => {
       listAgents: () => rt.manager.listAgents(),
       hasAgent: (id: string) => rt.manager.hasAgent(id),
       setMilestones: () => undefined,
+      permissionMode: () => rt.manager.permissionMode(),
       sendMessage: (id: string, text: string, o?: { automated?: boolean }) => {
         if (state.fail) throw new Error('spawn failed');
         return rt.manager.sendMessage(id, text, o);

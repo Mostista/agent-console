@@ -10,11 +10,13 @@ import {
   type InboxKind,
   type InboxStatus,
   type Milestones,
+  type PermissionMode,
   type ServerMessage,
 } from '@console/shared';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import type { Store } from '../store.js';
 import { LoopGuard, type GuardReason } from './guard.js';
+import { AUTO_APPROVED_COMMENT, isBypass, pendingPermissionPrompts } from './bypass.js';
 import { applyMilestones, milestoneProgress, type MilestoneInput } from './milestones.js';
 import { findRecipient, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
 
@@ -29,6 +31,8 @@ export interface ConsoleAgents {
   hasAgent(id: string): boolean;
   sendMessage(id: string, text: string, options?: DeliveryOptions): unknown;
   setMilestones(id: string, milestones: Milestones): void;
+  /** The global permission switch as it is now. */
+  permissionMode(): PermissionMode;
 }
 
 export interface ConsoleServiceOptions {
@@ -63,6 +67,8 @@ interface Waiter {
   input: Record<string, unknown>;
   promise: Promise<PermissionResult>;
   settle: (r: PermissionResult) => void;
+  /** Answered by the Bypass switch without ever becoming an inbox card. */
+  auto?: boolean;
   /** The decision, once there is one. It stays until the agent stops or DECISION_KEEP_MS pass. */
   result?: PermissionResult;
   decidedAt?: number;
@@ -242,6 +248,14 @@ export class ConsoleService {
     this.sweepDecisions();
     const tool = str(input.tool_name) ?? 'a tool';
     const toolInput = typeof input.input === 'object' && input.input !== null && !Array.isArray(input.input) ? (input.input as Record<string, unknown>) : {};
+    if (isBypass(this.agents.permissionMode())) {
+      // An agent still running on an older launch (made before the switch went to Bypass) asks anyway: nobody is
+      // meant to be asked, so the answer is "allow" at once and no card is created.
+      const id = shortId();
+      const result: PermissionResult = { behavior: 'allow', updatedInput: toolInput };
+      this.waiters.set(id, { agentId, input: toolInput, auto: true, result, decidedAt: this.now(), promise: Promise.resolve(result), settle: () => undefined });
+      return { id };
+    }
     const { title, agentSays, detail, long } = describeToolUse(tool, toolInput);
     const item: InboxItem = {
       id: shortId(),
@@ -282,6 +296,8 @@ export class ConsoleService {
    */
   async approveWait(agentId: string, id: string, waitMs: number): Promise<PermissionResult | null> {
     this.sweepDecisions();
+    const auto = this.waiters.get(id);
+    if (auto?.auto && auto.agentId === agentId && auto.result) return auto.result;
     const item = this.store.getInboxItem(id);
     if (!item || item.agentId !== agentId || !item.blocking) throw notFound(`approval ${id}`);
     const waiter = this.waiters.get(id);
@@ -361,6 +377,29 @@ export class ConsoleService {
     const updated = this.store.getInboxItem(id)!;
     this.emit(updated);
     return updated;
+  }
+
+  /** ConsoleHooks: the manager saw the switch go to Bypass. */
+  onBypassEnabled(): void {
+    this.approveAllPending();
+  }
+
+  /**
+   * The global switch just went to Bypass: every permission prompt still waiting is approved now, so the tool calls
+   * blocked on them continue. Only blocking approvals are touched. Returns the items it approved.
+   */
+  approveAllPending(): InboxItem[] {
+    const done: InboxItem[] = [];
+    for (const item of pendingPermissionPrompts(this.store.listInboxItems({ status: 'pending' }))) {
+      if (!this.store.resolveInboxItem(item.id, 'approved', AUTO_APPROVED_COMMENT, this.iso())) continue;
+      const waiter = this.waiters.get(item.id);
+      waiter?.settle({ behavior: 'allow', updatedInput: waiter.input });
+      const updated = this.store.getInboxItem(item.id)!;
+      this.emit(updated);
+      done.push(updated);
+    }
+    if (done.length > 0) this.log(`Bypass switched on: auto-approved ${done.length} waiting permission prompt(s)`);
+    return done;
   }
 
   /** The agent's process ended: whatever it was waiting for will never be read, and neither will answers already given. */
