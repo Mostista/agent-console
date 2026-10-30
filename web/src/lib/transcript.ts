@@ -265,3 +265,22 @@ export function clipOutput(text: string, expanded: boolean, limit = OUTPUT_COLLA
   if (expanded || text.length <= limit) return { shown: text, clipped: false };
   return { shown: text.slice(0, limit), clipped: true };
 }
+
+// ---- long messages from other agents ----
+
+/** Lines of a message from another agent shown before "Expand". */
+export const NOTE_CLAMP_LINES = 6;
+
+/** Only messages relayed from another agent are clamped; the user's, the agent's own and console notes stay full. */
+export function isClampedNote(from: string | null): boolean {
+  return from !== null;
+}
+
+/**
+ * True when text laid out at `lineHeightPx` needs more than `maxLines` lines, given its full (unclamped) height.
+ * A pixel of slack for sub-pixel rounding keeps a message of exactly `maxLines` lines from getting a pointless button.
+ */
+export function overflowsLines(contentHeightPx: number, lineHeightPx: number, maxLines = NOTE_CLAMP_LINES): boolean {
+  if (!Number.isFinite(contentHeightPx) || !Number.isFinite(lineHeightPx) || lineHeightPx <= 0) return false;
+  return contentHeightPx > lineHeightPx * maxLines + 1;
+}

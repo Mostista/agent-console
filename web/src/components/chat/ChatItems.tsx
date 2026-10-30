@@ -1,7 +1,7 @@
-import { memo, useState } from 'react';
+import { memo, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ToolCallItem, ToolResultItem } from '@console/shared';
 import { formatClock, formatDuration, toolArgSummary, toolDisplayName } from '../../lib/format';
-import { clipOutput, type AgentEntry, type Block, type PendingUser } from '../../lib/transcript';
+import { NOTE_CLAMP_LINES, clipOutput, isClampedNote, overflowsLines, type AgentEntry, type Block, type PendingUser } from '../../lib/transcript';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 import { Sprite } from '../Sprite';
@@ -51,6 +51,37 @@ export const UserMessage = memo(function UserMessage({
 
 // ---- messages the console wrote into the stream ----
 
+/** The body of a message from another agent: about six lines with a fade, "Expand" / "Collapse" only when it really is longer. */
+function ClampedBody({ body }: { body: string }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  // Measure the laid-out height, not the characters: it depends on the panel width, which the user can drag.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setOverflow(overflowsLines(el.scrollHeight, parseFloat(getComputedStyle(el).lineHeight)));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [body]);
+  const folded = overflow && !expanded;
+  return (
+    <>
+      <p ref={ref} id={id} className={`note-text is-clamp${folded ? ' folded' : ''}`} style={{ ['--note-lines' as string]: NOTE_CLAMP_LINES }}>
+        {body}
+      </p>
+      {overflow && (
+        <button type="button" className="link-btn note-more" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Collapse' : 'Expand'}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** A message from another agent, or the console's note about an answered request. Quiet on purpose: it is not the user and not this agent. */
 export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from: string | null; body: string; ts: string | null }) {
   const sender = useStore((s) => (from === null ? undefined : Object.values(s.agents).find((a) => a.config.name === from)));
@@ -77,7 +108,7 @@ export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from:
             )}
             <span className="mono">{formatClock(ts)}</span>
           </div>
-          <p className="note-text">{body}</p>
+          {isClampedNote(from) ? <ClampedBody body={body} /> : <p className="note-text">{body}</p>}
         </div>
       </div>
     </div>

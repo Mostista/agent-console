@@ -6,6 +6,8 @@ import {
   buildTimeline,
   clipOutput,
   emptyTranscript,
+  isClampedNote,
+  overflowsLines,
   mergeItems,
   removePending,
   updatePending,
@@ -237,5 +239,27 @@ describe('clipOutput', () => {
     expect(clipOutput(long, false, 100)).toEqual({ shown: 'x'.repeat(100), clipped: true });
     expect(clipOutput(long, true, 100)).toEqual({ shown: long, clipped: false });
     expect(clipOutput('short', false, 100)).toEqual({ shown: 'short', clipped: false });
+  });
+});
+
+describe('clamping long messages from other agents', () => {
+  it('clamps only agent-to-agent messages', () => {
+    expect(isClampedNote('tester')).toBe(true);
+    expect(isClampedNote(null)).toBe(false);
+  });
+
+  it('flags text taller than the line limit, with rounding slack', () => {
+    const lh = 18.75;
+    expect(overflowsLines(lh * 6, lh)).toBe(false);
+    expect(overflowsLines(lh * 6 + 0.6, lh)).toBe(false);
+    expect(overflowsLines(lh * 7, lh)).toBe(true);
+    expect(overflowsLines(lh * 3, lh)).toBe(false);
+    expect(overflowsLines(100, 10, 5)).toBe(true);
+  });
+
+  it('never flags unusable measurements', () => {
+    expect(overflowsLines(Number.NaN, 18)).toBe(false);
+    expect(overflowsLines(500, 0)).toBe(false);
+    expect(overflowsLines(500, Number.NaN)).toBe(false);
   });
 });
