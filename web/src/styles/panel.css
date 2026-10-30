@@ -60,7 +60,7 @@
 .p-resize:focus-visible::after {
   background: var(--border-hi);
 }
-body[data-resizing='col-resize'] .p-resize::after {
+.p-resize[data-dragging]::after {
   background: var(--accent);
 }
 .p-resize:focus-visible {
@@ -107,7 +107,7 @@ body[data-resizing='col-resize'] .p-resize::after {
 .p-split:focus-visible::after {
   background: var(--border-hi);
 }
-body[data-resizing='row-resize'] .p-split::after {
+.p-split[data-dragging]::after {
   background: var(--accent);
 }
 .p-split:focus-visible {
@@ -126,6 +126,7 @@ body[data-resizing='row-resize'] .p-split::after {
 
 .p-head {
   flex: none;
+  container: phead / inline-size;
   display: flex;
   align-items: center;
   gap: var(--sp-6);
@@ -138,18 +139,28 @@ body[data-resizing='row-resize'] .p-split::after {
   position: relative;
   flex: 1;
   min-width: 0;
+  container: ptitle / inline-size;
 }
 .p-name-row {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
+  min-width: 0;
 }
+/* the name gives way first: it truncates with an ellipsis (full name in the tooltip) while the badge keeps its size */
 .p-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-lg);
   font-weight: 600;
   line-height: 20px;
 }
 .gen-pill {
+  flex: none;
+  white-space: nowrap;
   height: 18px;
   padding: 0 7px;
   border: 1px solid var(--border-hi);
@@ -157,20 +168,53 @@ body[data-resizing='row-resize'] .p-split::after {
   font: 500 var(--fs-xs) / 16px var(--mono);
   color: var(--muted);
 }
+/* meta line: role · model · status. It is laid out right-to-left and wraps inside a one-line box, so when the column is too narrow
+   the role drops out whole, then the model; the status stays and ends in an ellipsis if it alone is too long. Words are never chopped. */
 .p-sub {
   display: flex;
-  align-items: center;
-  gap: var(--sp-4);
+  flex-direction: row-reverse;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 24px var(--sp-4);
+  height: 18px;
   margin-top: 2px;
+  overflow: hidden;
   font-size: var(--fs-sm);
+  line-height: 18px;
   color: var(--muted);
   white-space: nowrap;
   min-width: 0;
 }
-.p-sub > span:last-child {
+.p-part {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+  max-width: 100%;
+}
+.p-status {
+  flex: 0 1 auto;
+}
+.p-status .sdot {
+  flex: none;
+}
+.p-status .st,
+.p-status .st-err,
+.p-status .st-wait {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* the separator dot belongs to the part on its left, so a part that wraps away takes its dot with it */
+.p-role::after,
+.p-model::after {
+  content: '';
+  flex: none;
+  width: 2px;
+  height: 2px;
+  background: var(--muted);
+  border-radius: 50%;
 }
 .p-sub .mono {
   color: var(--text);
@@ -178,18 +222,12 @@ body[data-resizing='row-resize'] .p-split::after {
   font-size: var(--fs-xs2);
 }
 .p-sub .role-tag {
+  min-width: 0;
   max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text);
   opacity: 0.85;
-}
-.p-sub .sep {
-  width: 2px;
-  height: 2px;
-  background: var(--muted);
-  border-radius: 50%;
-  flex: none;
 }
 .p-sub .st {
   color: var(--text);
@@ -201,9 +239,26 @@ body[data-resizing='row-resize'] .p-split::after {
   color: var(--accent);
 }
 .p-act {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+}
+/* "Open in tab" collapses to its icon (aria-label + tooltip stay) when the header is narrow */
+@container phead (max-width: 540px) {
+  .p-open .p-open-lbl {
+    display: none;
+  }
+  .p-open {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-color: transparent;
+    color: var(--muted);
+  }
+  .p-open:hover {
+    color: var(--text);
+  }
 }
 
 .ctx {

@@ -21,13 +21,30 @@ export const TOP_H_DEFAULT = 80;
 export const TOP_H_STOPS: readonly number[] = [TOP_H_MIN, TOP_H_DEFAULT, TOP_H_FULL];
 const SNAP_PX = 8;
 
+/** The inbox column: the mockup's --w-inbox by default. */
+export const INBOX_W_DEFAULT = 340;
+export const INBOX_W_MIN = 280;
+export const INBOX_W_CAP = 640;
+/** Canvas that must stay visible beside the inbox (and the agent panel). */
+export const INBOX_STRIP_MIN = 240;
+/** A floating inbox is as tall as the area allows, up to this, unless the user dragged its bottom edge. */
+export const INBOX_H_DEFAULT = 620;
+export const INBOX_H_MIN = 200;
+export const INBOX_H_CAP = 1200;
+/** Space kept between a floating inbox and the edges of the area (matches INBOX_GAP in lib/inbox.ts). */
+const INBOX_EDGE_GAP = 12;
+
 export interface LayoutPrefs {
   /** Width the user picked for the slide-over. The width actually shown also depends on the window (see clampPanelWidth). */
   panelW: number;
   topH: number;
+  /** Width the user picked for the inbox. The width shown also depends on the window and the open panel (see clampInboxWidth). */
+  inboxW: number;
+  /** Height the user picked for the floating inbox; null = as tall as the area allows (up to INBOX_H_DEFAULT). */
+  inboxH: number | null;
 }
 
-export const DEFAULT_PREFS: LayoutPrefs = { panelW: PANEL_W_DEFAULT, topH: TOP_H_DEFAULT };
+export const DEFAULT_PREFS: LayoutPrefs = { panelW: PANEL_W_DEFAULT, topH: TOP_H_DEFAULT, inboxW: INBOX_W_DEFAULT, inboxH: null };
 
 function finite(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n);
@@ -43,6 +60,50 @@ export function maxPanelWidth(viewportW: number): number {
 export function clampPanelWidth(w: unknown, viewportW: number): number {
   const v = finite(w) ? w : PANEL_W_DEFAULT;
   return Math.round(Math.min(maxPanelWidth(viewportW), Math.max(PANEL_W_MIN, v)));
+}
+
+/** Widest the inbox may be: leaves a strip of canvas free beside it and the agent panel. Never below the minimum, never above the cap. */
+export function maxInboxWidth(containerW: number, panelW = 0): number {
+  const room = finite(containerW) ? containerW - (finite(panelW) ? Math.max(0, panelW) : 0) - INBOX_STRIP_MIN : INBOX_W_DEFAULT;
+  return Math.max(INBOX_W_MIN, Math.min(INBOX_W_CAP, Math.round(room)));
+}
+
+/** Clamps an inbox width to [min, max for this window and panel]. A non-number gives the default (clamped). */
+export function clampInboxWidth(w: unknown, containerW: number, panelW = 0): number {
+  const v = finite(w) ? w : INBOX_W_DEFAULT;
+  return Math.round(Math.min(maxInboxWidth(containerW, panelW), Math.max(INBOX_W_MIN, v)));
+}
+
+/** Tallest a floating inbox may be inside an area of this height. Never below the minimum. */
+export function maxInboxHeight(containerH: number): number {
+  const room = finite(containerH) ? containerH - 2 * INBOX_EDGE_GAP : INBOX_H_DEFAULT;
+  return Math.max(INBOX_H_MIN, Math.min(INBOX_H_CAP, Math.round(room)));
+}
+
+/** Clamps a floating inbox's height. `null` / non-numbers mean "default": as tall as the area allows, up to INBOX_H_DEFAULT. */
+export function clampInboxHeight(h: unknown, containerH: number): number {
+  const max = maxInboxHeight(containerH);
+  if (!finite(h)) return Math.min(INBOX_H_DEFAULT, max);
+  return Math.round(Math.min(max, Math.max(INBOX_H_MIN, h)));
+}
+
+/** Which edge of the inbox is the resize handle: the one facing the middle of the screen. */
+export function inboxResizeEdge(side: 'left' | 'right'): 'left' | 'right' {
+  return side === 'left' ? 'right' : 'left';
+}
+
+/** Width after dragging the inner edge by `dx` px (positive = pointer moved right). Snapped left grows to the right, snapped right grows to the left. */
+export function dragInboxWidth(start: number, dx: number, side: 'left' | 'right'): number {
+  return side === 'left' ? start + dx : start - dx;
+}
+
+/** Arrow-key nudge of the width handle: the arrow pointing away from the inbox grows it. Null for other keys. */
+export function nudgeInboxWidth(width: number, key: string, side: 'left' | 'right', step: number): number | null {
+  const growKey = side === 'left' ? 'ArrowRight' : 'ArrowLeft';
+  const shrinkKey = side === 'left' ? 'ArrowLeft' : 'ArrowRight';
+  if (key === growKey) return width + step;
+  if (key === shrinkKey) return width - step;
+  return null;
 }
 
 /** Clamps the top section's height to [TOP_H_MIN, TOP_H_FULL]. A non-number gives the default. */
@@ -107,6 +168,8 @@ export function loadLayoutPrefs(storage: StorageLike | null = defaultStorage(), 
       // The stored width is the user's wish, so clamp it only against the hard limits here; the window decides at render time.
       panelW: clampPanelWidth(o.panelW, Number.isFinite(viewportW) ? viewportW : PANEL_W_CAP + GRAPH_STRIP_MIN),
       topH: clampTopHeight(o.topH),
+      inboxW: clampInboxWidth(o.inboxW, INBOX_W_CAP + INBOX_STRIP_MIN),
+      inboxH: finite(o.inboxH) ? Math.round(Math.min(INBOX_H_CAP, Math.max(INBOX_H_MIN, o.inboxH))) : null,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -115,7 +178,7 @@ export function loadLayoutPrefs(storage: StorageLike | null = defaultStorage(), 
 
 export function saveLayoutPrefs(prefs: LayoutPrefs, storage: StorageLike | null = defaultStorage()): void {
   try {
-    storage?.setItem(KEY, JSON.stringify({ panelW: prefs.panelW, topH: prefs.topH }));
+    storage?.setItem(KEY, JSON.stringify({ panelW: prefs.panelW, topH: prefs.topH, inboxW: prefs.inboxW, inboxH: prefs.inboxH }));
   } catch {
     // Blocked or full storage: the sizes just do not survive a reload.
   }
@@ -137,8 +200,15 @@ export function setLayoutPrefs(patch: Partial<LayoutPrefs>, opts: { persist?: bo
   const next: LayoutPrefs = {
     panelW: patch.panelW === undefined ? prev.panelW : clampPanelWidth(patch.panelW, PANEL_W_CAP + GRAPH_STRIP_MIN),
     topH: patch.topH === undefined ? prev.topH : clampTopHeight(patch.topH),
+    inboxW: patch.inboxW === undefined ? prev.inboxW : clampInboxWidth(patch.inboxW, INBOX_W_CAP + INBOX_STRIP_MIN),
+    inboxH:
+      patch.inboxH === undefined
+        ? prev.inboxH
+        : patch.inboxH === null || !finite(patch.inboxH)
+          ? null
+          : Math.round(Math.min(INBOX_H_CAP, Math.max(INBOX_H_MIN, patch.inboxH))),
   };
-  if (next.panelW !== prev.panelW || next.topH !== prev.topH) {
+  if (next.panelW !== prev.panelW || next.topH !== prev.topH || next.inboxW !== prev.inboxW || next.inboxH !== prev.inboxH) {
     current = next;
     for (const l of listeners) l();
   }

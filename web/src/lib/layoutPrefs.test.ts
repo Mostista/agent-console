@@ -2,17 +2,31 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PREFS,
   GRAPH_STRIP_MIN,
+  INBOX_H_CAP,
+  INBOX_H_DEFAULT,
+  INBOX_H_MIN,
+  INBOX_STRIP_MIN,
+  INBOX_W_CAP,
+  INBOX_W_DEFAULT,
+  INBOX_W_MIN,
   PANEL_W_CAP,
   PANEL_W_DEFAULT,
   PANEL_W_MIN,
   TOP_H_DEFAULT,
   TOP_H_FULL,
   TOP_H_MIN,
+  clampInboxHeight,
+  clampInboxWidth,
   clampPanelWidth,
   clampTopHeight,
+  dragInboxWidth,
+  inboxResizeEdge,
   isCompactTop,
   loadLayoutPrefs,
+  maxInboxHeight,
+  maxInboxWidth,
   maxPanelWidth,
+  nudgeInboxWidth,
   saveLayoutPrefs,
   snapTopHeight,
   stepTopHeight,
@@ -82,8 +96,8 @@ describe('top section height', () => {
 describe('storage', () => {
   it('round-trips', () => {
     const s = fakeStorage();
-    saveLayoutPrefs({ panelW: 640, topH: 100 }, s);
-    expect(loadLayoutPrefs(s)).toEqual({ panelW: 640, topH: 100 });
+    saveLayoutPrefs({ panelW: 640, topH: 100, inboxW: 420, inboxH: 500 }, s);
+    expect(loadLayoutPrefs(s)).toEqual({ panelW: 640, topH: 100, inboxW: 420, inboxH: 500 });
   });
 
   it('falls back to defaults when nothing is stored, or storage is missing', () => {
@@ -98,9 +112,19 @@ describe('storage', () => {
   });
 
   it('clamps out-of-range and invalid fields independently', () => {
-    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ panelW: 10, topH: 5000 })))).toEqual({ panelW: PANEL_W_MIN, topH: TOP_H_FULL });
-    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ panelW: 'x', topH: 90 })))).toEqual({ panelW: PANEL_W_DEFAULT, topH: 90 });
-    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ panelW: 99999 })))).toEqual({ panelW: PANEL_W_CAP, topH: TOP_H_DEFAULT });
+    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ panelW: 10, topH: 5000 })))).toEqual({ ...DEFAULT_PREFS, panelW: PANEL_W_MIN, topH: TOP_H_FULL });
+    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ panelW: 'x', topH: 90 })))).toEqual({ ...DEFAULT_PREFS, panelW: PANEL_W_DEFAULT, topH: 90 });
+    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ panelW: 99999 })))).toEqual({ ...DEFAULT_PREFS, panelW: PANEL_W_CAP });
+  });
+
+  it('reads files saved before the inbox sizes existed', () => {
+    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ panelW: 600, topH: 90 })))).toEqual({ panelW: 600, topH: 90, inboxW: INBOX_W_DEFAULT, inboxH: null });
+  });
+
+  it('clamps the saved inbox sizes on read', () => {
+    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ inboxW: 10, inboxH: 5 })))).toMatchObject({ inboxW: INBOX_W_MIN, inboxH: INBOX_H_MIN });
+    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ inboxW: 99999, inboxH: 99999 })))).toMatchObject({ inboxW: INBOX_W_CAP, inboxH: INBOX_H_CAP });
+    expect(loadLayoutPrefs(fakeStorage(JSON.stringify({ inboxW: 'x', inboxH: 'y' })))).toMatchObject({ inboxW: INBOX_W_DEFAULT, inboxH: null });
   });
 
   it('survives storage that throws on read or write', () => {
@@ -114,5 +138,56 @@ describe('storage', () => {
     };
     expect(loadLayoutPrefs(boom)).toEqual(DEFAULT_PREFS);
     expect(() => saveLayoutPrefs(DEFAULT_PREFS, boom)).not.toThrow();
+  });
+});
+
+describe('inbox width', () => {
+  it('keeps canvas free beside the inbox and the panel, within [min, cap]', () => {
+    expect(maxInboxWidth(1600)).toBe(INBOX_W_CAP);
+    expect(maxInboxWidth(800)).toBe(800 - INBOX_STRIP_MIN);
+    expect(maxInboxWidth(1280, 520)).toBe(1280 - 520 - INBOX_STRIP_MIN);
+    expect(maxInboxWidth(900, 900)).toBe(INBOX_W_MIN);
+    expect(maxInboxWidth(Number.NaN)).toBe(INBOX_W_DEFAULT);
+  });
+
+  it('clamps to [min, max for the window]', () => {
+    expect(clampInboxWidth(100, 1600)).toBe(INBOX_W_MIN);
+    expect(clampInboxWidth(5000, 1600)).toBe(INBOX_W_CAP);
+    expect(clampInboxWidth(500, 1000)).toBe(500);
+    expect(clampInboxWidth(600, 800)).toBe(800 - INBOX_STRIP_MIN);
+    expect(clampInboxWidth(400.4, 1600)).toBe(400);
+    for (const bad of [undefined, null, 'wide', Number.NaN, {}]) expect(clampInboxWidth(bad, 1600)).toBe(INBOX_W_DEFAULT);
+  });
+
+  it('puts the handle on the edge facing the middle, and grows away from the side', () => {
+    expect(inboxResizeEdge('left')).toBe('right');
+    expect(inboxResizeEdge('right')).toBe('left');
+    expect(dragInboxWidth(340, 50, 'left')).toBe(390);
+    expect(dragInboxWidth(340, 50, 'right')).toBe(290);
+    expect(dragInboxWidth(340, -50, 'right')).toBe(390);
+  });
+
+  it('nudges with the arrow pointing away from the inbox', () => {
+    expect(nudgeInboxWidth(340, 'ArrowRight', 'left', 20)).toBe(360);
+    expect(nudgeInboxWidth(340, 'ArrowLeft', 'left', 20)).toBe(320);
+    expect(nudgeInboxWidth(340, 'ArrowLeft', 'right', 20)).toBe(360);
+    expect(nudgeInboxWidth(340, 'ArrowRight', 'right', 20)).toBe(320);
+    expect(nudgeInboxWidth(340, 'ArrowUp', 'right', 20)).toBeNull();
+  });
+});
+
+describe('inbox height', () => {
+  it('leaves a gap above and below, within [min, cap]', () => {
+    expect(maxInboxHeight(800)).toBe(776);
+    expect(maxInboxHeight(100)).toBe(INBOX_H_MIN);
+    expect(maxInboxHeight(5000)).toBe(INBOX_H_CAP);
+  });
+
+  it('clamps; no preference gives the default height, limited by the area', () => {
+    expect(clampInboxHeight(null, 1000)).toBe(INBOX_H_DEFAULT);
+    expect(clampInboxHeight(null, 500)).toBe(476);
+    expect(clampInboxHeight(50, 1000)).toBe(INBOX_H_MIN);
+    expect(clampInboxHeight(900, 700)).toBe(676);
+    expect(clampInboxHeight(450.6, 1000)).toBe(451);
   });
 });
