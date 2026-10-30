@@ -30,6 +30,10 @@ import {
 } from '../lib/transcript';
 
 export const GRAPH_TAB = 'graph';
+/** The global Settings page lives in the tab list like an agent tab (closable, remembered), under this id. It is not an agent id. */
+export const SETTINGS_TAB = 'page:settings';
+/** Tab ids that are not agents: boot() and removeAgent() leave them alone. */
+export const isPageTab = (id: string): boolean => id === SETTINGS_TAB;
 const FIRST_PAGE = 200;
 const OLDER_PAGE = 100;
 const TABS_KEY = 'console.tabs';
@@ -88,6 +92,10 @@ interface Actions {
 
   setPanel(id: string | null): void;
   openTab(id: string): void;
+  /** Opens (or switches to) the global Settings tab. */
+  openSettings(): void;
+  /** Shows an agent: its own tab when open, else its slide-over on the Graph. Used by notification clicks. */
+  showAgent(id: string): void;
   closeTab(id: string): void;
   setActive(tab: string): void;
   activateIndex(n: number): void;
@@ -265,7 +273,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
         // Agents deleted while we were offline (or from another window).
         for (const id of Object.keys(get().agents)) if (!known.has(id)) removeAgent(id);
         set((s) => {
-          const tabs = s.tabs.filter((id) => known.has(id));
+          const tabs = s.tabs.filter((id) => known.has(id) || isPageTab(id));
           const active = s.active === GRAPH_TAB || tabs.includes(s.active) ? s.active : GRAPH_TAB;
           saveTabs(tabs, active);
           return { loaded: true, tabs, active };
@@ -354,6 +362,20 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
         saveTabs(tabs, id);
         return { tabs, active: id, panel: null };
       });
+    },
+
+    openSettings() {
+      get().openTab(SETTINGS_TAB);
+    },
+
+    showAgent(id) {
+      const s = get();
+      if (!s.agents[id]) return;
+      if (s.tabs.includes(id)) s.setActive(id);
+      else {
+        saveTabs(s.tabs, GRAPH_TAB);
+        set({ active: GRAPH_TAB, panel: id });
+      }
     },
 
     closeTab(id) {

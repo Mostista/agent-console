@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { MAX_CUSTOM_ROLE, type AgentSummary, type MessagePolicy, type UpdateAgentRequest } from '@console/shared';
+import { MAX_CUSTOM_ROLE, type AgentSummary, type UpdateAgentRequest } from '@console/shared';
 import { formatTokens } from '../lib/format';
 import { HANDOFF_DEFAULT, HANDOFF_MAX, HANDOFF_MIN, MODEL_SWITCH_NOTE, ROLE_INFO, TOKEN_MODES, fastModeReasonText, findModel, supportsFastMode } from '../lib/models';
 import { useStore } from '../state/store';
@@ -9,12 +9,6 @@ import { ReportsToSelect } from './ReportsToSelect';
 import { Segmented } from './Segmented';
 import { SpritePicker } from './SpritePicker';
 
-const MESSAGE_POLICY_OPTIONS: ReadonlyArray<{ value: MessagePolicy; label: string; hint: string }> = [
-  { value: 'anyone', label: 'Anyone', hint: 'Every agent can message every other agent.' },
-  { value: 'team', label: 'Their team', hint: 'An agent can message its orchestrator and the others under it. An agent with no orchestrator can message no one.' },
-  { value: 'orchestrator', label: 'Only their orchestrator', hint: 'An agent can message only the orchestrator it reports to, which can message its own workers.' },
-];
-
 type SaveState = 'idle' | 'saving' | 'saved' | 'failed';
 
 const SAVE_LABEL: Record<SaveState, string> = { idle: '', saving: 'saving…', saved: 'saved', failed: 'not saved' };
@@ -23,8 +17,6 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
   const c = agent.config;
   const updateAgent = useStore((s) => s.updateAgent);
   const renameAgent = useStore((s) => s.renameAgent);
-  const messagePolicy = useStore((s) => s.settings?.messagePolicy ?? 'anyone');
-  const updateSettings = useStore((s) => s.updateSettings);
   const [save, setSave] = useState<SaveState>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -174,21 +166,6 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
           <span className="h">its requests and messages go to this orchestrator</span>
         </div>
         <ReportsToSelect id={`reports-${c.id}`} value={c.reportsTo} selfId={c.id} onChange={(reportsTo) => void commit({ reportsTo })} />
-      </div>
-
-      <div className="set-sec">
-        <div className="set-l">
-          <span>Agents can message</span>
-          <span className="h">all agents</span>
-        </div>
-        <Segmented
-          full
-          label="Agents can message"
-          value={messagePolicy}
-          options={MESSAGE_POLICY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-          onChange={(value) => void updateSettings({ messagePolicy: value })}
-        />
-        <p className="set-hint">{MESSAGE_POLICY_OPTIONS.find((o) => o.value === messagePolicy)?.hint}</p>
       </div>
 
       <div className="set-sec">

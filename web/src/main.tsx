@@ -11,6 +11,7 @@ import './styles/modal.css';
 import './styles/inbox.css';
 import './styles/menu.css';
 import './styles/chat.css';
+import './styles/settings.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
