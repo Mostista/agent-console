@@ -2,6 +2,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import type { ImageInput } from '@console/shared';
+import { buildUserLine } from './input.js';
 import type { Launch } from './launch.js';
 import { EventParser, type Cumulative, type ParseOutput } from './parser.js';
 
@@ -144,9 +146,9 @@ export class AgentProcess {
   }
 
   /** Writes one user message. Fine to call mid-turn: the CLI queues it. */
-  send(text: string): void {
+  send(text: string, images?: readonly ImageInput[]): void {
     if (this.exited || this.stopRequested) throw new Error('process is not running');
-    const line = JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
+    const line = buildUserLine(text, images);
     this.child.stdin.write(line);
     this.unanswered++;
     this.setStatus('working');

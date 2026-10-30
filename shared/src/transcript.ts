@@ -1,4 +1,5 @@
 /** Normalized transcript items the server derives from raw stream-json events, for the chat UI. */
+import type { UserImageBlock } from './attachments.js';
 
 export interface TurnUsage {
   input: number;
@@ -18,7 +19,10 @@ interface ItemBase {
 
 export interface UserMessageItem extends ItemBase {
   kind: 'user_message';
+  /** May be empty when the message is only images. */
   text: string;
+  /** Images sent with the message (see UserImageBlock for how they are stored). */
+  images?: UserImageBlock[];
 }
 
 export interface AssistantTextItem extends ItemBase {

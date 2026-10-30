@@ -53,7 +53,7 @@ export interface CliToolResultBlock {
 }
 
 export type CliAssistantBlock = CliThinkingBlock | CliTextBlock | CliToolUseBlock;
-export type CliUserBlock = CliTextBlock | CliToolResultBlock;
+export type CliUserBlock = CliTextBlock | CliToolResultBlock | CliImageBlock;
 
 // ---- events ----
 
@@ -203,7 +203,12 @@ export type CliEvent =
 export type CliRawEvent = CliEvent | CliSystemOther;
 
 /** Message written to the CLI's stdin in stream-json input mode. One JSON object per line. */
+export interface CliImageBlock {
+  type: 'image';
+  source: { type: 'base64'; media_type: string; data: string };
+}
+
 export interface CliInputMessage {
   type: 'user';
-  message: { role: 'user'; content: string | CliTextBlock[] };
+  message: { role: 'user'; content: string | Array<CliTextBlock | CliImageBlock> };
 }

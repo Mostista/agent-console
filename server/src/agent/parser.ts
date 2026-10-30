@@ -3,6 +3,7 @@ import type {
   TranscriptDelta,
   TurnUsage,
   UsageWindow,
+  UserImageBlock,
 } from '@console/shared';
 
 /**
@@ -452,6 +453,7 @@ export class EventParser {
     if (!Array.isArray(content)) return;
 
     const texts: string[] = [];
+    const images: UserImageBlock[] = [];
     for (const block of content) {
       if (!isObject(block)) continue;
       if (block.type === 'tool_result') {
@@ -471,11 +473,13 @@ export class EventParser {
         });
       } else if (block.type === 'text') {
         texts.push(str(block.text));
+      } else if (block.type === 'image' && isObject(block.source) && block.source.type === 'base64' && typeof block.source.data === 'string') {
+        images.push({ type: 'image', source: { type: 'base64', media_type: str(block.source.media_type), data: block.source.data } });
       }
     }
-    if (ev.isReplay === true && texts.length > 0) {
+    if (ev.isReplay === true && (texts.length > 0 || images.length > 0)) {
       const text = texts.join('\n');
-      if (!text.startsWith('<local-command-')) out.items.push({ kind: 'user_message', ts, text });
+      if (!text.startsWith('<local-command-')) out.items.push({ kind: 'user_message', ts, text, ...(images.length > 0 ? { images } : {}) });
     }
   }
 
