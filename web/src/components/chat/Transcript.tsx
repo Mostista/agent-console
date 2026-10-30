@@ -4,7 +4,9 @@ import { isBusy } from '../../lib/agentView';
 import { buildTimeline } from '../../lib/transcript';
 import { useStore } from '../../state/store';
 import { Icon } from '../Icon';
+import { ChatContext, type ChatCtx } from './ChatContext';
 import { AgentMessage, ConsoleNote, Divider, UserMessage } from './ChatItems';
+import { Lightbox } from './Images';
 
 /** Distance from the bottom (px) within which the view keeps following new content. */
 const STICK_PX = 64;
@@ -14,6 +16,7 @@ const LOAD_OLDER_PX = 160;
 export function Transcript({ agent }: { agent: AgentSummary }) {
   const id = agent.config.id;
   const t = useStore((s) => s.transcripts[id]);
+  const workspaceDir = useStore((s) => s.settings?.workspaceDir ?? null);
   const loadTranscript = useStore((s) => s.loadTranscript);
   const loadOlder = useStore((s) => s.loadOlder);
 
@@ -28,6 +31,14 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
   const stick = useRef(true);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const [away, setAway] = useState(false);
+  /** New content arrived while the user was reading further up: the jump button shows a dot. */
+  const [unread, setUnread] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+
+  // Relative paths in messages are resolved against the folder the agent runs in.
+  const cwd = agent.config.cwd ?? workspaceDir;
+  const ctx = useMemo<ChatCtx>(() => ({ cwd, openImage: (src, alt = 'image') => setLightbox({ src, alt }) }), [cwd]);
+  const closeLightbox = useCallback(() => setLightbox(null), []);
 
   const onScroll = useCallback(() => {
     const el = scroller.current;
@@ -35,6 +46,7 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
     const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
     stick.current = gap < STICK_PX;
     setAway(gap >= STICK_PX);
+    if (gap < STICK_PX) setUnread(false);
     if (el.scrollTop < LOAD_OLDER_PX) {
       const s = useStore.getState().transcripts[id];
       if (s?.hasMore && !s.loadingMore && s.load === 'ready') {
@@ -43,6 +55,12 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
       }
     }
   }, [id, loadOlder]);
+
+  // Sending a message always brings the view to the bottom, like any chat: the user wants to see it land.
+  const pendingCount = t?.pending.length ?? 0;
+  const lastPending = useRef(pendingCount);
+  if (pendingCount > lastPending.current) stick.current = true;
+  lastPending.current = pendingCount;
 
   // Keep the view where the user is: pinned to the bottom, or anchored when older items are prepended.
   useLayoutEffect(() => {
@@ -54,14 +72,22 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
       return;
     }
     if (stick.current) el.scrollTop = el.scrollHeight;
+    else setUnread(true);
   }, [t, busy]);
+
+  // Images and highlighted code change the height after the first layout: stay at the bottom if we were there.
+  const onMediaLoad = useCallback(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, []);
 
   const jump = () => {
     const el = scroller.current;
     if (!el) return;
     stick.current = true;
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    el.scrollTop = el.scrollHeight; // instant: a smooth scroll would fire scroll events that turn following off again
     setAway(false);
+    setUnread(false);
   };
 
   // Messages still waiting to be echoed are listed after the live turn; they do not decide where the caret goes.
@@ -94,7 +120,7 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
         {entries.map((e) => {
           switch (e.type) {
             case 'user':
-              return <UserMessage key={e.key} agentId={id} text={e.text} ts={e.ts} pending={e.pending} />;
+              return <UserMessage key={e.key} agentId={id} text={e.text} ts={e.ts} pending={e.pending} images={e.images} />;
             case 'note':
               return <ConsoleNote key={e.key} from={e.from} body={e.body} ts={e.ts} />;
             case 'divider':
@@ -111,16 +137,18 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
   }
 
   return (
-    <div className="t-wrap">
-      <div className="transcript" ref={scroller} onScroll={onScroll} data-testid="transcript">
-        {body}
+    <ChatContext.Provider value={ctx}>
+      <div className="t-wrap">
+        <div className="transcript" ref={scroller} onScroll={onScroll} onLoadCapture={onMediaLoad} data-testid="transcript">
+          {body}
+        </div>
+        {away && (
+          <button type="button" className={`jump${unread ? ' unread' : ''}`} onClick={jump} aria-label={unread ? 'Jump to latest (new messages)' : 'Jump to latest'} title="Jump to latest">
+            <Icon name="down" />
+          </button>
+        )}
       </div>
-      {away && (
-        <button type="button" className="jump" onClick={jump}>
-          <Icon name="down" />
-          Jump to latest
-        </button>
-      )}
-    </div>
+      <Lightbox image={lightbox} onClose={closeLightbox} />
+    </ChatContext.Provider>
   );
 }
