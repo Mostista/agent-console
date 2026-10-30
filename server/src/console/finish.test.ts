@@ -163,6 +163,6 @@ describe('/api/console/finish and the protocol', () => {
 
   it('the protocol note mentions finish in one short sentence', () => {
     expect(PROTOCOL_NOTE).toContain('`finish`');
-    expect(PROTOCOL_NOTE).toMatch(/When your whole task is done, call `finish` with a short outcome\.$/);
+    expect(PROTOCOL_NOTE).toMatch(/Call `finish` with a short outcome once your assigned task is fully done\.$/);
   });
 });
