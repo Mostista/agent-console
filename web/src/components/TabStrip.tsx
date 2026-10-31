@@ -1,7 +1,8 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { isBusy, present } from '../lib/agentView';
 import { hasBlockingPending } from '../lib/inbox';
-import { PERMISSION_OPTIONS } from '../lib/models';
+import type { PermissionMode } from '@console/shared';
+import { switchPermissionOptions } from '../lib/models';
 import { useMenu } from '../state/menuStore';
 import { GRAPH_TAB, SETTINGS_TAB, useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -156,9 +157,9 @@ export function TabStrip() {
         <span className="lbl">Permissions</span>
         <Segmented
           label="Permission mode"
-          value={PERMISSION_OPTIONS.find((o) => o.mode === settings?.permissionMode)?.mode ?? null}
-          options={PERMISSION_OPTIONS.map((o) => ({ value: o.mode, label: o.label }))}
-          onChange={(mode) => void updateSettings({ permissionMode: mode })}
+          value={settings?.permissionMode ?? null}
+          options={switchPermissionOptions(settings?.permissionMode).map((o) => ({ value: o.mode, label: o.label, hint: o.hint }))}
+          onChange={(mode) => void updateSettings({ permissionMode: mode as PermissionMode })}
         />
         <button type="button" className="icon-btn" title="Settings" aria-label="Settings" aria-pressed={active === SETTINGS_TAB} onClick={openSettings}>
           <Icon name="sliders" />
