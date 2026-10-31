@@ -9,8 +9,11 @@ import {
   imageFromBlock,
   imagesOf,
   emptyTranscript,
+  findSubagent,
   isClampedNote,
   overflowsLines,
+  parseResultMessage,
+  spawnInfo,
   mergeItems,
   removePending,
   updatePending,
@@ -335,6 +338,70 @@ describe('images in messages and tool results', () => {
   it('gives messages without images the shared empty list', () => {
     const s = mergeItems(fresh(), [user('hi'), call('t1'), result('t1')]);
     expect(buildTimeline(s)[0]).toMatchObject({ images: [] });
+  });
+});
+
+describe('subagent results', () => {
+  it('parses a result, keeping the markdown body', () => {
+    expect(parseResultMessage('[result from scout]\n## Found\n- a\n- b')).toEqual({ from: 'scout', failed: false, body: '## Found\n- a\n- b' });
+    expect(parseResultMessage('[result from scout-2]\r\nDone.')).toEqual({ from: 'scout-2', failed: false, body: 'Done.' });
+    expect(parseResultMessage('[result from scout]')).toEqual({ from: 'scout', failed: false, body: '' });
+  });
+
+  it('parses a failure with its reason', () => {
+    expect(parseResultMessage('[result from scout] failed: turn failed (error_max_turns)')).toEqual({ from: 'scout', failed: true, body: 'turn failed (error_max_turns)' });
+    expect(parseResultMessage('[result from scout] failed:')).toEqual({ from: 'scout', failed: true, body: '' });
+  });
+
+  it('does not take a result whose text only mentions "failed:" on its own line as a failure', () => {
+    expect(parseResultMessage('[result from scout]\nfailed: nothing, all good')).toEqual({ from: 'scout', failed: false, body: 'failed: nothing, all good' });
+  });
+
+  it('ignores text that only looks similar', () => {
+    expect(parseResultMessage('result from scout')).toBeNull();
+    expect(parseResultMessage('  [result from scout]\nx')).toBeNull();
+    expect(parseResultMessage('[result from ]\nx')).toBeNull();
+    expect(parseResultMessage('[result from scout] and then some')).toBeNull();
+    expect(parseResultMessage('[message from scout] hi')).toBeNull();
+  });
+
+  it('turns a replayed result into a result entry and leaves "[message from" alone', () => {
+    const s = mergeItems(fresh(), [user('[result from a]\nall done'), user('[result from b] failed: boom'), user('[message from c] hello'), user('[result from d] nope')]);
+    const tl = buildTimeline(s);
+    expect(tl[0]).toMatchObject({ type: 'result', from: 'a', failed: false, body: 'all done' });
+    expect(tl[1]).toMatchObject({ type: 'result', from: 'b', failed: true, body: 'boom' });
+    expect(tl[2]).toMatchObject({ type: 'note', from: 'c', body: 'hello' });
+    expect(tl[3]).toMatchObject({ type: 'user', text: '[result from d] nope' });
+  });
+});
+
+describe('spawnInfo', () => {
+  const res = (preview: string, ok = true) => ({ kind: 'tool_result', seq: 1, ts: ts(), toolUseId: 't', ok, preview, fullLength: preview.length, durationMs: 5 }) as Extract<TranscriptItem, { kind: 'tool_result' }>;
+
+  it('takes name, first task line and model; the model defaults to haiku', () => {
+    expect(spawnInfo({ name: 'scout', task: '\n  Read the logs\nthen summarise', model: 'sonnet' }, null)).toEqual({ name: 'scout', taskLine: 'Read the logs', model: 'sonnet', refused: null });
+    expect(spawnInfo({ name: 'scout', task: 'x' }, null)?.model).toBe('haiku');
+    expect(spawnInfo({ name: 'scout', task: 'x', model: 'opus' }, null)?.model).toBe('haiku');
+  });
+
+  it('uses the name the server really gave (suffix for a duplicate)', () => {
+    expect(spawnInfo({ name: 'scout', task: 't' }, res('Started scout-2. Its result will arrive as a message "[result from scout-2]".'))?.name).toBe('scout-2');
+  });
+
+  it('reports a refusal and survives missing input', () => {
+    expect(spawnInfo({ name: 'scout', task: 't' }, res('Too many running subagents (6).\nMore text', false))?.refused).toBe('Too many running subagents (6).');
+    expect(spawnInfo({ task: 't' }, null)).toBeNull();
+    expect(spawnInfo({ name: 'a' }, null)?.taskLine).toBe('');
+  });
+});
+
+describe('findSubagent', () => {
+  const a = (id: string, name: string, spawnedBy: string | null) => ({ config: { id, name, spawnedBy } });
+  const agents = { p: a('p', 'boss', null), s1: a('s1', 'scout', 'p'), s2: a('s2', 'scout', 'other'), s3: a('s3', 'writer', 'p') };
+  it('only finds subagents of that parent', () => {
+    expect(findSubagent(agents, 'p', 'scout')?.config.id).toBe('s1');
+    expect(findSubagent(agents, 'p', 'boss')).toBeUndefined();
+    expect(findSubagent(agents, 'zzz', 'scout')).toBeUndefined();
   });
 });
 

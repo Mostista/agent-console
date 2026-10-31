@@ -28,6 +28,28 @@ const MIN_H = 46;
 const MAX_H = 180;
 const ERROR_MS = 7000;
 
+/** One muted line above the box of a subagent's chat: who it works for, and that its final reply goes back to that agent. */
+function SubagentNote({ agent }: { agent: AgentSummary }) {
+  const parentId = agent.config.spawnedBy ?? null;
+  const parent = useStore((s) => (parentId ? s.agents[parentId] : undefined));
+  const show = useStore((s) => s.showAgent);
+  if (!parentId) return null;
+  const name = parent?.config.name;
+  return (
+    <div className="sub-note">
+      <span className="sn-lead">Subagent of</span>
+      {name ? (
+        <button type="button" className="sn-name" title={`Open ${name}'s chat`} onClick={() => show(parentId)}>
+          {name}
+        </button>
+      ) : (
+        <span className="sn-name gone">its parent</span>
+      )}
+      <span className="sn-rest">· its reply goes back to {name ?? 'its parent'}</span>
+    </div>
+  );
+}
+
 function ModelMenu({ agent, close }: { agent: AgentSummary; close: () => void }) {
   const update = useStore((s) => s.updateAgent);
   return (
@@ -395,6 +417,7 @@ export function Composer({ agent }: { agent: AgentSummary }) {
 
   return (
     <div className="composer">
+      <SubagentNote agent={agent} />
       <div className={`cbox${dragging ? ' drop' : ''}`} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
         {popup && (
           <div className="cpop" role="listbox" id={listId} aria-label={popup.kind === 'slash' ? 'Commands' : 'Files in the working folder'}>
