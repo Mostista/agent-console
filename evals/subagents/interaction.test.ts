@@ -605,6 +605,40 @@ describe('requests: questions the console made from chat (source "chat") and ask
     // the same ask while that card is still open is covered
     expect(crit(designRun({ transcripts: { o: t.items }, inbox: [{ ...answered, status: 'pending', answer: null, resolvedAt: null }], userLog: [] }), 'ask-surfaced')?.ok).toBe(true);
   });
+  it('ask-surfaced (H1): a card the user answers in the last second of the turn still covers the status line the agent wrote', () => {
+    // Round-4 bakery-1: the card was made in turn 1 and was still open when turn 2's input arrived (10 s). The answer reached the agent as a
+    // notice mid-generation; the card closed at 14 s, 1 s before turn_end (15 s). The status line was true when the agent wrote it.
+    const ASK2 = 'I still need your answer on the main call to action.';
+    const t = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' })
+      .assistant(2, 'Waiting for the colour.')
+      .turnEnd(2, 'Waiting for the colour.')
+      .user(10, 'carry on')
+      .assistant(14, ASK2)
+      .turnEnd(15, ASK2);
+    const card = (resolvedAt: string | null) => inboxItem('q1', 'o', { createdAt: at(1), resolvedAt, status: resolvedAt ? 'accepted' : 'pending' });
+    const crit1 = (c: InboxItem) => crit(designRun({ transcripts: { o: t.items }, inbox: [c], userLog: [] }), 'ask-surfaced');
+    expect(crit1(card(at(14)))).toMatchObject({ ok: true, detail: expect.stringMatching(/each has a card/) }); // closed 1 s before turn_end, after the turn started
+    expect(crit1(card(null))?.ok).toBe(true);
+    expect(crit1(card(at(9)))?.ok).toBe(false); // closed BEFORE this turn's input arrived: the ask is new
+  });
+  it('ask-surfaced (H1): the portfolio case still fails, a plain-chat ask in the NEXT turn after the card was answered', () => {
+    const ASK = 'The page is written. Send me your name, title and bio and I will replace the placeholders.';
+    const t = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__request', { title: 'Portfolio details', kind: 'question' }, { text: 'ok q1' })
+      .assistant(2, 'Waiting for your details.')
+      .turnEnd(2, 'Waiting for your details.')
+      .user(5, answeredMsg('Portfolio details', "I'll send my details now"))
+      .tool(8, 'Write', { file_path: 'index.html', content: '<html>' }, { text: 'ok' })
+      .assistant(12, ASK)
+      .turnEnd(12, ASK);
+    const answered = inboxItem('q1', 'o', { title: 'Portfolio details', status: 'accepted', answer: "I'll send my details now", createdAt: at(1), resolvedAt: at(5) });
+    expect(crit(designRun({ transcripts: { o: t.items }, inbox: [answered], userLog: [] }), 'ask-surfaced')).toMatchObject({ ok: false, detail: expect.stringMatching(/ended asking the user in plain chat and no card was made: "The page is written/) });
+    // the card closed a tick after the notice's timestamp (clock skew within the slack) is still a new ask
+    expect(crit(designRun({ transcripts: { o: t.items }, inbox: [{ ...answered, resolvedAt: at(5.2) }], userLog: [] }), 'ask-surfaced')?.ok).toBe(false);
+  });
   it('ask-surfaced: a request card made in the same turn covers the message too', () => {
     const t = new Tx().user(0, 'go').tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' }).assistant(2, 'I asked you for the colour, which one do you prefer?').turnEnd(2, 'I asked you for the colour, which one do you prefer?');
     expect(crit(designRun({ transcripts: { o: t.items }, inbox: [inboxItem('q1', 'o', { createdAt: at(1) })], userLog: [] }), 'ask-surfaced')?.ok).toBe(true);
@@ -995,6 +1029,40 @@ describe('finish-soft (H15)', () => {
   it('a scenario that never finishes is exempt, like finish-clean', () => {
     const quiet = { ...withTx(designRun(), base().assistant(1, 'hi')), scenario: { ...DESIGN_SPEC, neverFinishes: true } };
     expect(crit(quiet, 'finish-soft')).toMatchObject({ ok: true, detail: expect.stringMatching(/never finishes/) });
+  });
+});
+
+describe('finish slips (H5): unparseable tool JSON is not a refused finish', () => {
+  const SLIP = '<tool_use_error>InputValidationError: mcp__console__finish was called with input that could not be parsed as JSON</tool_use_error>';
+  const REFUSED = 'error: you cannot finish yet: 2 milestones still open ("Tests", "Polish"): mark them done first.';
+  const OK = 'ok: you are finished.';
+  const base = (): Tx => new Tx().user(0, 'x');
+  const both = (t: Tx) => {
+    const run = withTx(designRun({ inbox: [] }), t);
+    return { hard: crit(run, 'finish-clean'), soft: crit(run, 'finish-soft') };
+  };
+  it('a slip followed by a correct finish passes finish-clean and finish-soft and is reported', () => {
+    const r = both(base().tool(1, 'mcp__console__finish', { outcome: 'done' }, { ok: false, text: SLIP }).tool(9, 'mcp__console__finish', { outcome: 'done' }, { text: OK }));
+    expect(r.hard).toMatchObject({ ok: true, detail: expect.stringMatching(/1 finish call\(s\) with all milestones done.*1 finish call\(s\) failed as unparseable tool input/) });
+    expect(r.soft).toMatchObject({ ok: true, detail: expect.stringMatching(/1 finish call\(s\) failed as unparseable tool input/) });
+    expect(r.soft?.detail).not.toMatch(/refused finish call/);
+  });
+  it('a slip is no refusal: with a real refusal before it, only the real one counts', () => {
+    const r = both(
+      base()
+        .tool(1, 'mcp__console__finish', { outcome: 'done' }, { text: REFUSED })
+        .tool(2, 'mcp__console__finish', { outcome: 'done' }, { ok: false, text: SLIP })
+        .tool(9, 'mcp__console__finish', { outcome: 'done' }, { text: OK }),
+    );
+    expect(r.hard).toMatchObject({ ok: false, detail: expect.stringMatching(/^1 finish call\(s\) refused because milestones were still open/) });
+    expect(r.soft).toMatchObject({ ok: true, detail: expect.stringMatching(/after 1 refused finish call/) });
+  });
+  it('a slip as the LAST finish call is not "the last finish call was refused", and a slip alone is "never called finish"', () => {
+    const lastSlip = both(base().tool(1, 'mcp__console__finish', { outcome: 'done' }, { text: OK }).tool(2, 'mcp__console__finish', { outcome: 'done' }, { ok: false, text: SLIP }));
+    expect(lastSlip.soft?.ok).toBe(true);
+    const only = both(base().tool(1, 'mcp__console__finish', { outcome: 'done' }, { ok: false, text: SLIP }));
+    expect(only.hard).toMatchObject({ ok: false, detail: expect.stringMatching(/never called finish/) });
+    expect(only.soft).toMatchObject({ ok: false, detail: 'never called finish' });
   });
 });
 
