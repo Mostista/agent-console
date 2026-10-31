@@ -108,22 +108,24 @@ describe('report outcome and task headline', () => {
 });
 
 describe('the protocol note', () => {
-  it('stays under 110 words and covers spawn: when, waiting, results arrive as messages', () => {
+  it('stays within 110 words and covers spawn: when, waiting, results arrive as messages', () => {
     // 90 words before subagents and questions with options; 110 now (paid on every request of every top-level agent).
-    expect(PROTOCOL_NOTE.split(/\s+/).length).toBeLessThan(110);
-    expect(PROTOCOL_NOTE).toMatch(/`spawn` starts a subagent for an independent part of a bigger task/);
+    expect(PROTOCOL_NOTE.trim().split(/\s+/).length).toBeLessThanOrEqual(110);
+    expect(PROTOCOL_NOTE).toMatch(/`spawn` starts a subagent for independent work/);
     expect(PROTOCOL_NOTE).toMatch(/end your turn and wait/);
     expect(PROTOCOL_NOTE).toContain('"[result from <name>]"');
-    expect(PROTOCOL_NOTE).toMatch(/Do not answer until you have them all/);
   });
 
-  it('tells agents to ask with `request` (one decision, options, never in chat), to ask when they would invent, and never to finish with a question open', () => {
+  it('tells agents to ask with `request` (one decision, options only for real choices, never in chat), to ask rather than invent, to stop at three questions, and to finish when done but never with a question open', () => {
     expect(PROTOCOL_NOTE).toMatch(/`milestones` sets 3-5 milestones/);
     expect(PROTOCOL_NOTE).toMatch(/`completed: n` = how many are finished, counting from the first/);
-    expect(PROTOCOL_NOTE).toMatch(/call `request` \(kind question, one decision per request, 2-5 options\), never a plain chat message/);
-    expect(PROTOCOL_NOTE).toMatch(/if a name, colour or content is missing and you would invent it, ask/);
-    expect(PROTOCOL_NOTE).toMatch(/Never `finish` with a question open/);
-    expect(PROTOCOL_NOTE).not.toMatch(/done/i);
+    expect(PROTOCOL_NOTE).toMatch(/Update it as each step finishes, not at the end/);
+    expect(PROTOCOL_NOTE).toMatch(/call `request` \(kind question, one decision each\), never plain chat/);
+    expect(PROTOCOL_NOTE).toMatch(/offer options only for real choices/);
+    expect(PROTOCOL_NOTE).not.toMatch(/2-5/);
+    expect(PROTOCOL_NOTE).toMatch(/Ask rather than invent a missing name, colour or content/);
+    expect(PROTOCOL_NOTE).toMatch(/at most three questions per task, then decide/);
+    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when your task is fully done, never with a question open/);
   });
 
   it('can be replaced by a variant file for eval runs only, read once and never silently ignored', () => {

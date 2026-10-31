@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectChatQuestion, inlineOptions, maskQuoted } from './chat-question.js';
+import { detectChatQuestion, inlineOptions, isImperativeAsk, maskQuoted } from './chat-question.js';
 
 const title = (t: string): string | undefined => detectChatQuestion(t)?.title;
 
@@ -155,5 +155,139 @@ describe('maskQuoted', () => {
     const m = maskQuoted(t);
     expect(m).toHaveLength(t.length);
     expect(m.match(/\?/g)).toHaveLength(1);
+  });
+});
+
+describe('detectChatQuestion: imperative and "I need" asks without a question mark', () => {
+  it.each([
+    ['Please send me the menu.', 'Please send me the menu'],
+    ['I built the layout with placeholders.\n\nPlease send me the menu and the opening hours.', 'Please send me the menu and the opening hours'],
+    ['I still need your logo.', 'I still need your logo'],
+    ['Almost there. I still need your logo to continue.', 'I still need your logo to continue'],
+    ['Let me know which colour you want.', 'Let me know which colour you want'],
+    ['Let me know which colour you want: warm, cool or monochrome.', 'Let me know which colour you want: warm, cool or monochrome'],
+    ['Please let me know what the studio should be called.', 'Please let me know what the studio should be called'],
+    ['Could you provide the opening hours.', 'Could you provide the opening hours'],
+    ['Could you please send the logo as a PNG.', 'Could you please send the logo as a PNG'],
+    ['Can you share your brand colours.', 'Can you share your brand colours'],
+    ['Would you mind sending the menu.', 'Would you mind sending the menu'],
+    ['Would you be able to send the photos.', 'Would you be able to send the photos'],
+    ['I need you to confirm the name.', 'I need you to confirm the name'],
+    ['I need your opening hours before I can finish the footer.', 'I need your opening hours before I can finish the footer'],
+    ['I need the menu from you.', 'I need the menu from you'],
+    ['I need to know which font you like.', 'I need to know which font you like'],
+    ["I'd like to know whether the page should be in English only.", "I'd like to know whether the page should be in English only"],
+    ["I'd appreciate your logo file.", "I'd appreciate your logo file"],
+    ["I'm waiting for your reply.", "I'm waiting for your reply"],
+    ['I am still waiting for your logo.', 'I am still waiting for your logo'],
+    ['Waiting for your answer.', 'Waiting for your answer'],
+    ["I'm waiting on you for the menu.", "I'm waiting on you for the menu"],
+    ['Tell me the business name.', 'Tell me the business name'],
+    ['Send me the menu.', 'Send me the menu'],
+    ['Please share the brand colours!', 'Please share the brand colours'],
+    ['Please confirm the business name.', 'Please confirm the business name'],
+    ['Please choose a colour scheme.', 'Please choose a colour scheme'],
+    ['Please provide: the menu, the hours and the logo.', 'Please provide: the menu, the hours and the logo'],
+    ["Here's what I still need from you:", "Here's what I still need from you"],
+    ['**Please send me the menu.**', 'Please send me the menu'],
+    ['**Next step:** Please send me the menu.', 'Next step: Please send me the menu'],
+    ['And please send me the logo as well.', 'And please send me the logo as well'],
+    ['So I still need your logo.', 'So I still need your logo'],
+    ['I want to know which tagline you prefer.', 'I want to know which tagline you prefer'],
+  ])('asks: %j', (text, expected) => {
+    expect(title(text)).toBe(expected);
+  });
+
+  it('accepts a short sign-off after the ask', () => {
+    expect(title('Please send me the menu. Thanks!')).toBe('Please send me the menu');
+    expect(title('I still need your logo. I will wait.')).toBe('I still need your logo');
+    expect(title('Please send me the menu. Just paste it here.')).toBe('Please send me the menu');
+    expect(title("Let me know which colour you want. I'll keep building meanwhile.")).toBe('Let me know which colour you want');
+    expect(title('Please share the logo. Looking forward to it.')).toBe('Please share the logo');
+  });
+
+  it('rejects an ask followed by a long statement', () => {
+    expect(detectChatQuestion('Please send me the menu. I have already built the whole page with placeholder text for every section and tested it.')).toBeNull();
+  });
+
+  it('the earlier sentences become the detail', () => {
+    const q = detectChatQuestion('The page is built with placeholders. Please send me the menu. Thanks!')!;
+    expect(q.title).toBe('Please send me the menu');
+    expect(q.detail).toBe('The page is built with placeholders. Thanks!');
+    expect(detectChatQuestion('Hello.\n\nI still need your logo.')!.detail).toBeNull();
+  });
+
+  it('a list after an ask for things to send is detail, not options', () => {
+    const q = detectChatQuestion('Please send me the following:\n- the menu\n- the opening hours\n- your logo')!;
+    expect(q.title).toBe('Please send me the following');
+    expect(q.options).toBeNull();
+    expect(q.detail).toContain('the opening hours');
+    const q2 = detectChatQuestion("Here's what I still need from you:\n\n1. The business name\n2. The menu")!;
+    expect(q2.title).toBe("Here's what I still need from you");
+    expect(q2.options).toBeNull();
+  });
+
+  it('options come only from an ask that offers a choice', () => {
+    expect(detectChatQuestion('Let me know which colour you want: warm, cool or monochrome.')!.options).toEqual(['warm', 'cool', 'monochrome']);
+    expect(detectChatQuestion('Please choose a colour scheme:\n- Warm\n- Cool\n- Monochrome')!.options).toEqual(['Warm', 'Cool', 'Monochrome']);
+    expect(detectChatQuestion('Please send me the menu or the logo.')!.options).toBeNull();
+    expect(detectChatQuestion('Please send me the menu.')!.options).toBeNull(); // never Yes / No
+    expect(detectChatQuestion('Could you confirm the name.')!.options).toBeNull();
+  });
+
+  it('a question with a "?" still wins and keeps its old behaviour', () => {
+    expect(title('Please send me the menu. Which colour do you prefer?')).toBe('Which colour do you prefer?');
+    expect(detectChatQuestion('Should I add a contact form?')!.options).toEqual(['Yes', 'No']);
+  });
+
+  it.each([
+    ['status: now building', "I'll now build the page."],
+    ['status: building', 'Now I will build the page with the details you gave me.'],
+    ['status: waiting for subagents', 'Waiting for the subagents.'],
+    ['status: waiting for subagents to finish', 'I spawned two workers. Waiting for the subagents to finish.'],
+    ["status: I'm waiting for the results", "I'm waiting for the results from scout."],
+    ['status: waiting for the build', 'Waiting on the build to finish.'],
+    ['status: still working', 'I still need to write the footer styles.'],
+    ['status: need to check', 'I need to check the file first.'],
+    ['status: need the file', 'I still need the footer styles before the layout is done.'],
+    ['status: need a tool', 'I need a bigger font size for the heading, so I will raise it.'],
+    ['sign-off: let me know if', 'The page is ready. Let me know if you need anything else.'],
+    ['sign-off: please let me know if', 'The page is ready. Please let me know if you want any changes.'],
+    ['sign-off: let me know how it goes', 'Everything is saved. Let me know how it goes.'],
+    ['sign-off: let me know when', 'Let me know when you are ready for the next step.'],
+    ['sign-off: feedback', 'Done! Please let me know what you think.'],
+    ['sign-off: feel free', 'Feel free to send me more ideas anytime.'],
+    ['sign-off: send me anytime', 'Send me a message anytime.'],
+    ['sign-off: give me a moment', 'Give me a moment while I fix the layout.'],
+    ['please note', 'Please note that the images are placeholders.'],
+    ['please review', 'Please review the page in your browser.'],
+    ['please open', 'Please open index.html to see the result.'],
+    ['please check', 'Please check the page when you have a moment.'],
+    ['please refresh', 'Please refresh the browser.'],
+    ['I will send', 'I will send the report once it is ready.'],
+    ['I sent', 'I sent the menu to the subagent.'],
+    ['the user was asked', 'The user was asked to send the menu earlier.'],
+    ['third person need', 'The page still needs your logo, but that is done now.'],
+    ['a quoted ask', 'I told the subagent "Please send me the menu" and it did.'],
+    ['an ask inside inline code', 'The placeholder text says `Please send me the menu`.'],
+    ['an ask inside a code block', 'Here is the string:\n\n```\nPlease send me the menu.\n```'],
+    ['a quoted block', 'The user wrote:\n\n> Please send me the menu.\n\nI have done that.'],
+    ['ask is not at the end', 'Please send me the menu. I went ahead and built the whole page with placeholder text for every section and tested it.'],
+    ['ask in the middle of the message', 'Please send me the menu.\n\nIn the meantime I built the layout, added the colours, and checked the contrast.'],
+    ['conditional offer', 'If you want a contact form, tell me and I will add it.'],
+    ['the end is a done statement', 'I still need your logo. Done: the page is built and all 12 tests pass.'],
+    ['can you inside a statement', 'The tool can send the data when you click the button.'],
+    ['we need as status', 'We need the dev server running before the tests, so I started it.'],
+    ['waiting in a sentence about code', 'The loop is waiting for the response.'],
+  ])('does not trigger: %s', (_name, text) => {
+    expect(detectChatQuestion(text)).toBeNull();
+  });
+
+  it('isImperativeAsk is a plain sentence test', () => {
+    expect(isImperativeAsk('Please send me the menu.')).toBe(true);
+    expect(isImperativeAsk('Please send me the menu?')).toBe(false);
+    expect(isImperativeAsk('Waiting for the subagents.')).toBe(false);
+    expect(isImperativeAsk('')).toBe(false);
+    expect(isImperativeAsk(`Please send me ${'the menu '.repeat(30)}.`)).toBe(false); // an essay is not an ask
   });
 });
