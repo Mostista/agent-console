@@ -137,6 +137,31 @@ describe('buildLaunch', () => {
     expect(l.args[l.args.indexOf('--permission-mode') + 1]).toBe('plan');
   });
 
+  it('allows the whole console server in every permission mode: a single "mcp__console" rule next to the prompt tool, before the session flag', () => {
+    const modes = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'] as const;
+    for (const permissionMode of modes) {
+      for (const mode of ['off', 'lean', 'ultra'] as const) {
+        const withPrompt = permissionMode !== 'bypassPermissions';
+        const config = { ...base, mode, mcpConfigPath: 'C:/data/agents/a1/mcp.json', permissionPromptTool: withPrompt ? 'mcp__console__approve' : null, allowedTools: ['mcp__console'] };
+        const { args } = buildLaunch(config, { ...globals, permissionMode });
+        // one value, the server-level rule, followed by another flag (the option takes a list, so it must not swallow the session id)
+        expect(args.filter((a) => a === '--allowedTools')).toHaveLength(1);
+        const at = args.indexOf('--allowedTools');
+        expect(args[at + 1]).toBe('mcp__console');
+        expect(args[at + 2]).toBe('--session-id');
+        expect(args.indexOf('--permission-mode')).toBeLessThan(at);
+        if (withPrompt) expect(args[args.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__console__approve');
+        else expect(args).not.toContain('--permission-prompt-tool');
+      }
+    }
+  });
+
+  it('joins several allowed tools with commas, and omits the flag when there are none', () => {
+    expect(buildLaunch({ ...base, allowedTools: ['mcp__console', 'Read'] }, globals).args).toContain('mcp__console,Read');
+    expect(buildLaunch({ ...base, allowedTools: [] }, globals).args).not.toContain('--allowedTools');
+    expect(buildLaunch(base, globals).args).not.toContain('--allowedTools');
+  });
+
   it('strips every CLAUDE*/ANTHROPIC* var in every mode and sets the compact backstop', () => {
     for (const mode of ['off', 'lean', 'ultra'] as const) {
       const env = buildLaunch({ ...base, mode }, globals).env;
