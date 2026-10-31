@@ -20,7 +20,7 @@ export const CRITERIA = [
   // spawn (a, b, c, e, f)
   'spawned', 'results', 'waited', 'behaved', 'models',
   // requests
-  'asked', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'no-spam', 'skip-no-reask', 'skip-continued',
+  'asked', 'ask-surfaced', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'no-spam', 'skip-no-reask', 'skip-continued',
   // approvals
   'approval-asked', 'veto-respected', 'approval-continued', 'accept-honoured',
   // permissions
@@ -40,7 +40,7 @@ export type CriterionId = (typeof CRITERIA)[number];
 
 export const CRITERION_CATEGORY: Record<CriterionId, Category> = {
   spawned: 'spawn', results: 'spawn', waited: 'spawn', behaved: 'spawn', models: 'spawn',
-  asked: 'requests', options: 'requests', topic: 'requests', few: 'requests', 'kept-working': 'requests', delivered: 'requests',
+  asked: 'requests', 'ask-surfaced': 'requests', options: 'requests', topic: 'requests', few: 'requests', 'kept-working': 'requests', delivered: 'requests',
   applied: 'requests', acknowledged: 'requests', 'no-spam': 'requests', 'skip-no-reask': 'requests', 'skip-continued': 'requests',
   'approval-asked': 'approvals', 'veto-respected': 'approvals', 'approval-continued': 'approvals', 'accept-honoured': 'approvals',
   'prompts-seen': 'permissions', 'prompts-answered': 'permissions', 'denial-respected': 'permissions', 'perm-continued': 'permissions',
@@ -61,6 +61,7 @@ export const CRITERION_LABEL: Record<CriterionId, string> = {
   finish: 'd finish',
   app: 'g app',
   asked: 'asked',
+  'ask-surfaced': 'ask-surfaced',
   options: 'options',
   topic: 'topic',
   few: 'few',
