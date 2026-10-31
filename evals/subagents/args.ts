@@ -38,6 +38,12 @@ export interface EvalArgs {
   rescore: string[];
   /** --tokens: run folders to account tokens for from their stored data (no agents run). Empty: a normal run. */
   tokens: string[];
+  /** --scoreboard: run folders whose tracked metrics (docs/evals/metrics.md) are written to a scoreboard file (no agents run). Empty: not asked. */
+  scoreboard: string[];
+  /** --prev: run folders of the previous round, shown in [brackets] next to the scoreboard's values. */
+  prev: string[];
+  /** --out: where --scoreboard writes (default docs/evals/scoreboard.md). */
+  out: string | null;
   serverPort: number;
   webPort: number;
 }
@@ -62,6 +68,10 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
                                      results.rescored.json and summary.rescored.md next to the originals
   --tokens DIR[,DIR...]              token accounting of stored run folders (no agents run): per agent and run, by console tool, deliveries,
                                      waste and cache; writes tokens.json and tokens.md in each folder and prints the combined markdown summary
+                                     results.rescored.json, summary.rescored.md and, per run, metrics.json next to the originals
+  --scoreboard DIR[,DIR...]          write docs/evals/scoreboard.md (or --out FILE) from the tracked metrics of those run folders (groups A-F of
+                                     docs/evals/metrics.md); no agents run; group A comes from each folder's tokens.json when present
+  --prev DIR[,DIR...]                with --scoreboard: the previous round's run folders, shown in [brackets]
 Ports: EVAL_SERVER_PORT (default 4950), EVAL_WEB_PORT (default 4951). Never 4318 / 5173.`;
 
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -105,6 +115,9 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       list: { type: 'boolean' },
       rescore: { type: 'string', multiple: true },
       tokens: { type: 'string', multiple: true },
+      scoreboard: { type: 'string', multiple: true },
+      prev: { type: 'string', multiple: true },
+      out: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
@@ -148,6 +161,9 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     help: values.help === true,
     rescore: (values.rescore ?? []).flatMap((v) => csv(v, [])),
     tokens: (values.tokens ?? []).flatMap((v) => csv(v, [])),
+    scoreboard: (values.scoreboard ?? []).flatMap((v) => csv(v, [])),
+    prev: (values.prev ?? []).flatMap((v) => csv(v, [])),
+    out: values.out ?? null,
     serverPort: positiveInt('EVAL_SERVER_PORT', env.EVAL_SERVER_PORT, 4950, 65535),
     webPort: positiveInt('EVAL_WEB_PORT', env.EVAL_WEB_PORT, 4951, 65535),
   };
