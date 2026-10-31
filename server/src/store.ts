@@ -198,6 +198,27 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       CREATE INDEX timeline_events_agent ON timeline_events (agent_id, at);
     `,
   },
+  {
+    id: 8,
+    name: 'subagents',
+    // docs/subagents-spec.md. spawned_by: the parent of a subagent (null for agents the user made). result_sent: the
+    // subagent's first turn has been reported to its parent (or the parent was told it failed); later turns report nothing.
+    // Existing agents keep everything: not subagents.
+    sql: `
+      ALTER TABLE agents ADD COLUMN spawned_by TEXT;
+      ALTER TABLE agents ADD COLUMN result_sent INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
+  {
+    id: 9,
+    name: 'question-options',
+    // docs/interaction-spec.md. options: JSON array of the choices a question offers (null: free text only). answer: what the
+    // user answered. Existing items keep everything: no options, no answer.
+    sql: `
+      ALTER TABLE inbox_items ADD COLUMN options TEXT;
+      ALTER TABLE inbox_items ADD COLUMN answer TEXT;
+    `,
+  },
 ];
 
 export interface AgentRow {
@@ -207,6 +228,8 @@ export interface AgentRow {
   state: AgentState;
   error: string | null;
   createdAt: string;
+  /** Subagents only: the first turn was already reported to the parent. */
+  resultSent: boolean;
 }
 
 export interface SessionRow {
@@ -311,10 +334,10 @@ export class Store {
 
   insertAgent(config: AgentConfig, createdAt: string): void {
     this.run(
-      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
       config.id, config.name, config.role, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
-      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, createdAt,
+      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, createdAt,
     );
   }
 
@@ -332,6 +355,11 @@ export class Store {
       `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ?, reports_to = ?, cwd = ? WHERE id = ?`,
       config.name, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.id,
     );
+  }
+
+  /** A subagent's first turn has been reported to its parent. */
+  setResultSent(id: string, sent: boolean): void {
+    this.run('UPDATE agents SET result_sent = ? WHERE id = ?', sent ? 1 : 0, id);
   }
 
   /** Hides the agent (deleting archives it: all its rows stay). */
@@ -574,10 +602,10 @@ export class Store {
 
   insertInboxItem(item: InboxItem): void {
     this.run(
-      `INSERT INTO inbox_items (id, agent_id, kind, title, detail, tool, status, comment, created_at, resolved_at, blocking, agent_says, long_input, delivery_failed)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO inbox_items (id, agent_id, kind, title, detail, tool, status, comment, created_at, resolved_at, blocking, agent_says, long_input, delivery_failed, options, answer)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       item.id, item.agentId, item.kind, item.title, item.detail, item.tool, item.status, item.comment, item.createdAt, item.resolvedAt, item.blocking ? 1 : 0,
-      item.agentSays, item.longInput ? 1 : 0, item.deliveryFailed ? 1 : 0,
+      item.agentSays, item.longInput ? 1 : 0, item.deliveryFailed ? 1 : 0, item.options ? JSON.stringify(item.options) : null, item.answer ?? null,
     );
   }
 
@@ -624,8 +652,10 @@ export class Store {
   }
 
   /** Marks a pending item as resolved. Returns false when it was not pending (already answered or expired). */
-  resolveInboxItem(id: string, status: InboxStatus, comment: string | null, resolvedAt: string): boolean {
-    const res = this.db.prepare(`UPDATE inbox_items SET status = ?, comment = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`).run(status, comment, resolvedAt, id);
+  resolveInboxItem(id: string, status: InboxStatus, comment: string | null, resolvedAt: string, answer: string | null = null): boolean {
+    const res = this.db
+      .prepare(`UPDATE inbox_items SET status = ?, comment = ?, resolved_at = ?, answer = ? WHERE id = ? AND status = 'pending'`)
+      .run(status, comment, resolvedAt, answer, id);
     return Number(res.changes) > 0;
   }
 
@@ -705,6 +735,7 @@ function toAgentRow(r: Row): AgentRow {
       systemPrompt: String(r.system_prompt),
       reportsTo: r.reports_to === null || r.reports_to === undefined ? null : String(r.reports_to),
       cwd: r.cwd === null || r.cwd === undefined ? null : String(r.cwd),
+      spawnedBy: r.spawned_by === null || r.spawned_by === undefined ? null : String(r.spawned_by),
       position: typeof r.pos_x === 'number' && typeof r.pos_y === 'number' ? { x: r.pos_x, y: r.pos_y } : null,
     },
     finished: parseFinished(r),
@@ -712,6 +743,7 @@ function toAgentRow(r: Row): AgentRow {
     state: String(r.state) as AgentState,
     error: r.error === null ? null : String(r.error),
     createdAt: String(r.created_at),
+    resultSent: Number(r.result_sent ?? 0) === 1,
   };
 }
 
@@ -751,7 +783,19 @@ function toInboxItem(r: Row): InboxItem {
     agentSays: opt(r.agent_says),
     longInput: Number(r.long_input) === 1,
     deliveryFailed: Number(r.delivery_failed) === 1,
+    options: parseOptionsColumn(r.options),
+    answer: opt(r.answer),
   };
+}
+
+function parseOptionsColumn(v: unknown): string[] | null {
+  if (typeof v !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(v);
+    return Array.isArray(parsed) && parsed.every((o) => typeof o === 'string') ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function toSessionRow(r: Row): SessionRow {

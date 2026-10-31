@@ -1,8 +1,18 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONSOLE_SERVER, DEFAULT_MESSAGE_POLICY, DEFAULT_NOTIFICATIONS, MESSAGE_POLICIES, consoleToolName, supportsFastMode } from '@console/shared';
+import {
+  CONSOLE_SERVER,
+  DEFAULT_MESSAGE_POLICY,
+  DEFAULT_NOTIFICATIONS,
+  MAX_RUNNING_SUBAGENTS,
+  MESSAGE_POLICIES,
+  SPAWN_MODELS,
+  consoleToolName,
+  supportsFastMode,
+} from '@console/shared';
 import type {
+  SpawnModel,
   AgentConfig,
   CompletionReport,
   FinishedInfo,
@@ -32,11 +42,21 @@ import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
 import { externalizeImages, type Outgoing } from './input.js';
 import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
-import type { ParseOutput } from './parser.js';
+import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
+import {
+  formatFailureMessage,
+  formatResultMessage,
+  pickSubagentSprite,
+  reportOutcome,
+  subagentPrompt,
+  taskHeadline,
+  uniqueSubagentName,
+  neutralizeResultText,
+} from './subagent.js';
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
 export const DEFAULT_MAX_CONCURRENT = 4;
@@ -77,6 +97,8 @@ export interface ConsoleHooks {
   onAgentStopped(agentId: string): void;
   /** The global switch was set to Bypass: permission prompts still waiting for the user are approved. */
   onBypassEnabled(): void;
+  /** A quiet, already-handled note in the user's inbox history (e.g. a subagent's result that had nowhere to go). */
+  systemNote(agentId: string, title: string, detail: string): void;
 }
 
 /** Tool that answers permission prompts when the global mode is not bypassPermissions. */
@@ -129,6 +151,17 @@ interface Runtime {
   finished: FinishedInfo | null;
   /** The agent called `finish`: its report waits for the current turn to end, then the process is stopped. */
   pendingFinish: { outcome: string; decisions: string[] } | null;
+  /**
+   * A subagent whose first turn has not been reported to its parent yet. Cleared (and persisted as result_sent) when the
+   * result, or a failure notice, is delivered. Always false for agents the user made, and for a revived subagent.
+   */
+  awaitingResult: boolean;
+  /**
+   * Subagents: the parent's name as it was when the subagent was made (or first launched after a restart), used in its prompt.
+   * Frozen on purpose: the prompt is part of the launch signature, and a parent that is renamed or deleted must not make a
+   * subagent that is mid-turn look outdated (that would hold its messages until the turn ends).
+   */
+  parentName: string | null;
 }
 
 interface PendingMessage extends Outgoing {
@@ -168,6 +201,7 @@ export class AgentManager {
   private windows: UsageWindows = { fiveHour: null, sevenDay: null, updatedAt: null };
   private consoleHooks: ConsoleHooks | null = null;
   private readonly journal: Journal;
+  private shuttingDown = false;
 
   constructor(options: ManagerOptions) {
     this.opts = options;
@@ -203,6 +237,8 @@ export class AgentManager {
         held: [],
         finished: row.finished,
         pendingFinish: null,
+        awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
+        parentName: null,
       });
     }
 
@@ -329,6 +365,11 @@ export class AgentManager {
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
     this.checkReportsTo(config.id, config.reportsTo);
+    return this.addAgent(config);
+  }
+
+  /** Stores a validated config, creates its runtime and tells the UI. */
+  private addAgent(config: AgentConfig): AgentSummary {
     this.store.insertAgent(config, this.iso());
     const rt: Runtime = {
       config,
@@ -351,11 +392,78 @@ export class AgentManager {
       held: [],
       finished: null,
       pendingFinish: null,
+      awaitingResult: config.spawnedBy != null,
+      parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
     };
     if (rt.paused) this.pausedByAll.add(config.id);
     this.runtimes.set(config.id, rt);
     this.emitAgent(rt);
     return this.summary(rt);
+  }
+
+  // ---- subagents (docs/subagents-spec.md) ----
+
+  /** True for an agent a parent spawned (not one the user made). */
+  isSubagent(id: string): boolean {
+    return this.runtimes.get(id)?.config.spawnedBy != null;
+  }
+
+  /**
+   * Names of the parent's subagents that have not reported yet: spawned by it, first turn not reported, not finished, and
+   * still able to produce a result (a stopped or crashed one has already told the parent it failed).
+   */
+  runningSubagents(parentId: string): string[] {
+    return [...this.runtimes.values()]
+      .filter((rt) => rt.config.spawnedBy === parentId && rt.awaitingResult && rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error')
+      .map((rt) => rt.config.name);
+  }
+
+  /**
+   * The `spawn` tool: creates a subagent of `parentId` (role worker, reports to and spawned by the parent, Haiku or Sonnet,
+   * lean mode, the parent's working folder, an automatic sprite) and sends it `task` as its first message. The parent does not
+   * have to be an orchestrator: spawning makes it one in the UI sense without changing its configured role.
+   * Throws an ApiError with a short message when it cannot.
+   */
+  spawnSubagent(parentId: string, input: { name: string; task: string; model: SpawnModel }): AgentSummary {
+    const parent = this.mustGet(parentId);
+    if (parent.config.spawnedBy != null) throw badRequest('subagents cannot spawn');
+    if (parent.finished) throw new ApiError(409, 'finished', `${parent.config.name} has finished`);
+    const task = input.task.trim();
+    if (task === '') throw badRequest('task is required');
+    const modelId = SPAWN_MODELS[input.model];
+    if (!modelId) throw badRequest(`model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`);
+    if (this.runningSubagents(parentId).length >= MAX_RUNNING_SUBAGENTS) {
+      throw new ApiError(409, 'too_many_subagents', `${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
+    }
+    const name = uniqueSubagentName(input.name, (n) => !this.nameFree(n));
+    const siblings = [...this.runtimes.values()].filter((rt) => rt.config.spawnedBy === parentId).map((rt) => rt.config.sprite);
+    const config: AgentConfig = {
+      id: crypto.randomUUID(),
+      name,
+      role: 'worker',
+      customRole: null,
+      model: modelId,
+      effort: input.model === 'haiku' ? 'low' : 'medium',
+      fallbackModel: null,
+      fastMode: false,
+      mode: 'lean',
+      handoffThreshold: DEFAULT_HANDOFF_THRESHOLD,
+      sprite: pickSubagentSprite(this.opts.sprites, parent.config.sprite, siblings),
+      systemPrompt: '',
+      reportsTo: parentId,
+      spawnedBy: parentId,
+      // The parent's working folder: its own override, or null to follow the same global folder it does.
+      cwd: parent.config.cwd,
+      position: null,
+    };
+    this.addAgent(config);
+    this.journal.event(parentId, 'spawned', `Spawned ${name}: ${taskHeadline(task)}`, config.id);
+    try {
+      this.sendMessage(config.id, neutralizeResultText(task), { automated: true });
+    } catch (err) {
+      this.log(`[${name}] could not send the task: ${errText(err)}`);
+    }
+    return this.summary(this.mustGet(config.id));
   }
 
   updateAgent(id: string, fullPatch: AgentPatch): UpdateAgentResponse {
@@ -454,6 +562,11 @@ export class AgentManager {
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
     else if (hadQueue) this.emitAgent(rt);
     else if (rt.state !== 'idle' && rt.state !== 'stopped') this.setState(rt, 'stopped', null);
+    if (rt.awaitingResult && !rt.proc?.alive && !this.shuttingDown) {
+      // A subagent stopped before its process ever started (it was still queued for a slot): nothing will come, tell the parent.
+      if (rt.state === 'idle') this.setState(rt, 'stopped', null);
+      this.subagentGaveUp(rt, 'it was stopped before it started');
+    }
     return this.summary(rt);
   }
 
@@ -608,7 +721,8 @@ export class AgentManager {
       handoffThreshold: c.handoffThreshold,
       sprite: c.sprite,
       systemPrompt: c.systemPrompt,
-      reportsTo: c.reportsTo,
+      // A subagent's boss is whoever spawned it, not necessarily an orchestrator; a copy is a normal agent with nobody above it.
+      reportsTo: c.spawnedBy != null ? null : c.reportsTo,
     });
     return c.cwd ? this.setCwd(copy.config.id, c.cwd).agent : copy;
   }
@@ -706,7 +820,10 @@ export class AgentManager {
   }
 
   /** Stops the process, drops what was waiting for the agent, expires its open requests and marks it finished. */
-  private async completeFinish(rt: Runtime, report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source'>): Promise<void> {
+  private async completeFinish(
+    rt: Runtime,
+    report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source'> & { workedWith?: CompletionReport['workedWith'] },
+  ): Promise<void> {
     const id = rt.config.id;
     rt.pendingFinish = null;
     const hadQueue = this.pending.some((p) => p.agentId === id) || rt.held.length > 0 || rt.deferred.length > 0;
@@ -728,7 +845,7 @@ export class AgentManager {
       at: nowIso,
       durationMs: Math.max(0, this.now() - (start ? Date.parse(start) : this.now())),
       tokens: this.store.agentTotals(id).tokensUsed,
-      report: { outcome: report.outcome, workedWith: this.workedWithOf(id), decisions: report.decisions, source: report.source },
+      report: { outcome: report.outcome, workedWith: report.workedWith ?? this.workedWithOf(id), decisions: report.decisions, source: report.source },
     };
     rt.finished = info;
     this.store.setFinished(id, info);
@@ -778,6 +895,7 @@ export class AgentManager {
   }
 
   async shutdown(): Promise<void> {
+    this.shuttingDown = true; // processes stopped now are not failures: subagents must not report to parents that are going down too
     this.pending = [];
     for (const rt of this.runtimes.values()) {
       rt.token++;
@@ -858,6 +976,11 @@ export class AgentManager {
 
   /** Role prompt plus the console protocol note (only when the agent gets console tools). */
   private fullPrompt(rt: Runtime): string {
+    if (rt.config.spawnedBy != null) {
+      // A subagent knows nothing about the console: only the short Claude-style note (plus a prompt the user typed for it).
+      rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
+      return subagentPrompt(rt.config.systemPrompt, rt.parentName);
+    }
     const role = effectiveRolePrompt(rt.config);
     if (!this.opts.mcpServer) return role;
     const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
@@ -872,6 +995,10 @@ export class AgentManager {
   private writeMcpConfig(rt: Runtime, agentDir: string, withApprove: boolean): string | null {
     const spec = this.opts.mcpServer;
     if (!spec || !this.consoleHooks) return null;
+    const subagent = rt.config.spawnedBy != null;
+    // A subagent has no console tools. Without a permission prompt to answer it has no MCP server at all (--strict-mcp-config
+    // stays, so nothing else is picked up either); otherwise the server lists `approve` only.
+    if (subagent && !withApprove) return null;
     const file = path.join(agentDir, 'mcp.json');
     const config = {
       mcpServers: {
@@ -885,6 +1012,7 @@ export class AgentManager {
             AGENT_TOKEN: this.consoleHooks.tokenFor(rt.config.id),
             // The permission prompt tool is only listed (and only costs tokens) when a person must answer prompts.
             ...(withApprove ? { CONSOLE_APPROVE: '1' } : {}),
+            ...(subagent ? { CONSOLE_SUBAGENT: '1' } : {}),
           },
         },
       },
@@ -1073,6 +1201,11 @@ export class AgentManager {
       this.record(rt, [{ kind: 'status', ts: nowIso, status: 'stopped' }]);
       this.setState(rt, 'stopped', null);
     }
+    if (rt.awaitingResult && !this.shuttingDown) {
+      // A subagent that died or was stopped before its first turn ended: no result will come, so the parent is told.
+      const reason = crashed ? lastLine(exit.stderrTail) || `claude exited unexpectedly (code ${exit.code ?? exit.signal ?? 'unknown'})` : exit.requested ? 'it was stopped before it finished' : 'it exited before it finished';
+      this.subagentGaveUp(rt, reason);
+    }
     this.drain();
   }
 
@@ -1120,6 +1253,84 @@ export class AgentManager {
       const pending = rt.pendingFinish;
       void this.completeFinish(rt, { ...pending, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
     }
+    if (out.turnEnded && rt.awaitingResult) this.onSubagentTurnEnded(rt, out.turnEnded);
+  }
+
+  // ---- internals: subagent results ----
+
+  /** The first turn of a subagent has ended. Success: its final text goes to the parent and it is finished. Error: the parent hears it failed and the subagent stays. */
+  private onSubagentTurnEnded(rt: Runtime, turn: TurnSummary): void {
+    const id = rt.config.id;
+    const name = rt.config.name;
+    this.markReported(rt);
+    if (turn.isError) {
+      const reason = firstLine(turn.resultText) || 'the turn failed';
+      this.journal.event(id, 'error', `Failed: ${reason}`);
+      this.reportToParent(rt, formatFailureMessage(name, reason), `Failed: ${reason}`, true);
+      // It stays on the graph in the error state (nothing is running, the user can look at it, a new message resumes it).
+      void this.stop(id)
+        .then(() => {
+          if (this.runtimes.get(id) === rt && !rt.finished) this.setState(rt, 'error', reason);
+        })
+        .catch((err) => this.log(`[${name}] stop after a failed turn: ${errText(err)}`));
+      return;
+    }
+    const text = turn.resultText.trim() || (this.lastAssistantText(id) ?? '').trim();
+    this.reportToParent(rt, formatResultMessage(name, text), text, false);
+    void this.completeFinish(rt, { outcome: reportOutcome(text), decisions: [], source: 'agent', workedWith: this.parentAsPartner(rt) }).catch((err) =>
+      this.log(`[${name}] finish failed: ${errText(err)}`),
+    );
+  }
+
+  /** A subagent that will never produce a result (crashed, stopped, deleted before it finished): the parent is told, once. */
+  private subagentGaveUp(rt: Runtime, reason: string): void {
+    this.markReported(rt);
+    this.reportToParent(rt, formatFailureMessage(rt.config.name, reason), `Failed: ${reason}`, true);
+  }
+
+  private markReported(rt: Runtime): void {
+    rt.awaitingResult = false;
+    this.store.setResultSent(rt.config.id, true);
+  }
+
+  private parentAsPartner(rt: Runtime): CompletionReport['workedWith'] {
+    const parentId = rt.config.spawnedBy;
+    if (!parentId) return [];
+    const name = this.runtimes.get(parentId)?.config.name ?? this.store.getAgent(parentId)?.config.name;
+    return name ? [{ agentId: parentId, name }] : [];
+  }
+
+  /**
+   * Delivers a subagent's result (or failure notice) to its parent as a normal message: queued while the parent is mid-turn,
+   * a new turn when it is idle. Logged like an agent message, so the graph edge lights up and both timelines show it.
+   * A parent that has finished gets nothing; the user gets a short inbox note instead. A parent that was deleted: dropped.
+   */
+  private reportToParent(child: Runtime, message: string, logText: string, failed: boolean): void {
+    const parentId = child.config.spawnedBy;
+    const parent = parentId ? this.runtimes.get(parentId) : undefined;
+    if (!parent) {
+      this.log(`[${child.config.name}] its parent is gone: the result was dropped`);
+      return;
+    }
+    const childName = child.config.name;
+    if (parent.finished) {
+      const shown = oneLineText(logText);
+      this.consoleHooks?.systemNote(
+        parent.config.id,
+        `${childName} ${failed ? 'failed' : 'finished'} after ${parent.config.name} had finished`,
+        `${shown.length > 300 ? `${shown.slice(0, 299)}…` : shown} (the whole text is in ${childName}'s chat)`,
+      );
+      return;
+    }
+    try {
+      this.sendMessage(parent.config.id, message, { automated: true });
+    } catch (err) {
+      this.log(`[${childName}] could not deliver its result to ${parent.config.name}: ${errText(err)}`);
+      return;
+    }
+    this.journal.message(child.config.id, parent.config.id, logText);
+    this.journal.event(parent.config.id, 'message_received', failed ? `${childName} failed` : `Result from ${childName}`, child.config.id);
+    this.journal.event(child.config.id, 'message_sent', `Reported to ${parent.config.name}`, parent.config.id);
   }
 
   private updateWindows(agentId: string, fiveHour: UsageWindows['fiveHour'], sevenDay: UsageWindows['sevenDay']): void {
@@ -1216,6 +1427,17 @@ function blankSession(agentId: string, sessionId: string, startedAt: string, mod
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** First line of a text, cut to a short length, for timeline lines. */
+/** Last non-empty line of a text (the end of a stderr tail is where the reason is), cut to a short length. */
+function lastLine(text: string): string {
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  const line = lines[lines.length - 1] ?? '';
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+}
+
+function oneLineText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 function firstLine(text: string): string {
   const line = (text.split('\n').find((l) => l.trim() !== '') ?? '').trim();
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
