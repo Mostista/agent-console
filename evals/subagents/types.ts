@@ -1,4 +1,5 @@
 import type { AgentSummary, InboxDecision, InboxItem, InboxKind, SpawnModel, TranscriptItem } from '@console/shared';
+import type { RunMetrics as TrackedMetrics } from './metrics.js';
 
 /**
  * Report categories (the order of the tables in summary.md). Each criterion belongs to exactly one.
@@ -173,6 +174,19 @@ export interface ScenarioSpec {
   /** Files created in the work folder before the prompt is sent. */
   setup?: { files: Record<string, string> };
   expect?: InteractionExpect;
+  /**
+   * The task has at least two independent parts, so a good orchestrator spawns workers (metrics group F: "did not spawn where it should").
+   * Default: `minSubagents >= 2`.
+   */
+  expectSpawn?: boolean;
+  /**
+   * 3-6 required behaviours of the produced app (metrics group C, "requirements coverage"). Each is a short predicate id:
+   *   `step:<name>`            the browser check's step with exactly that name passed (hard or soft)
+   *   `re:<regex>`             the regex (case-insensitive) matches the text of some file in the work folder
+   *   `file:<path>:<regex>`    ... the text of that file
+   * See `evaluateRequirement` in metrics.ts.
+   */
+  requirements?: string[];
 }
 
 /** What the simulated user did, with timestamps. One entry per API call it made. */
@@ -308,6 +322,8 @@ export interface RunResult {
   /** Set when the run itself broke (could not create agent, server died...), so it has no score. */
   error?: string;
   score: RunScore | null;
+  /** The tracked metrics of docs/evals/metrics.md groups A-F (also in metrics.json next to run.json). Not set when the run broke. */
+  runMetrics?: TrackedMetrics;
   outcome: OutcomeCheck | null;
   /** Final text of the orchestrator, for reading. */
   finalAnswer: string;

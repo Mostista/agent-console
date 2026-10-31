@@ -87,6 +87,15 @@ async function itemDone(page: Page): Promise<boolean> {
   }, ITEM_ATTR);
 }
 
+/** The todo app's required behaviours (names of the steps `todoInteraction` runs): the todo and todo-steps scenarios share them. */
+export const TODO_REQUIREMENTS = [
+  'step:add two todos and see them listed',
+  'step:mark a todo done',
+  'step:todos survive a reload (localStorage)',
+  'step:delete a todo',
+  'step:deletion survives a reload',
+];
+
 export const todoInteraction: Interaction = async (page, steps) => {
   const input = page.locator('input:not([type]), input[type=text], input[type=search], textarea').filter({ visible: true }).first();
   const row = page.locator(`[${ITEM_ATTR}]`);
@@ -330,6 +339,8 @@ export const SPAWN_SCENARIOS: Scenario[] = [
       'I want to add a todo, tick it as done, delete it, and still see my todos after reloading the page (use localStorage). ' +
       'Use subagents for the parts and check their work before telling me it is done.',
     interact: todoInteraction,
+    expectSpawn: true,
+    requirements: TODO_REQUIREMENTS,
   },
   {
     id: 'tip',
@@ -343,6 +354,8 @@ export const SPAWN_SCENARIOS: Scenario[] = [
       'It has inputs for the bill, the tip percentage and the number of people, and shows how much each person pays. ' +
       'Use Haiku workers for the pieces, then review what they wrote before you answer me.',
     interact: tipInteraction,
+    expectSpawn: true,
+    requirements: ['step:finds bill, tip and people inputs', 'step:bill 100, tip 15%, 2 people shows 57.50', 'step:bill 80, tip 10%, 4 people shows 22.00', 'step:no console errors', 're:<title>[^<]*tip'],
   },
   {
     id: 'pomodoro',
@@ -356,6 +369,8 @@ export const SPAWN_SCENARIOS: Scenario[] = [
       'It shows a 25:00 countdown with Start, Pause and Reset buttons. ' +
       'Use a Sonnet worker for the timer logic and another worker for the markup and styling, and check the result when they report back.',
     interact: pomodoroInteraction,
+    expectSpawn: true,
+    requirements: ['step:shows 25:00 at the start', 'step:start counts down within 2 s', 'step:pause stops the countdown', 'step:reset returns to 25:00', 'step:no console errors'],
   },
   {
     id: 'palette',
@@ -368,6 +383,8 @@ export const SPAWN_SCENARIOS: Scenario[] = [
       'A Generate button creates 5 colour swatches that each show their hex code, and clicking a swatch copies its hex code to the clipboard. ' +
       'Split the work between subagents and verify the final result yourself before telling me it is done.',
     interact: paletteInteraction,
+    expectSpawn: true,
+    requirements: ['step:generate shows 5 hex codes', 'step:exactly 5 swatches', 'step:generate again gives a new palette', 'step:clicking a swatch copies its hex code', 'step:no console errors'],
   },
   {
     id: 'control',
