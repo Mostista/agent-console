@@ -367,7 +367,7 @@ const paletteInteraction: Interaction = async (page, steps) => {
 
 // ---------- the scenarios ----------
 
-export const SPAWN_SCENARIOS: Scenario[] = [
+const BASE_SPAWN_SCENARIOS: Scenario[] = [
   {
     id: 'todo',
     title: 'Todo list',
@@ -453,5 +453,26 @@ export const SPAWN_SCENARIOS: Scenario[] = [
     neverFinishes: true,
     prompt: 'What is 17*23?',
   },
+];
+
+/**
+ * A scenario run under another global permission mode. The mode is the scenario's `permissionMode` (the harness PATCHes
+ * /api/settings with it before the scenario's phase starts; scenarios of different modes never run at the same time), everything else
+ * is the base scenario's, so the same criteria apply.
+ */
+export function inPermissionMode(base: Scenario, id: string, title: string, permissionMode: PermissionMode): Scenario {
+  return { ...base, id, title, permissionMode };
+}
+
+const tip = BASE_SPAWN_SCENARIOS.find((s) => s.id === 'tip') as Scenario;
+
+/**
+ * Every spawn-category scenario. `perm-plan` is `tip` with the global permission mode set to Plan: in Plan mode a spawned worker used to
+ * write a plan file and report "I haven't built anything" (docs/evals/fable-self-test.md, point 1). The console now launches workers in
+ * a mode that can write, so the run must meet the normal spawn criteria: the workers start, write the files and report, and the app works.
+ */
+export const SPAWN_SCENARIOS: Scenario[] = [
+  ...BASE_SPAWN_SCENARIOS,
+  inPermissionMode(tip, 'perm-plan', 'Tip calculator with the global mode set to Plan (workers must still write)', 'plan'),
 ];
 

@@ -38,6 +38,7 @@ Beyond pass/fail and raw tokens, these are the measures that decide whether the 
 | Guard bounces | refused `finish`/tool errors/resends, by cause | <= 1 per task, trending to 0 |
 | Human touches needed | times the run would have stalled without the simulated user (open question at turn end with no card, never-finished run) | 0 |
 | Permission prompts (default mode) | count per task, approvals vs denials | down |
+| Questions decided by the agent at finish | questions the accepted `finish` resolved itself ("decided by the agent (no answer after 10 min)", report decision "Decided myself: <title> (no answer)"); the run ends clean but nobody answered in time | reported, down |
 
 ## E. Delivery and stability
 | metric | definition | target |
@@ -51,6 +52,7 @@ Beyond pass/fail and raw tokens, these are the measures that decide whether the 
 | metric | definition | target |
 |---|---|---|
 | Worker token share | worker tokens / total | reported; Haiku workers preferred |
+| Worker tokens, context, turns | from each worker's last `[result from <name>]` footer `(<name>: 82k tokens, 23k context, 2 turn(s))`; the footer is stripped before result text is compared or sized, and its tokens stand in when the server has no count for a worker | reported |
 | Spawn appropriateness | spawned for trivial work (task < 200 chars and worker < 5 turns), or did not spawn where the brief had >= 2 independent parts | both 0 |
 | Worker result quality | parent used the result (tokens of it in final files) | >= 95% |
 | Tool calls per worker | worker tool calls (console tools excluded), mean over the run's workers | reported |
