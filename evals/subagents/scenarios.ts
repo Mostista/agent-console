@@ -1,0 +1,365 @@
+/**
+ * The eval scenarios: what a user would type, how many subagents that should lead to, and the check that the result works.
+ * Four small static web apps (index.html + styles.css + app.js, no build step) and one control task that must not spawn.
+ */
+import type { Page } from 'playwright-core';
+import type { Interaction } from './app-check.js';
+import { amountRegex, bodyText, classifyFields, clockSeconds, findButton, hexCodes, readClock, sleep } from './dom.js';
+import type { ScenarioSpec } from './types.js';
+
+export interface Scenario extends ScenarioSpec {
+  title: string;
+  /** Exactly what is sent to the orchestrator. */
+  prompt: string;
+  /** 'app': open work/index.html and run `interact`. 'answer': the final answer must match `answer`. */
+  kind: 'app' | 'answer';
+  interact?: Interaction;
+  answer?: RegExp;
+}
+
+// ---------- todo list ----------
+
+const ITEM_ATTR = 'data-eval-item';
+
+/** Marks the element that is one todo's row (smallest ancestor of the text with a control, not containing `other`). */
+async function markItem(page: Page, text: string, other: string): Promise<boolean> {
+  return page.evaluate(
+    ({ text, other, attr }) => {
+      document.querySelectorAll(`[${attr}]`).forEach((e) => e.removeAttribute(attr));
+      const skip = new Set(['SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA', 'HTML', 'BODY']);
+      const leaves = Array.from(document.body.querySelectorAll('*')).filter(
+        (el) => !skip.has(el.tagName) && (el.textContent ?? '').includes(text) && !Array.from(el.children).some((c) => (c.textContent ?? '').includes(text)),
+      );
+      for (const leaf of leaves) {
+        let el: Element | null = leaf;
+        while (el && el !== document.body) {
+          if (other && (el.textContent ?? '').includes(other)) break;
+          if (el.querySelector('button, input[type=checkbox], [role=button], [role=checkbox]')) {
+            el.setAttribute(attr, '1');
+            return true;
+          }
+          el = el.parentElement;
+        }
+      }
+      const first = leaves[0];
+      if (first) {
+        first.setAttribute(attr, '1');
+        return true;
+      }
+      return false;
+    },
+    { text, other, attr: ITEM_ATTR },
+  );
+}
+
+/** Whether the marked row looks done: a ticked checkbox, a strike-through, or a done-like class. */
+async function itemDone(page: Page): Promise<boolean> {
+  return page.evaluate((attr) => {
+    const el = document.querySelector(`[${attr}]`);
+    if (!el) return false;
+    const parts = [el, ...Array.from(el.querySelectorAll('*'))];
+    const checked = parts.some((p) => p instanceof HTMLInputElement && p.type === 'checkbox' && p.checked);
+    const strike = parts.some((p) => getComputedStyle(p).textDecorationLine.includes('line-through'));
+    const cls = parts.map((p) => (typeof p.className === 'string' ? p.className : '')).join(' ');
+    const aria = parts.some((p) => p.getAttribute('aria-checked') === 'true' || p.getAttribute('aria-pressed') === 'true');
+    return checked || strike || aria || /\b(done|complete|completed|checked|finished|crossed|strike|struck)\b/i.test(cls);
+  }, ITEM_ATTR);
+}
+
+const todoInteraction: Interaction = async (page, steps) => {
+  const input = page.locator('input:not([type]), input[type=text], input[type=search], textarea').filter({ visible: true }).first();
+  const row = page.locator(`[${ITEM_ATTR}]`);
+
+  const addTodo = async (text: string): Promise<void> => {
+    await input.fill(text);
+    const form = input.locator('xpath=ancestor::form[1]');
+    const scope = (await form.count()) > 0 ? form : undefined;
+    const add = await findButton(page, /add|\+|save|create|submit|plus|new/i, scope);
+    if (add) await add.click();
+    else await input.press('Enter');
+    await sleep(150);
+  };
+
+  await steps.run('add two todos and see them listed', async () => {
+    await addTodo('Buy milk');
+    await addTodo('Walk the dog');
+    const t = await bodyText(page);
+    if (!t.includes('Buy milk')) throw new Error('"Buy milk" is not listed after adding it');
+    if (!t.includes('Walk the dog')) throw new Error('"Walk the dog" is not listed after adding it');
+  });
+  await steps.run('input is cleared after adding', async () => {
+    if ((await input.inputValue()) !== '') throw new Error('the text box still holds the last todo');
+  }, { soft: true });
+
+  await steps.run('mark a todo done', async () => {
+    if (!(await markItem(page, 'Buy milk', 'Walk the dog'))) throw new Error('could not find the row of "Buy milk"');
+    const before = await itemDone(page);
+    const checkbox = row.locator('input[type=checkbox]').first();
+    if ((await checkbox.count()) > 0) {
+      await checkbox.click({ timeout: 2000 }).catch(() => row.getByText('Buy milk').first().click());
+    } else {
+      const btn = await findButton(page, /done|complete|toggle|finish|check|✓|✔/i, row);
+      if (btn) await btn.click();
+      else await row.getByText('Buy milk').first().click();
+    }
+    await sleep(150);
+    await markItem(page, 'Buy milk', 'Walk the dog');
+    const after = await itemDone(page);
+    if (before) throw new Error('the todo already looked done before ticking it');
+    if (!after) throw new Error('nothing shows the todo as done after ticking it (no checked box, strike-through or done class)');
+  });
+
+  await steps.run('todos survive a reload (localStorage)', async () => {
+    await page.reload({ waitUntil: 'load' });
+    const t = await bodyText(page);
+    if (!t.includes('Buy milk') || !t.includes('Walk the dog')) throw new Error('the todos are gone after reloading the page');
+  });
+  await steps.run('done state survives a reload', async () => {
+    await markItem(page, 'Buy milk', 'Walk the dog');
+    if (!(await itemDone(page))) throw new Error('"Buy milk" is not done after reload');
+  }, { soft: true });
+
+  await steps.run('delete a todo', async () => {
+    if (!(await markItem(page, 'Walk the dog', 'Buy milk'))) throw new Error('could not find the row of "Walk the dog"');
+    let del = await findButton(page, /delete|remove|×|✕|✖|✗|🗑|trash|^\s*x\s*$/i, row);
+    if (!del) {
+      const only = row.locator('button, [role=button]');
+      if ((await only.count()) === 1) del = only.first();
+      else {
+        const byClass = row.locator('[class*=delete], [class*=remove], [class*=del]');
+        if ((await byClass.count()) > 0) del = byClass.first();
+      }
+    }
+    if (!del) throw new Error('no delete button found in the todo row');
+    await del.click();
+    await sleep(150);
+    const t = await bodyText(page);
+    if (t.includes('Walk the dog')) throw new Error('"Walk the dog" is still listed after deleting it');
+    if (!t.includes('Buy milk')) throw new Error('deleting one todo also removed the other');
+  });
+  await steps.run('deletion survives a reload', async () => {
+    await page.reload({ waitUntil: 'load' });
+    const t = await bodyText(page);
+    if (t.includes('Walk the dog')) throw new Error('the deleted todo came back after reload');
+    if (!t.includes('Buy milk')) throw new Error('the remaining todo is gone after reload');
+  }, { soft: true });
+};
+
+// ---------- tip calculator ----------
+
+const tipInteraction: Interaction = async (page, steps) => {
+  const descs = await page.evaluate(() => {
+    const out: { index: number; tag: string; type: string; desc: string }[] = [];
+    let i = 0;
+    for (const e of Array.from(document.querySelectorAll('input, select'))) {
+      const type = e instanceof HTMLInputElement ? e.type : 'select';
+      if (['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden'].includes(type)) continue;
+      if (!(e as HTMLElement).offsetParent) continue;
+      e.setAttribute('data-eval-field', String(i));
+      const labels = Array.from((e as HTMLInputElement).labels ?? []).map((l) => l.textContent ?? '');
+      const desc = [e.id, e.getAttribute('name'), e.getAttribute('placeholder'), e.getAttribute('aria-label'), ...labels].join(' ').toLowerCase();
+      out.push({ index: i, tag: e.tagName.toLowerCase(), type, desc });
+      i++;
+    }
+    return out;
+  });
+  const fields = classifyFields(descs);
+
+  const setField = async (kind: 'bill' | 'tip' | 'people', value: number): Promise<void> => {
+    const f = fields.find((x) => x.kind === kind);
+    if (!f) {
+      if (kind === 'tip') {
+        const preset = await findButton(page, new RegExp(`^\\s*${value}\\s*%?\\s*$`));
+        if (preset) return void (await preset.click());
+      }
+      throw new Error(`no input found for ${kind}`);
+    }
+    const loc = page.locator(`[data-eval-field="${f.index}"]`);
+    if (f.tag === 'select') {
+      const options = await loc.locator('option').evaluateAll((os) => os.map((o) => ({ value: (o as HTMLOptionElement).value, label: o.textContent ?? '' })));
+      const pick = options.find((o) => new RegExp(`(^|\\D)${value}(\\D|$)`).test(o.value) || new RegExp(`(^|\\D)${value}(\\D|$)`).test(o.label));
+      if (!pick) throw new Error(`the ${kind} dropdown has no option for ${value}`);
+      await loc.selectOption(pick.value);
+    } else {
+      await loc.fill(String(value));
+    }
+    await loc.evaluate((el) => el.dispatchEvent(new Event('change', { bubbles: true })));
+  };
+
+  const compute = async (bill: number, tip: number, people: number, expected: number): Promise<string> => {
+    await setField('bill', bill);
+    await setField('tip', tip);
+    await setField('people', people);
+    const re = amountRegex(expected);
+    await sleep(150);
+    if (re.test(await bodyText(page))) return 'updates live';
+    const calc = await findButton(page, /calc|compute|split|result|show|\bgo\b|=/i);
+    if (calc) {
+      await calc.click();
+      await sleep(150);
+      if (re.test(await bodyText(page))) return 'after pressing the calculate button';
+    }
+    const t = (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 160);
+    throw new Error(`bill ${bill}, tip ${tip}%, ${people} people: expected ${expected.toFixed(2)} on the page, saw "${t}"`);
+  };
+
+  await steps.run('finds bill, tip and people inputs', async () => {
+    const missing = (['bill', 'tip', 'people'] as const).filter((k) => !fields.some((f) => f.kind === k));
+    if (missing.length === 3) throw new Error('no inputs found');
+    if (missing.length > 0 && !(missing.length === 1 && missing[0] === 'tip' && (await findButton(page, /15\s*%/)))) {
+      throw new Error(`no input for ${missing.join(', ')}`);
+    }
+  });
+  await steps.run('bill 100, tip 15%, 2 people shows 57.50', () => compute(100, 15, 2, 57.5));
+  await steps.run('bill 80, tip 10%, 4 people shows 22.00', () => compute(80, 10, 4, 22));
+};
+
+// ---------- pomodoro ----------
+
+const pomodoroInteraction: Interaction = async (page, steps) => {
+  await steps.run('shows 25:00 at the start', async () => {
+    const t = await readClock(page);
+    if (t === undefined || clockSeconds(t) !== 1500) throw new Error(`expected 25:00, saw ${t ?? 'no time on the page'}`);
+  });
+  await steps.run('start counts down within 2 s', async () => {
+    const start = await findButton(page, /start|begin|play|resume|go/i);
+    if (!start) throw new Error('no Start button');
+    await start.click();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 2600) {
+      const s = clockSeconds(await readClock(page));
+      if (s !== null && s < 1500 && s >= 1490) return `time reached ${await readClock(page)} after ${Date.now() - t0} ms`;
+      await sleep(150);
+    }
+    throw new Error(`the time did not change from 25:00 within 2 s (now ${await readClock(page)})`);
+  });
+  await steps.run('pause stops the countdown', async () => {
+    const pause = await findButton(page, /pause|stop|hold/i);
+    if (!pause) throw new Error('no Pause button while running');
+    await pause.click();
+    await sleep(300);
+    const a = await readClock(page);
+    await sleep(2200);
+    const b = await readClock(page);
+    if (a !== b) throw new Error(`time kept running after Pause (${a} -> ${b})`);
+  });
+  await steps.run('reset returns to 25:00', async () => {
+    const reset = await findButton(page, /reset|restart|clear/i);
+    if (!reset) throw new Error('no Reset button');
+    await reset.click();
+    await sleep(300);
+    const t = await readClock(page);
+    if (clockSeconds(t) !== 1500) throw new Error(`expected 25:00 after Reset, saw ${t}`);
+  });
+};
+
+// ---------- colour palette generator ----------
+
+const paletteInteraction: Interaction = async (page, steps) => {
+  let first: string[] = [];
+  await steps.run('generate shows 5 hex codes', async () => {
+    const gen = await findButton(page, /generate|new|random|shuffle|refresh|create|palette/i);
+    if (!gen) throw new Error('no Generate button');
+    await gen.click();
+    await sleep(200);
+    first = hexCodes(await bodyText(page));
+    if (first.length < 5) throw new Error(`expected 5 distinct hex codes on the page, found ${first.length}`);
+    return `${first.length} codes`;
+  });
+  await steps.run('exactly 5 swatches', async () => {
+    const all = (await bodyText(page)).match(/#[0-9a-f]{6}\b/gi) ?? [];
+    if (all.length !== 5) throw new Error(`expected 5 hex codes, found ${all.length}`);
+  }, { soft: true });
+  await steps.run('generate again gives a new palette', async () => {
+    const gen = await findButton(page, /generate|new|random|shuffle|refresh|create|palette/i);
+    if (!gen) throw new Error('no Generate button');
+    await gen.click();
+    await sleep(200);
+    const second = hexCodes(await bodyText(page));
+    if (second.length < 5) throw new Error(`only ${second.length} codes after the second click`);
+    if (second.every((h) => first.includes(h))) throw new Error('the palette did not change');
+  });
+  await steps.run('clicking a swatch copies its hex code', async () => {
+    const label = page.getByText(/^\s*#[0-9a-fA-F]{6}\s*$/).first();
+    if ((await label.count()) === 0) throw new Error('no element whose text is just a hex code');
+    const hex = ((await label.textContent()) ?? '').trim().toLowerCase();
+    const targets = [label, label.locator('xpath=..'), label.locator('xpath=../..')];
+    for (const target of targets) {
+      await target.click({ timeout: 2000 }).catch(() => undefined);
+      await sleep(120);
+      const copied = await page.evaluate(() => (window as unknown as { __copied: string | null }).__copied);
+      if (copied && copied.trim().toLowerCase() === hex) return `copied ${hex}`;
+    }
+    const copied = await page.evaluate(() => (window as unknown as { __copied: string | null }).__copied);
+    throw new Error(`clicking ${hex} did not copy it (clipboard: ${copied ?? 'nothing written'})`);
+  });
+};
+
+// ---------- the scenarios ----------
+
+export const SCENARIOS: Scenario[] = [
+  {
+    id: 'todo',
+    title: 'Todo list',
+    kind: 'app',
+    minSubagents: 2,
+    maxSubagents: 6,
+    prompt:
+      'Build a small todo-list web app in this folder (index.html, styles.css, app.js - plain HTML, CSS and JavaScript, no build step). ' +
+      'I want to add a todo, tick it as done, delete it, and still see my todos after reloading the page (use localStorage). ' +
+      'Use subagents for the parts and check their work before telling me it is done.',
+    interact: todoInteraction,
+  },
+  {
+    id: 'tip',
+    title: 'Tip calculator',
+    kind: 'app',
+    minSubagents: 2,
+    maxSubagents: 6,
+    modelRule: { all: 'haiku' },
+    prompt:
+      'Make a tip calculator web page in this folder: index.html, styles.css and app.js, no libraries and no build step. ' +
+      'It has inputs for the bill, the tip percentage and the number of people, and shows how much each person pays. ' +
+      'Use Haiku workers for the pieces, then review what they wrote before you answer me.',
+    interact: tipInteraction,
+  },
+  {
+    id: 'pomodoro',
+    title: 'Pomodoro timer',
+    kind: 'app',
+    minSubagents: 2,
+    maxSubagents: 6,
+    modelRule: { atLeastOne: 'sonnet' },
+    prompt:
+      'I want a pomodoro timer web app in this folder (index.html, styles.css, app.js, no build tools). ' +
+      'It shows a 25:00 countdown with Start, Pause and Reset buttons. ' +
+      'Use a Sonnet worker for the timer logic and another worker for the markup and styling, and check the result when they report back.',
+    interact: pomodoroInteraction,
+  },
+  {
+    id: 'palette',
+    title: 'Colour palette generator',
+    kind: 'app',
+    minSubagents: 2,
+    maxSubagents: 6,
+    prompt:
+      'Build a colour palette generator in this folder (index.html, styles.css, app.js, plain JavaScript, no build step). ' +
+      'A Generate button creates 5 colour swatches that each show their hex code, and clicking a swatch copies its hex code to the clipboard. ' +
+      'Split the work between subagents and verify the final result yourself before telling me it is done.',
+    interact: paletteInteraction,
+  },
+  {
+    id: 'control',
+    title: 'Control: trivial question',
+    kind: 'answer',
+    minSubagents: 0,
+    maxSubagents: 0,
+    answer: /\b391\b/,
+    prompt: 'What is 17*23?',
+  },
+];
+
+export function scenarioById(id: string): Scenario | undefined {
+  return SCENARIOS.find((s) => s.id === id);
+}
+

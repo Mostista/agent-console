@@ -7,3 +7,5 @@ data/
 .env
 .env.*
 .claude/
+
+evals/.runs/
