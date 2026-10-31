@@ -121,7 +121,7 @@ describe('launch settings and role prompts', () => {
     rt.manager.sendMessage(sonnet, 'x');
     await until(() => stateOf(rt, opus) === 'waiting' && stateOf(rt, sonnet) === 'waiting');
     expect(settingsOf(opus)?.fastMode).toBe(true); // off mode: the settings file holds fastMode alone
-    expect(settingsOf(sonnet)).toBeNull();
+    expect(settingsOf(sonnet)).not.toHaveProperty('fastMode'); // off mode: only the finish-stop hook
   });
 
   it('uses the role default prompt when the prompt is empty, and the typed prompt when set', async () => {

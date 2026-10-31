@@ -25,6 +25,11 @@ export interface RuntimeOptions {
    * `claude` process: no console MCP server, no protocol note, no chat-question cards. Default false.
    */
   plainAgents?: boolean;
+  /**
+   * After an accepted `finish`, ask the agent for one short closing line (the old behaviour; CONSOLE_FINISH_CLOSING_LINE=1, read in
+   * index.ts). Default false: a PostToolUse hook ends the turn right after `finish`, which saves one API call that re-reads the whole context.
+   */
+  finishClosingLine?: boolean;
   log?: (message: string) => void;
 }
 
@@ -61,6 +66,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     claudeExe: options.claudeExe ?? resolveClaudeExe(),
     exePrefixArgs: options.exePrefixArgs,
     readGuardHook: config.readGuardHook,
+    finishStopHook: options.finishClosingLine ? null : config.finishStopHook,
     sprites,
     broadcast: (m) => hub.broadcast(m),
     partialMessages: options.partialMessages,

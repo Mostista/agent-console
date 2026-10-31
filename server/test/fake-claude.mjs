@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
+// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does).
 import readline from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -40,7 +40,7 @@ async function handle(text, content = text) {
   if (text === 'garbage') process.stdout.write('this is not json\n');
   out({ type: 'system', subtype: 'init', session_id: sessionId, model, cwd: process.cwd(), tools: [] });
   out({ type: 'user', message: { role: 'user', content }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
-  if (text === 'slow') await sleep(400);
+  if (text === 'slow' || text === 'hookstop') await sleep(400);
   let replyText = text;
   if (text === 'merge') {
     // Event-driven, not timed: the turn stays open until a message arrives (10 s safety net), so a slow test machine
@@ -64,6 +64,30 @@ async function handle(text, content = text) {
   const ctxBase = 1000 + turn * 100;
   const mid = `msg_${sessionId.slice(0, 6)}_${turn}`;
   const usage = (extra = 0) => ({ input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: ctxBase + extra, output_tokens: 1 });
+
+  if (text === 'hookstop') {
+    // A turn the finish-stop hook ended: the finish tool call and its result, then a result with no closing text (terminal_reason hook_stopped), like the real CLI.
+    const toolId = `toolu_${uid()}`;
+    out({ type: 'assistant', message: { id: mid, model, role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'mcp__console__finish', input: { outcome: 'done' } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: [{ type: 'text', text: 'ok: you are finished. Reply with one short closing line.' }] }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    tokens += 1104 + ctxBase;
+    cost += 0.01;
+    out({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: '',
+      terminal_reason: 'hook_stopped',
+      stop_reason: 'tool_use',
+      num_turns: 2,
+      duration_ms: 50,
+      session_id: sessionId,
+      total_cost_usd: cost,
+      usage: { input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: ctxBase, output_tokens: 1 },
+      modelUsage: { [model]: { inputTokens: 3 * turn, outputTokens: turn, cacheReadInputTokens: tokens, cacheCreationInputTokens: 100 * turn, costUSD: cost, contextWindow: 200000 } },
+    });
+    return;
+  }
 
   if (text === 'bash') {
     const toolId = `toolu_${uid()}`;
