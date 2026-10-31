@@ -16,6 +16,7 @@ import { groupByMode, planJobs } from './plan.js';
 import { aggregate, renderSummary, renderTable } from './report.js';
 import { rescoreAndWrite } from './rescore.js';
 import { runOne, type EvalContext } from './run.js';
+import { writeScoreboard } from './scoreboard.js';
 import { SCENARIOS, scenarioCategories } from './registry.js';
 import { REPO_ROOT, startServer, type ServerHandle } from './server.js';
 import type { RunResult } from './types.js';
@@ -56,6 +57,12 @@ async function main(): Promise<void> {
       console.log(`[rescore] ${dir}: ${output.results.length} run(s), ${changed} with changed verdicts${output.skipped.length > 0 ? `, ${output.skipped.length} not rescored` : ''}`);
       console.log(`  ${resultsFile}\n  ${summaryFile}`);
     }
+    return;
+  }
+  if (args.scoreboard.length > 0) {
+    const outFile = path.resolve(args.out ?? path.join(REPO_ROOT, 'docs', 'evals', 'scoreboard.md'));
+    const done = writeScoreboard(args.scoreboard.map((d) => path.resolve(d)), outFile, args.prev.map((d) => path.resolve(d)));
+    console.log(`[scoreboard] ${done.runs} run(s) from ${args.scoreboard.length} folder(s)${args.prev.length > 0 ? `, previous round ${args.prev.length} folder(s)` : ''}: ${done.outFile}`);
     return;
   }
   const jobs = planJobs(args);

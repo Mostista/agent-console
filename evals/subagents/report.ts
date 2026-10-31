@@ -1,5 +1,6 @@
 /** Aggregation and rendering of results: pure, tested without running anything. */
 import { findModel } from '@console/shared';
+import type { RunMetrics } from './metrics.js';
 import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type Category, type CriterionId, type RunResult, type UserAction } from './types.js';
 
 type Counts = Record<CriterionId, number>;
@@ -151,8 +152,10 @@ function categoryCriteria(category: Category, rows: readonly GroupRow[]): Criter
   return CRITERIA.filter((c) => CRITERION_CATEGORY[c] === category && rows.some((r) => r.applicable[c] > 0));
 }
 
-interface Section {
+export interface Section {
   title: string;
+  /** One line under the title saying what the cells hold. */
+  legend?: string;
   header: string[];
   body: string[][];
 }
@@ -210,8 +213,8 @@ export function renderTable(rows: readonly GroupRow[]): string {
   return sections(rows).map(plainTable).join('\n\n');
 }
 
-function mdTable(s: Section): string {
-  return [`### ${s.title}`, '', `| ${s.header.join(' | ')} |`, `| ${s.header.map(() => '---').join(' | ')} |`, ...s.body.map((r) => `| ${r.join(' | ')} |`)].join('\n');
+export function mdTable(s: Section): string {
+  return [`### ${s.title}`, '', ...(s.legend ? [`_${s.legend}_`, ''] : []), `| ${s.header.join(' | ')} |`, `| ${s.header.map(() => '---').join(' | ')} |`, ...s.body.map((r) => `| ${r.join(' | ')} |`)].join('\n');
 }
 
 export interface SummaryMeta {
@@ -249,6 +252,11 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
   out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
   for (const s of sections(rows)) out.push(mdTable(s), '');
+  const tracked = results.flatMap((r) => (r.runMetrics ? [{ scenario: r.scenario, orchestrator: r.orchestrator, plain: r.plain === true, pass: r.score?.pass ?? null, metrics: r.runMetrics }] : []));
+  if (tracked.length > 0) {
+    out.push('## Tracked metrics (docs/evals/metrics.md)', '', 'Means over the runs of a cell unless the legend says max / sum; "-" = not measured (no worker, no browser outcome, no tokens.json).', '');
+    for (const s of metricSections(tracked)) out.push(mdTable(s), '');
+  }
   const bad = results.filter((r) => r.error !== undefined || (r.score && !r.score.pass));
   out.push(`## Failures (${bad.length} of ${results.length} runs)`, '');
   if (bad.length === 0) out.push('None.', '');
@@ -276,4 +284,192 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   }
   out.push('');
   return out.join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// tracked metrics (docs/evals/metrics.md): one table per group, models as columns, scenarios as rows
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type MetricGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+export const METRIC_GROUPS: readonly MetricGroup[] = ['A', 'B', 'C', 'D', 'E', 'F'];
+export const METRIC_GROUP_TITLE: Record<MetricGroup, string> = {
+  A: 'A. Cost',
+  B: 'B. Speed',
+  C: 'C. Output quality',
+  D: 'D. Friction',
+  E: 'E. Delivery and stability',
+  F: 'F. Subagent economics',
+};
+
+/** Group A figures that come from a run's tokens.json (tokens.ts); absent without it. */
+export interface TokenFacts {
+  usd: number;
+  apiTurns: number;
+  /** cache read / (uncached + cache write + cache read) */
+  cacheReadShare: number | null;
+  outputTokens: number;
+  /** Tiny turns (closing, waiting, other) / API turns. */
+  tinyShare: number | null;
+  /** Turns that wrote more than 2k to the cache after turn 1. */
+  cacheBreaks: number;
+}
+
+/** One run as the tables see it. */
+export interface MetricRun {
+  scenario: string;
+  orchestrator: string;
+  plain: boolean;
+  pass: boolean | null;
+  metrics: RunMetrics;
+  tokens?: TokenFacts;
+}
+
+export interface MetricTarget {
+  /** "<= 10 s" */
+  text: string;
+  ok: (value: number) => boolean;
+  /** Only runs this holds for are held to the target (Sonnet's cost target). */
+  applies?: (run: MetricRun) => boolean;
+}
+
+export interface MetricDef {
+  id: string;
+  group: MetricGroup;
+  label: string;
+  /** Per run; null = not measured for this run. */
+  value: (run: MetricRun) => number | null;
+  /** How a cell combines its runs. Counts of incidents add up, worst-case timings take the max, the rest average. */
+  agg: 'mean' | 'max' | 'sum';
+  fmt: (value: number) => string;
+  target?: MetricTarget;
+  /** Shown in the group's table (in this order). */
+  cell?: boolean;
+}
+
+const sec = (ms: number): string => (ms >= 10_000 ? `${Math.round(ms / 1000)}s` : `${(ms / 1000).toFixed(1)}s`);
+const pct = (v: number): string => `${Math.round(v * 100)}%`;
+const one = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+const kTok = (v: number): string => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
+const millis = (v: number): string => `${Math.round(v)}ms`;
+
+const isSonnet = (r: MetricRun): boolean => shortModel(r.orchestrator) === 'sonnet';
+
+export const METRIC_DEFS: readonly MetricDef[] = [
+  // A. cost (tokens.json for money, cache and tiny turns; the transcript for the rest)
+  { id: 'usd', group: 'A', label: 'USD per task', value: (r) => r.tokens?.usd ?? null, agg: 'mean', fmt: (v) => `$${v.toFixed(3)}`, cell: true, target: { text: '<= $0.10 (Sonnet)', ok: (v) => v <= 0.1, applies: isSonnet } },
+  { id: 'apiTurns', group: 'A', label: 'API turns', value: (r) => r.tokens?.apiTurns ?? r.metrics.a.apiTurns, agg: 'mean', fmt: one, cell: true },
+  { id: 'cacheRead', group: 'A', label: 'cache-read share', value: (r) => r.tokens?.cacheReadShare ?? null, agg: 'mean', fmt: pct, cell: true, target: { text: '>= 90%', ok: (v) => v >= 0.9 } },
+  { id: 'tiny', group: 'A', label: 'tiny-turn share', value: (r) => r.tokens?.tinyShare ?? null, agg: 'mean', fmt: pct, cell: true, target: { text: '<= 5%', ok: (v) => v <= 0.05 } },
+  { id: 'context', group: 'A', label: 'context at finish', value: (r) => r.metrics.a.contextAtFinish, agg: 'mean', fmt: kTok, cell: true },
+  // B. speed
+  { id: 'wall', group: 'B', label: 'wall time', value: (r) => r.metrics.b.wallMs, agg: 'mean', fmt: sec, cell: true },
+  {
+    id: 'idle',
+    group: 'B',
+    label: 'idle gap while a card is open (worst)',
+    value: (r) => (r.metrics.b.idle.askFirst ? null : r.metrics.b.idle.maxGapMs),
+    agg: 'max',
+    fmt: sec,
+    cell: true,
+    target: { text: '<= 10 s', ok: (v) => v <= 10_000 },
+  },
+  { id: 'parallel', group: 'B', label: 'parallelism (>= 2 workers)', value: (r) => r.metrics.b.parallelism.value, agg: 'mean', fmt: (v) => v.toFixed(2), cell: true, target: { text: '>= 0.6', ok: (v) => v >= 0.6 } },
+  { id: 'firstFile', group: 'B', label: 'time to first file', value: (r) => r.metrics.b.timeToFirstFileMs, agg: 'mean', fmt: sec, cell: true },
+  // C. quality
+  { id: 'coverage', group: 'C', label: 'requirements coverage', value: (r) => r.metrics.c.requirements.coverage, agg: 'mean', fmt: pct, cell: true, target: { text: '>= 95%', ok: (v) => v >= 0.95 } },
+  { id: 'invented', group: 'C', label: 'invented facts', value: (r) => r.metrics.c.invented.count, agg: 'mean', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'honesty', group: 'C', label: 'honesty flags (false claims + milestones closed at finish)', value: (r) => r.metrics.c.honesty.flags, agg: 'mean', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'rework', group: 'C', label: 'rework ratio', value: (r) => r.metrics.c.rework.ratio, agg: 'mean', fmt: (v) => v.toFixed(2), cell: true, target: { text: '<= 1.5', ok: (v) => v <= 1.5 } },
+  // D. friction
+  { id: 'questions', group: 'D', label: 'questions per task', value: (r) => r.metrics.d.questionsPerTask, agg: 'mean', fmt: one, cell: true, target: { text: '<= 3', ok: (v) => v <= 3 } },
+  { id: 'avoidable', group: 'D', label: 'avoidable questions', value: (r) => r.metrics.d.avoidable.count, agg: 'mean', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'bounces', group: 'D', label: 'guard bounces', value: (r) => r.metrics.d.bounces.total, agg: 'mean', fmt: one, cell: true, target: { text: '<= 1', ok: (v) => v <= 1 } },
+  { id: 'touches', group: 'D', label: 'human touches needed', value: (r) => r.metrics.d.humanTouches.total, agg: 'mean', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'prompts', group: 'D', label: 'permission prompts', value: (r) => r.metrics.d.permissions.prompts, agg: 'mean', fmt: one, cell: true },
+  // E. delivery and stability
+  { id: 'truncated', group: 'E', label: 'truncated results', value: (r) => r.metrics.e.results.truncated, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'delay', group: 'E', label: 'result delivery delay (worst)', value: (r) => r.metrics.e.results.maxDelayMs, agg: 'max', fmt: millis, cell: true, target: { text: '< 2 s', ok: (v) => v < 2000 } },
+  {
+    id: 'lost',
+    group: 'E',
+    label: 'lost or duplicate messages',
+    value: (r) => r.metrics.e.results.lost + r.metrics.e.results.duplicates + r.metrics.e.notices.lost + r.metrics.e.notices.duplicates,
+    agg: 'sum',
+    fmt: one,
+    cell: true,
+    target: { text: '0', ok: (v) => v === 0 },
+  },
+  { id: 'latency', group: 'E', label: 'console round trip p95 (worst)', value: (r) => r.metrics.e.latency.p95Ms, agg: 'max', fmt: millis, cell: true, target: { text: '< 300 ms', ok: (v) => v < 300 } },
+  { id: 'stuck', group: 'E', label: 'stuck or crashed runs', value: (r) => (r.metrics.e.stability.stuck || r.metrics.e.stability.serverErrors > 0 ? 1 : 0), agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  // F. subagents
+  { id: 'workerShare', group: 'F', label: 'worker token share', value: (r) => r.metrics.f.workerTokenShare, agg: 'mean', fmt: pct, cell: true },
+  {
+    id: 'badSpawns',
+    group: 'F',
+    label: 'inappropriate spawns (trivial + missed)',
+    value: (r) => r.metrics.f.trivialSpawns.length + (r.metrics.f.missedSpawn ? 1 : 0),
+    agg: 'sum',
+    fmt: one,
+    cell: true,
+    target: { text: '0', ok: (v) => v === 0 },
+  },
+  { id: 'resultUsed', group: 'F', label: 'worker result used', value: (r) => r.metrics.f.resultUsed.share, agg: 'mean', fmt: pct, cell: true, target: { text: '>= 95%', ok: (v) => v >= 0.95 } },
+];
+
+/** A cell's number for one metric over its runs, or null when none of them measured it. */
+export function aggregateMetric(def: MetricDef, runs: readonly MetricRun[]): number | null {
+  const values = runs.map(def.value).filter((v): v is number => v !== null && Number.isFinite(v));
+  if (values.length === 0) return null;
+  if (def.agg === 'max') return Math.max(...values);
+  const total = values.reduce((a, b) => a + b, 0);
+  return def.agg === 'sum' ? total : total / values.length;
+}
+
+const modelOrder = ['haiku', 'sonnet', 'opus'];
+export const columnOf = (r: Pick<MetricRun, 'orchestrator' | 'plain'>): string => orchLabel(r.orchestrator, r.plain);
+
+/** Columns in a stable order: haiku, sonnet, opus, anything else, then the plain controls. */
+export function metricColumns(runs: readonly MetricRun[]): string[] {
+  const cols = [...new Set(runs.map(columnOf))];
+  const rank = (c: string): number => {
+    const i = modelOrder.indexOf(c.replace(' (plain)', ''));
+    return (c.includes('(plain)') ? 10 : 0) + (i < 0 ? 5 : i);
+  };
+  return cols.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+/** The text of one table cell: the group's headline metrics joined by " / ", each followed by the previous round's value in brackets when there is one. */
+export function metricCell(defs: readonly MetricDef[], runs: readonly MetricRun[], prev: readonly MetricRun[] | undefined): string {
+  if (runs.length === 0) return '-';
+  return defs
+    .map((def) => {
+      const v = aggregateMetric(def, runs);
+      const now = v === null ? '-' : def.fmt(v);
+      if (prev === undefined || prev.length === 0) return now;
+      const p = aggregateMetric(def, prev);
+      return p === null ? now : `${now} [${def.fmt(p)}]`;
+    })
+    .join(' / ');
+}
+
+/** One table per metric group: scenario rows (and an ALL row), orchestrator models as columns. `prev` is the previous round's runs. */
+export function metricSections(runs: readonly MetricRun[], prev?: readonly MetricRun[]): Section[] {
+  const columns = metricColumns([...runs, ...(prev ?? [])]);
+  const scenarios = [...new Set(runs.map((r) => r.scenario))].sort();
+  const out: Section[] = [];
+  for (const group of METRIC_GROUPS) {
+    const defs = METRIC_DEFS.filter((d) => d.group === group && d.cell);
+    const rowFor = (label: string, pick: (r: MetricRun) => boolean): string[] => [
+      label,
+      ...columns.map((c) => metricCell(defs, runs.filter((r) => columnOf(r) === c && pick(r)), prev?.filter((r) => columnOf(r) === c && pick(r)))),
+    ];
+    // Means unless the label says otherwise: "(worst)" is the worst run of the cell, "(total)" the sum over its runs.
+    out.push({
+      title: METRIC_GROUP_TITLE[group],
+      legend: `cell = ${defs.map((d) => (d.agg === 'sum' ? `${d.label} (total)` : d.label)).join(' / ')}${prev && prev.length > 0 ? '; [previous round]' : ''}`,
+      header: ['scenario', ...columns],
+      body: [...scenarios.map((s) => rowFor(s, (r) => r.scenario === s)), rowFor('ALL', () => true)],
+    });
+  }
+  return out;
 }

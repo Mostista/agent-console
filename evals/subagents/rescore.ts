@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
 import { readWorkFiles } from './files.js';
 import { DEFAULT_MIN_WORDS, labelWords, reassessRealContent } from './interactions-apps.js';
+import { METRICS_VERSION, computeRunMetrics, type RunMetrics } from './metrics.js';
 import { historyFromEvents } from './milestones.js';
 import { aggregate, orchLabel, renderSummary, shortModel, type SummaryMeta } from './report.js';
 import { scenarioById } from './registry.js';
@@ -25,6 +26,14 @@ function readJson<T>(file: string): T | null {
     return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
   } catch {
     return null;
+  }
+}
+
+function readText(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
   }
 }
 
@@ -123,6 +132,7 @@ export function rescoreBatch(batchDir: string): RescoreOutput {
   const original = readJson<{ meta: SummaryMeta; runs: RunResult[] }>(path.join(batchDir, 'results.json'));
   if (!original) throw new Error(`no results.json in ${batchDir}`);
   const events = readEvents(batchDir);
+  const serverLog = readText(path.join(batchDir, 'server.log'));
   const results: RunResult[] = [];
   const skipped: string[] = [];
   for (const run of original.runs) {
@@ -133,7 +143,8 @@ export function rescoreBatch(batchDir: string): RescoreOutput {
       continue;
     }
     const score = run.plain ? scorePlainRun(data) : scoreRun(data);
-    results.push({ ...run, score, rescored: { previousPass: run.score?.pass ?? null, flips: flipsOf(run.score, score) } });
+    const runMetrics = computeRunMetrics(data, { serverLog, plain: run.plain === true });
+    results.push({ ...run, score, runMetrics, rescored: { previousPass: run.score?.pass ?? null, flips: flipsOf(run.score, score) } });
   }
   return { meta: { ...original.meta, rescoredAt: new Date().toISOString(), source: path.basename(batchDir) }, results, skipped };
 }
@@ -162,7 +173,49 @@ export function rescoreAndWrite(batchDir: string): { resultsFile: string; summar
   const output = rescoreBatch(batchDir);
   const resultsFile = path.join(batchDir, 'results.rescored.json');
   const summaryFile = path.join(batchDir, 'summary.rescored.md');
+  // The tracked metrics (docs/evals/metrics.md) of every rescored run, next to its run.json.
+  for (const r of output.results) {
+    if (r.runMetrics) fs.writeFileSync(path.join(batchDir, ...relDir(r.dir).split('/'), 'metrics.json'), JSON.stringify(r.runMetrics, null, 2));
+  }
   fs.writeFileSync(resultsFile, JSON.stringify({ meta: output.meta, groups: aggregate(output.results), runs: output.results, skipped: output.skipped }, null, 2));
   fs.writeFileSync(summaryFile, renderRescoredSummary(output));
   return { resultsFile, summaryFile, output };
+}
+
+/** One stored run with its tracked metrics, for the scoreboard and for the previous-round brackets. */
+export interface BatchRun {
+  scenario: string;
+  orchestrator: string;
+  plain: boolean;
+  run: number;
+  dir: string;
+  /** The stored verdict (null when the run broke). */
+  pass: boolean | null;
+  metrics: RunMetrics | null;
+  /** The batch's folder name (a round's runs come from several). */
+  batch: string;
+}
+
+/**
+ * The runs of a stored run folder with their metrics: from the rescored results when `--rescore` was run, else results.json; the run's
+ * own metrics.json when it has one of the current version, else computed now from the stored data (nothing is written).
+ */
+export function loadBatchMetrics(batchDir: string): BatchRun[] {
+  const file = [path.join(batchDir, 'results.rescored.json'), path.join(batchDir, 'results.json')].find((f) => fs.existsSync(f));
+  if (!file) throw new Error(`no results.json in ${batchDir}`);
+  const stored = readJson<{ runs: RunResult[] }>(file);
+  if (!stored) throw new Error(`cannot read ${file}`);
+  const events = readEvents(batchDir);
+  const serverLog = readText(path.join(batchDir, 'server.log'));
+  const out: BatchRun[] = [];
+  for (const run of stored.runs) {
+    const dir = relDir(run.dir);
+    let metrics: RunMetrics | null = run.runMetrics ?? readJson<RunMetrics>(path.join(batchDir, ...dir.split('/'), 'metrics.json'));
+    if (metrics?.version !== METRICS_VERSION) {
+      const data = loadRunData(batchDir, run, events);
+      metrics = data ? computeRunMetrics(data, { serverLog, plain: run.plain === true }) : null;
+    }
+    out.push({ scenario: run.scenario, orchestrator: run.orchestrator, plain: run.plain === true, run: run.run, dir, pass: run.score?.pass ?? null, metrics, batch: path.basename(batchDir) });
+  }
+  return out;
 }

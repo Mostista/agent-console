@@ -10,6 +10,7 @@ import { DEFAULT_TIMEOUT_MIN } from './args.js';
 import type { ConsoleClient } from './client.js';
 import { readWorkFiles, writeSetup } from './files.js';
 import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
+import { computeRunMetrics } from './metrics.js';
 import { shortModel } from './report.js';
 import type { Scenario } from './scenarios.js';
 import { MAX_CHAT_ANSWERS, chatItem, nextChatQuestion, plainScript, scorePlainRun } from './plain.js';
@@ -58,6 +59,14 @@ const writeJson = (file: string, data: unknown): void => {
   fs.writeFileSync(file, JSON.stringify(data, null, 2));
 };
 const safeName = (s: string): string => s.replace(/[^a-z0-9._-]+/gi, '_');
+/** The batch's server.log so far (the stability metrics look for error lines in it). */
+const readServerLog = (runRoot: string): string => {
+  try {
+    return fs.readFileSync(path.join(runRoot, 'server.log'), 'utf8');
+  } catch {
+    return '';
+  }
+};
 
 /** True when the work folder holds something the scenario's setup did not put there. */
 function hasNewFile(work: string, setupNames: readonly string[]): boolean {
@@ -219,10 +228,13 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
 
     const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers, milestoneHistory };
     const score = plain ? scorePlainRun(data) : scoreRun(data);
+    const runMetrics = computeRunMetrics(data, { serverLog: readServerLog(ctx.runRoot), plain });
+    writeJson(path.join(dir, 'metrics.json'), runMetrics);
     const result: RunResult = {
       ...base,
       timedOut,
       score,
+      runMetrics,
       outcome,
       finalAnswer,
       workers: subagents.map((s) => ({ name: s.config.name, model: s.config.model, state: s.status.state, finished: s.finished != null })),

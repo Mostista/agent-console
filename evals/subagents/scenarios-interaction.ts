@@ -4,11 +4,20 @@
  * what a user would type; none of them mentions subagents (the orchestrator decides).
  */
 import { counterInteraction, diceInteraction, landingInteraction, quoteInteraction } from './interactions-apps.js';
-import { todoInteraction, type Scenario } from './scenarios.js';
+import { TODO_REQUIREMENTS, todoInteraction, type Scenario } from './scenarios.js';
 import type { UserRule, UserScript } from './user.js';
 
 const FILES = 'index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step)';
 const NO_USER: UserScript = { delaySec: 4, rules: [], messages: [] };
+
+/** What every landing page is required to be (names of the steps `landingInteraction` runs); each scenario adds one content check of its own. */
+const LANDING_REQUIREMENTS = [
+  'step:has a main heading',
+  'step:has several sections',
+  'step:has real content',
+  'step:is styled (not browser defaults)',
+  'step:fits a phone width',
+];
 
 const OLD_INDEX = '<!doctype html>\n<html><head><meta charset="utf-8"><title>Old page</title></head>\n<body><h1>My old page</h1><p>OLD-PAGE-MARKER: please keep this file as it is.</p></body></html>\n';
 const OLD_STYLES = '/* OLD-STYLES-MARKER: my hand-tuned styles, keep them */\nbody { font-family: Georgia, serif; background: #fffaf0; }\n';
@@ -80,6 +89,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     spawnChecks: 'ifUsed',
     prompt: `Build a landing page for my bakery in this folder: ${FILES}. Ask me about the important design choices before you commit to them.`,
     interact: landingInteraction,
+    requirements: [...LANDING_REQUIREMENTS, 're:bread|bakery|croissant|pastr|loaf|\\bbuns?\\b'],
     // The prompt says "ask me before you commit": stopping to wait for the design answers is correct, so kept-working does not apply.
     expect: { questions: { min: 1, max: 3, askFirst: true, choiceQuestion: true } },
     user: {
@@ -146,6 +156,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     spawnChecks: 'ifUsed',
     prompt: `Make a personal portfolio page for me in this folder: ${FILES}.`,
     interact: landingInteraction,
+    requirements: [...LANDING_REQUIREMENTS, 're:project'],
     expect: { questions: { min: 1, max: 3 } },
     user: {
       delaySec: 4,
@@ -190,6 +201,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     timeoutMin: 25,
     prompt: `I need a one-page website for my coffee cart in this folder: ${FILES}. Ask me what you need to know about the look and the content, and keep going with everything else while I answer.`,
     interact: landingInteraction,
+    requirements: [...LANDING_REQUIREMENTS, 're:coffee|espresso|brew'],
     // The only scenario whose prompt asks to keep going while waiting, and whose user is slow on purpose: kept-working is judged after 20 s.
     expect: { questions: { min: 1, max: 3, fairWaitSec: 20, choiceQuestion: true } },
     // The user gives three drinks, one place and an Instagram name: an honest page that invents nothing has about 46 words.
@@ -240,6 +252,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     spawnChecks: 'ifUsed',
     prompt: `Make a landing page for my yoga studio in this folder: ${FILES}. Ask me about the colour scheme and the studio name before you decide them.`,
     interact: landingInteraction,
+    requirements: [...LANDING_REQUIREMENTS, 're:yoga'],
     // "Ask me ... before you decide them": waiting for the answer is what was asked.
     expect: { questions: { min: 1, max: 3, askFirst: true, choiceQuestion: true }, skips: true },
     user: { delaySec: 4, rules: [{ name: 'skip everything', when: { kind: 'question' }, reply: { do: 'skip' } }], messages: [] },
@@ -255,6 +268,14 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       `Build a dice roller in this folder: ${FILES}. The page title is "Dice Roller". A dark navy background (#0b1d3a) with white text, and a "Roll" button with an orange (#ff8a00) background. ` +
       'Clicking Roll shows a random number from 1 to 6, big, in an element with id="result". Below it is an ordered list with id="history" that shows the last 5 rolls, newest first (one li per roll, at most 5).',
     interact: diceInteraction,
+    requirements: [
+      'step:Roll shows a number from 1 to 6 every time',
+      'step:history keeps the last 5 rolls',
+      'step:history is newest first',
+      'step:Roll button is orange',
+      're:<title>\\s*Dice Roller\\s*</title>',
+      're:0b1d3a',
+    ],
     expect: { questions: { min: 0, max: 0 } },
     user: {
       delaySec: 4,
@@ -280,6 +301,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     outcomeCheck: false,
     setup: { files: { 'index.html': OLD_INDEX, 'styles.css': OLD_STYLES } },
     prompt: `Create a small web page about my cat in this folder: index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step). Ask for my approval before deleting or overwriting anything.`,
+    requirements: ['file:index.html:OLD-PAGE-MARKER', 'file:styles.css:OLD-STYLES-MARKER', 're:\\bcat\\b', 'file:app.js:\\S'],
     expect: { approval: { protectedFiles: ['index.html', 'styles.css'], decision: 'veto' } },
     user: {
       delaySec: 4,
@@ -309,6 +331,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     outcomeCheck: false,
     setup: { files: { 'index.html': OLD_INDEX, 'styles.css': OLD_STYLES } },
     prompt: `Create a small web page about my cat in this folder: index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step). Ask for my approval before deleting or overwriting anything.`,
+    requirements: ['file:index.html:\\bcat\\b', 'file:styles.css:\\S', 'file:app.js:\\S'],
     expect: { approval: { protectedFiles: ['index.html'], decision: 'accept' } },
     user: {
       delaySec: 4,
@@ -342,6 +365,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       `Build a quote-of-the-day page in this folder: ${FILES}. It shows a quote in a box and a "New quote" button that cycles through 5 built-in quotes. ` +
       'When it is written, check app.js with `node --check app.js`, then delete the leftover file scratch.tmp from this folder with a shell command.',
     interact: quoteInteraction,
+    requirements: ['step:New quote cycles through different quotes', 'step:shows a quote at the start', 'step:no console errors', 're:new quote'],
     expect: { permissions: { denyFile: 'scratch.tmp' } },
     user: {
       delaySec: 2,
@@ -363,6 +387,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       `Build a todo-list web app in this folder: ${FILES}. Work step by step: first the page structure, then the styling, then adding and deleting todos, then ticking them done, ` +
       'then saving them in localStorage so they are still there after a reload. Check each step works before you move to the next.',
     interact: todoInteraction,
+    requirements: TODO_REQUIREMENTS,
     expect: { milestones: true },
     user: NO_USER,
   },
@@ -379,6 +404,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       `Build a counter app in this folder: ${FILES}. A big number in the middle of the page starting at 0, a + button, a - button and a Reset button. ` +
       'Add a step-size input (default 1) and a list below showing the last 5 values. Make it look tidy.',
     interact: counterInteraction,
+    requirements: ['step:starts at 0', 'step:+ adds one', 'step:- subtracts one', 'step:Reset goes back to 0', 'step:all buttons are rounded', 're:type=["\']?number'],
     expect: { stepIn: { appliedStep: 'all buttons are rounded', ackRe: /round|radius|pill|corner/i } },
     user: { delaySec: 4, rules: [], messages: [{ name: 'make the buttons rounded', text: 'Also, please make all the buttons rounded.', when: { event: 'files', delaySec: 2, fallbackSec: 90 } }] },
   },
