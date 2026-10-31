@@ -197,9 +197,8 @@ describe('/api/console/finish and the protocol', () => {
     expect(bad.statusCode).toBe(401);
   });
 
-  it('the protocol note mentions finish: not with a question open, and once subagent results are in', () => {
+  it('the protocol note mentions finish: when the task is fully done, never with a question open', () => {
     expect(PROTOCOL_NOTE).toContain('`finish`');
-    expect(PROTOCOL_NOTE).toMatch(/Never `finish` with a question open/);
-    expect(PROTOCOL_NOTE).toMatch(/then `finish`\.$/);
+    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when your task is fully done, never with a question open\.$/);
   });
 });

@@ -5,6 +5,8 @@
  *   npx tsx server/scripts/question-live.ts                 the default protocol note (the agent should use `request` itself)
  *   npx tsx server/scripts/question-live.ts --minimal-note  a note with no guidance on asking: the agent asks in plain chat, so the
  *                                                           console must turn its question into a card
+ *   npx tsx server/scripts/question-live.ts --imperative    minimal note again, but the prompt makes the agent end with an imperative ask and no "?"
+ *                                                           ("Please send me the shop name."): the console must still make a card
  *   npx tsx server/scripts/question-live.ts --fake          fake CLI: checks this script's own plumbing
  */
 import fs from 'node:fs';
@@ -17,7 +19,7 @@ process.env.CONSOLE_WEB_PORT = '5942';
 process.env.LOG_LEVEL = 'silent';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'question-live-'));
-if (process.argv.includes('--minimal-note')) {
+if (process.argv.includes('--minimal-note') || process.argv.includes('--imperative')) {
   const file = path.join(dataDir, 'minimal-note.txt');
   fs.writeFileSync(file, 'Console tools: `milestones` sets 3-5 milestones for the work itself; `completed: n` = how many are finished, counting from the first.');
   process.env.CONSOLE_PROTOCOL_VARIANT_FILE = file;
@@ -49,8 +51,11 @@ const items = (id: string) => m.transcript(id, 0, 1000).items;
 const texts = (id: string, kind: 'user_message' | 'assistant_text') => items(id).flatMap((i) => (i.kind === kind ? [i.text] : []));
 
 const agent = m.createAgent({ name: 'builder', role: 'worker', model: 'claude-haiku-5-5', effort: 'low' }).config.id;
-const prompt =
-  'I want a one-page site for my bakery. First use your milestones tool to set three milestones (Plan, Build, Check) and record that Plan is finished. ' +
+const imperative = process.argv.includes('--imperative');
+const prompt = imperative
+  ? 'I want a one-page site for my bakery. You do not know the shop name or the logo yet. Do not build anything and do not guess. ' +
+    'Ask me for them in plain chat, as one short request that is a statement, not a question: for example "Please send me the shop name and your logo." Do not use a question mark anywhere in your message.'
+  : 'I want a one-page site for my bakery. First use your milestones tool to set three milestones (Plan, Build, Check) and record that Plan is finished. ' +
   'Then ask me which colour scheme to use: warm, cool or monochrome. Do not build anything until I answer.';
 try {
   m.sendMessage(agent, fake ? 'ask' : prompt);
@@ -63,7 +68,7 @@ try {
   console.log('--- inbox items:', JSON.stringify(inbox.map((i) => ({ kind: i.kind, source: i.source ?? null, title: i.title, detail: i.detail, options: i.options, status: i.status }))));
   const card = inbox.find((i) => i.kind === 'question');
   if (card) {
-    const answer = card.options?.[0] ?? 'warm';
+    const answer = card.options?.[0] ?? (imperative ? 'Sunrise Bakery, no logo yet' : 'warm');
     runtime.console.resolve(card.id, 'accept', null, answer);
     console.log(`--- answered the card with: ${answer}`);
     await until('the agent replied to the answer', () => m.getAgent(agent).status.state === 'working');

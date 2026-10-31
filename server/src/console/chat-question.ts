@@ -31,7 +31,7 @@ const PLEASANTRY =
 const EXPLAINING_START = /^(?:why|how come|what happens|what does|what is|what are|what was|how does|how is|isn't|aren't|doesn't|don't|wasn't|won't|can't|couldn't|wouldn't|shouldn't)\b/i;
 
 /** A short closing sentence that may follow the question: "Just say so.", "I'll wait.", "Otherwise I'll keep the current one." */
-const FOLLOW_UP = /^(?:just|please|simply|either|feel free|let me know|tell me|reply|say|i(?:'ll| will| won't| will not| can| could| would|'d|'m waiting| am waiting| shall)|we(?:'ll| will| can)|once|when|until|after|then|otherwise|meanwhile|waiting|standing by|thanks|thank you|if (?:so|not|yes|no|you)|no (?:rush|need|hurry)|whichever|any (?:of|one)|your call|up to you|in the meantime)\b/i;
+const FOLLOW_UP = /^(?:just|please|simply|either|feel free|let me know|tell me|reply|say|i(?:'ll| will| won't| will not| can| could| would|'d|'m waiting| am waiting| shall)|we(?:'ll| will| can)|once|when|until|after|then|otherwise|meanwhile|waiting|standing by|thanks|thank you|if (?:so|not|yes|no|you)|no (?:rush|need|hurry)|whichever|any (?:of|one)|your call|up to you|in the meantime|looking forward|talk soon|cheers)\b/i;
 
 const LIST_ITEM = /^\s*(?:[-*•]|\d{1,2}[.)]|[a-zA-Z][.)])\s+(\S.*)$/;
 /** Words that end the "lead-in" of a first inline choice: "should it be rustic" -> "rustic". */
@@ -105,6 +105,50 @@ function isUserQuestion(maskedSentence: string, strict = false): boolean {
   return aimed && words(s) >= 3;
 }
 
+/** Verbs of an ask for something the user has to give ("Please send...", "Could you confirm..."). Deliberately not check/review/open/try/note/see. */
+const ASK_VERBS = 'send|share|tell|confirm|provide|give|upload|paste|reply|answer|choose|pick|select|specify|clarify|attach|supply|describe|advise|indicate|forward|fill in|enter|name|list';
+const ASK_LEAD = '^(?:(?:and|so|ok(?:ay)?|now|then|also|finally|meanwhile)[ ,]+)?';
+const WH = '(?:which|what|whether|how|when|where|who|whom|your|the|about your)';
+/**
+ * Imperative or "I need" asks aimed at the person, without a question mark: "Please send me the menu.", "Let me know which colour you want.",
+ * "I still need your logo.", "I'm waiting for your reply.", "Could you provide the opening hours." Each pattern is anchored at the start of
+ * the sentence, so a status line ("I'll now build the page", "Waiting for the subagents") never matches.
+ */
+const IMPERATIVE_ASK: RegExp[] = [
+  new RegExp(String.raw`${ASK_LEAD}(?:please|kindly)[ ,]+(?:(?:just|go ahead and|do)[ ]+)?(?:${ASK_VERBS})\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:please[ ,]+)?(?:just )?let me know ${WH}\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:please[ ,]+)?(?:tell|send|give|share) (?:me|us)\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:could|can|would|will) you (?:please |kindly )?(?:(?:${ASK_VERBS})\b|let me know ${WH}\b)`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}would you (?:mind (?:sending|sharing|telling|providing|confirming|giving|answering)|be able to (?:${ASK_VERBS}))\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:i|we)(?: still| also| just| only| really)* need (?:you to|to know|your|from you|the following|these)\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:i|we)(?: still| also| just| only| really)* need (?:the|a|an|some|more|all|both|those)\b(?=.*\b(?:from you|your|you)\b)`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:i|we)(?:'d| would) (?:like|love|appreciate|need|want|prefer) (?:to know|your|it if you [a-z]+ (?:${ASK_VERBS})|you to (?:${ASK_VERBS}|let me))\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:i|we) (?:want|wish) to know\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:(?:i|we)(?:'m| am|'re| are) )?(?:still )?(?:waiting|awaiting)(?: for| on)? (?:your|you)\b`, 'i'),
+  new RegExp(String.raw`${ASK_LEAD}(?:here(?:'s| is) )?(?:what|all|everything) (?:i|we)(?: still)? need\b`, 'i'),
+];
+/** Sign-offs and requests for feedback or "if" offers: not a blocking ask, even when they open like one. */
+const NOT_AN_ASK =
+  /\b(?:what you think|how (?:it|that|this|things) (?:looks|goes|works|feels|turns out)|your (?:thoughts|feedback|opinion|impressions)|if you(?:'d| would)? (?:need|want|like|have|prefer|wish|run|see|notice|find)|anything (?:else|more)|any (?:changes|other|further|more|questions|adjustments|tweaks)|(?:a|one) (?:moment|minute|second|sec)|any ?time|whenever|when you(?:'re| are)? ready)\b/i;
+
+/** Whether this masked sentence is an imperative / "I need" ask addressed to the user (see IMPERATIVE_ASK). */
+export function isImperativeAsk(maskedSentence: string): boolean {
+  const s = maskedSentence.replace(/^[\s*_#>\-•]+/, '').replace(/^\d{1,2}[.)]\s+/, '').replace(/[\s*_]+$/, '').trim();
+  if (!/[a-z]/i.test(s) || s.endsWith('?') || words(s) > 50) return false;
+  if (NOT_AN_ASK.test(s)) return false;
+  const unlabelled = s.replace(/^[^?:]{1,30}:\*{0,2}\s+/, '');
+  return IMPERATIVE_ASK.some((re) => re.test(s) || re.test(unlabelled));
+}
+
+/** The sentence of an imperative ask as a card title: markup and the closing . ! : removed, first letter capitalised. */
+function imperativeTitle(raw: string): string {
+  const t = plain(raw).replace(/[.!:\s]+$/, '');
+  return t === '' ? t : t[0]!.toUpperCase() + t.slice(1);
+}
+
+/** An ask that offers a choice ("Let me know which colour you want: warm or cool") may carry options; "Please send me the menu or the logo" may not. */
+const CHOICE_WORD = /\b(?:which|choose|pick|select|prefer|between|either)\b/i;
+
 /** Markdown noise out of a title/option: emphasis, backticks, leading bullets. */
 function plain(s: string): string {
   return s
@@ -167,6 +211,8 @@ function trailingList(lines: string[]): number {
  * - Code, quoted text (double quotes, `>` lines) is ignored: a "?" there is not a question to the user.
  * - The question is the last sentence of the last paragraph, or the one before it when the last is a short follow-up ("Just say so.").
  *   When the last paragraph is only a list (of choices), the question sentence is the last one of the paragraph before it.
+ * - An imperative or "I need" ask with no question mark ("Please send me the menu.", "I still need your logo.", "Let me know which colour you want.")
+ *   counts too, under the same position rule (isImperativeAsk); its title is the sentence itself, cleaned, and it only gets options when it offers a choice.
  * - It must be aimed at the user ("Which...", "Should I...", "Do you want...", or any question that says you/I/we/me) and must not be a
  *   sign-off ("Anything else?", "Let me know if...") or a musing ("Why does that matter?").
  * - Options come from a bulleted/numbered list after the question (2 to 6 items), else from "A, B, or C" in the sentence.
@@ -212,15 +258,19 @@ export function detectChatQuestion(text: string): ChatQuestion | null {
   const lastSentence = sents[sents.length - 1];
   const previous = sents[sents.length - 2];
   let pick: Para | undefined;
+  let imperative = false;
+  const shortSignOff = lastSentence !== undefined && words(maskedText(lastSentence)) <= 12 && FOLLOW_UP.test(maskedText(lastSentence));
   if (lastSentence && maskedText(lastSentence).endsWith('?')) pick = lastSentence;
-  else if (lastSentence && previous && maskedText(previous).endsWith('?') && words(maskedText(lastSentence)) <= 12 && FOLLOW_UP.test(maskedText(lastSentence))) pick = previous;
+  else if (lastSentence && previous && maskedText(previous).endsWith('?') && shortSignOff) pick = previous;
+  else if (lastSentence && isImperativeAsk(maskedText(lastSentence))) (pick = lastSentence), (imperative = true);
+  else if (lastSentence && previous && shortSignOff && isImperativeAsk(maskedText(previous))) (pick = previous), (imperative = true);
   else if (lastSentence && listLines.length >= 2 && maskedText(lastSentence).endsWith(':') && isUserQuestion(`${maskedText(lastSentence).slice(0, -1)}?`, true)) pick = lastSentence;
   if (!pick) return listLines.length > 0 ? fromListOfQuestions(original, masked, last) : null;
 
   const colonForm = maskedText(pick).endsWith(':');
-  if (!isUserQuestion(colonForm ? `${maskedText(pick).slice(0, -1)}?` : maskedText(pick), colonForm)) return null;
+  if (!imperative && !isUserQuestion(colonForm ? `${maskedText(pick).slice(0, -1)}?` : maskedText(pick), colonForm)) return null;
   const rawTitle = original.slice(pick.start, pick.end);
-  const title = plain(colonForm ? `${rawTitle.slice(0, -1)}?` : rawTitle).slice(0, MAX_TITLE);
+  const title = (imperative ? imperativeTitle(rawTitle) : plain(colonForm ? `${rawTitle.slice(0, -1)}?` : rawTitle)).slice(0, MAX_TITLE);
   if (title === '') return null;
 
   const detailRaw = `${original.slice(region.start, pick.start)}${original.slice(pick.end, region.end)}`
@@ -230,9 +280,15 @@ export function detectChatQuestion(text: string): ChatQuestion | null {
     .trim();
   const detail = detailRaw === '' ? null : neutralizeAgentText(detailRaw).slice(0, MAX_DETAIL);
 
-  let options = listLines.length > 0 ? listOptions(listLines) : null;
-  if (!options) options = inlineOptions(title);
-  if (!options && YES_NO_START.test(title)) options = ['Yes', 'No'];
+  let options: string[] | null = null;
+  if (imperative) {
+    // Things to send are not choices: only an ask that says "which/choose/pick..." takes options, and never Yes / No.
+    if (CHOICE_WORD.test(title)) options = (listLines.length > 0 ? listOptions(listLines) : null) ?? inlineOptions(title);
+  } else {
+    options = listLines.length > 0 ? listOptions(listLines) : null;
+    if (!options) options = inlineOptions(title);
+    if (!options && YES_NO_START.test(title)) options = ['Yes', 'No'];
+  }
   return { title: neutralizeAgentText(title), detail, options };
 }
 
