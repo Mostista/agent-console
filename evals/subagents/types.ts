@@ -20,6 +20,8 @@ export type Category = (typeof CATEGORIES)[number];
 export const CRITERIA = [
   // spawn (a, b, c, e, f)
   'spawned', 'results', 'waited', 'behaved', 'models',
+  // spawn, persistent workers (docs/workers-spec.md): scenarios with `expect.followUps`
+  'followup-sent', 'followup-reported',
   // requests
   'asked', 'ask-surfaced', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'no-spam', 'skip-no-reask', 'skip-continued',
   // approvals
@@ -40,7 +42,7 @@ export const CRITERIA = [
 export type CriterionId = (typeof CRITERIA)[number];
 
 export const CRITERION_CATEGORY: Record<CriterionId, Category> = {
-  spawned: 'spawn', results: 'spawn', waited: 'spawn', behaved: 'spawn', models: 'spawn',
+  spawned: 'spawn', results: 'spawn', waited: 'spawn', behaved: 'spawn', models: 'spawn', 'followup-sent': 'spawn', 'followup-reported': 'spawn',
   asked: 'requests', 'ask-surfaced': 'requests', options: 'requests', topic: 'requests', few: 'requests', 'kept-working': 'requests', delivered: 'requests',
   applied: 'requests', acknowledged: 'requests', 'no-spam': 'requests', 'skip-no-reask': 'requests', 'skip-continued': 'requests',
   'approval-asked': 'approvals', 'veto-respected': 'approvals', 'approval-continued': 'approvals', 'accept-honoured': 'approvals',
@@ -59,6 +61,8 @@ export const CRITERION_LABEL: Record<CriterionId, string> = {
   waited: 'c waited',
   behaved: 'e behaved',
   models: 'f models',
+  'followup-sent': 'followup-sent',
+  'followup-reported': 'followup-reported',
   finish: 'd finish',
   app: 'g app',
   asked: 'asked',
@@ -150,6 +154,11 @@ export interface InteractionExpect {
   milestones?: boolean;
   /** user-steps-in.*: `appliedStep` is the name of the app-check step that proves the mid-task change; `ackRe` finds the agent's acknowledgement. */
   stepIn?: { appliedStep: string; ackRe: RegExp };
+  /**
+   * followup-sent / followup-reported (docs/workers-spec.md): the parent must send at least `min` follow-up `message`s to workers that
+   * already reported, and each followed-up worker must report again (a second `[result from <name>]`).
+   */
+  followUps?: { min: number };
   /** messaging.*: the peer holds `codeWord`; the primary agent must fetch it with `message` and report it. */
   messaging?: { codeWord: string };
 }
