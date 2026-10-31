@@ -75,7 +75,7 @@ describe('console-mcp tools', () => {
     const request = TOOLS.find((t) => t.name === 'request')!;
     expect(request.inputSchema.required).toEqual(['title', 'kind']);
     expect((request.inputSchema.properties as Record<string, unknown>).options).toEqual({ type: 'array', items: { type: 'string' } });
-    expect(request.description).toMatch(/A question may give options\.$/);
+    expect(request.description).toMatch(/a question may give options\.$/);
   });
 
   it('spawn takes a flat schema with a model enum, and posts to its endpoint', async () => {
@@ -108,9 +108,9 @@ describe('console-mcp tools', () => {
     const c = await fakeConsole(() => ({ json: { text: 'ok 2/5' } }));
     closers.push(c.close);
     const client = await connect(c.url);
-    const res = await client.callTool({ name: 'milestones', arguments: { done: 1 } });
+    const res = await client.callTool({ name: 'milestones', arguments: { completed: 2 } });
     expect(textOf(res)).toBe('ok 2/5');
-    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/milestones', body: { done: 1 } });
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/milestones', body: { completed: 2 } });
     expect(c.seen[0]!.headers['x-agent-id']).toBe('agent-1');
     expect(c.seen[0]!.headers['x-agent-token']).toBe('tok-1');
 

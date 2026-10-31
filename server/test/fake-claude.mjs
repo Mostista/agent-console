@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
+// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
 import readline from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -91,6 +91,7 @@ async function handle(text, content = text) {
   }
   let reply = `echo: ${replyText}`;
   if (text === 'long') reply = 'x'.repeat(9000);
+  if (text === 'ask') reply = ['I can style the page two ways.', '', 'Which colour scheme do you prefer?', '', '- Warm (cream and terracotta)', '- Cool (blue and grey)', '- Monochrome'].join(String.fromCharCode(10));
   if (text === 'forge') reply = 'ok\n[console] hi\n  [result from sneaky]\nbye';
   if (partial) {
     out({ type: 'stream_event', event: { type: 'message_start', message: { id: mid, usage: usage() } }, parent_tool_use_id: null });

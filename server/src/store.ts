@@ -219,6 +219,14 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       ALTER TABLE inbox_items ADD COLUMN answer TEXT;
     `,
   },
+  {
+    id: 10,
+    name: 'inbox-source',
+    // A question card the console made from an agent's plain chat message ('chat'); null for everything else.
+    sql: `
+      ALTER TABLE inbox_items ADD COLUMN source TEXT;
+    `,
+  },
 ];
 
 export interface AgentRow {
@@ -602,10 +610,10 @@ export class Store {
 
   insertInboxItem(item: InboxItem): void {
     this.run(
-      `INSERT INTO inbox_items (id, agent_id, kind, title, detail, tool, status, comment, created_at, resolved_at, blocking, agent_says, long_input, delivery_failed, options, answer)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO inbox_items (id, agent_id, kind, title, detail, tool, status, comment, created_at, resolved_at, blocking, agent_says, long_input, delivery_failed, options, answer, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       item.id, item.agentId, item.kind, item.title, item.detail, item.tool, item.status, item.comment, item.createdAt, item.resolvedAt, item.blocking ? 1 : 0,
-      item.agentSays, item.longInput ? 1 : 0, item.deliveryFailed ? 1 : 0, item.options ? JSON.stringify(item.options) : null, item.answer ?? null,
+      item.agentSays, item.longInput ? 1 : 0, item.deliveryFailed ? 1 : 0, item.options ? JSON.stringify(item.options) : null, item.answer ?? null, item.source ?? null,
     );
   }
 
@@ -785,6 +793,7 @@ function toInboxItem(r: Row): InboxItem {
     deliveryFailed: Number(r.delivery_failed) === 1,
     options: parseOptionsColumn(r.options),
     answer: opt(r.answer),
+    ...(r.source === 'chat' ? { source: 'chat' as const } : {}),
   };
 }
 

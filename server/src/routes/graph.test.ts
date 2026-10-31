@@ -128,7 +128,7 @@ describe('POST /api/agents/:id/finish (mark as finished)', () => {
     const { rt, app, boss, w1 } = await setup();
     await idle(rt, w1, 'please work');
     rt.console.milestones(w1, { set: ['Plan', 'Build', 'Test'] });
-    rt.console.milestones(w1, { done: 0 });
+    rt.console.milestones(w1, { completed: 1 });
     expect(rt.console.message(w1, { to: 'boss', text: 'hello' })).toBe('ok');
     expect(rt.console.message(w1, { to: 'tester', text: 'hi' })).toBe('ok');
     const tokensBefore = rt.manager.getAgent(w1).status.tokensUsedTotal;
@@ -354,7 +354,7 @@ describe('timeline', () => {
     const { rt, app, boss, w1 } = await setup();
     await idle(rt, w1);
     rt.console.milestones(w1, { set: ['Draft intro', 'Write body', 'Edit'] });
-    rt.console.milestones(w1, { done: 1 });
+    rt.console.milestones(w1, { completed: 2 });
     rt.console.message(w1, { to: 'boss', text: 'hey' });
     rt.console.request(w1, { title: 'Which site first?', kind: 'question' }); // routed to boss
     rt.console.handoffNote(w1, 'notes');
@@ -391,7 +391,7 @@ describe('timeline', () => {
     const { rt, w1 } = await setup();
     await idle(rt, w1);
     rt.console.milestones(w1, { set: ['a', 'b', 'c'] });
-    rt.console.milestones(w1, { done: 0 });
+    rt.console.milestones(w1, { completed: 1 });
     const live = rt.messages.filter((m): m is Extract<ServerMessage, { type: 'timeline.appended' }> => m.type === 'timeline.appended' && m.event.agentId === w1);
     expect(live.map((m) => m.event.kind)).toEqual(['started', 'milestone']);
     expect(live[1]!.event.text).toBe('Reached milestone 1 of 3: a');
@@ -400,8 +400,8 @@ describe('timeline', () => {
   it('a new milestone list is not a "reached" event, and a repeated done is not recorded twice', async () => {
     const { rt, w1 } = await setup();
     rt.console.milestones(w1, { set: ['a', 'b', 'c'] });
-    rt.console.milestones(w1, { done: 0 });
-    rt.console.milestones(w1, { done: 0 });
+    rt.console.milestones(w1, { completed: 1 });
+    rt.console.milestones(w1, { completed: 1 });
     rt.console.milestones(w1, { set: ['x', 'y', 'z'] });
     expect(timelineKinds(rt, w1).filter((k) => k === 'milestone')).toHaveLength(1);
   });
