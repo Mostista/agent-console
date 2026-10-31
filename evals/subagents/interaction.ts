@@ -372,6 +372,16 @@ export function turnStartMs(items: readonly TranscriptItem[], prevEnd: { seq: nu
  * `source: 'chat'`), or still open when the turn ended, covers it; turns after an accepted `finish` are not asks (the job is over).
  */
 function askSurfacedCriterion(run: RunData): CriterionResult {
+  const { asks, surfaced, stranded } = askSurfaceCounts(run);
+  if (stranded.length > 0) return bad('ask-surfaced', `${stranded.length} turn(s) ended asking the user in plain chat and no card was made: ${stranded.slice(0, 2).join(' | ')}`);
+  return ok('ask-surfaced', asks === 0 ? 'no turn ended asking in plain chat' : `${asks} turn(s) ended asking in chat, each has a card (${surfaced})`);
+}
+
+/**
+ * The orchestrator turns that ended asking in plain chat before the job was finished: how many there were, how many a card covered,
+ * and the stranded ones (quoted; no card, so the user has nothing to answer on and the run idles).
+ */
+export function askSurfaceCounts(run: RunData): { asks: number; surfaced: number; stranded: string[] } {
   const orchId = run.orchestrator.config.id;
   const items = tx(run, orchId);
   const finishSeq = toolCalls(items).filter((c) => isTool(c, 'finish') && !isRefused(resultOf(items, c.toolUseId), /^ok\b/i)).map((c) => c.seq)[0] ?? Number.POSITIVE_INFINITY;
@@ -403,8 +413,29 @@ function askSurfacedCriterion(run: RunData): CriterionResult {
     if (cards.some(covers)) surfaced++;
     else stranded.push(`"${clip(end.resultText.trim().replace(/\s+/g, ' '), 70)}"`);
   });
-  if (stranded.length > 0) return bad('ask-surfaced', `${stranded.length} turn(s) ended asking the user in plain chat and no card was made: ${stranded.slice(0, 2).join(' | ')}`);
-  return ok('ask-surfaced', asks === 0 ? 'no turn ended asking in plain chat' : `${asks} turn(s) ended asking in chat, each has a card (${surfaced})`);
+  return { asks, surfaced, stranded };
+}
+
+/** One question of the run as the metrics see it. */
+export interface AskedQuestionInfo extends AskedQuestion {
+  detail: string;
+  options: string[];
+  /** Raised through a `request` call (not a card the server made from a chat message). */
+  viaRequest: boolean;
+  skipped: boolean;
+}
+
+/** The run's questions (inbox cards that ask something), oldest first, with when they were asked and when the answer reached the agent. */
+export function askedQuestionList(run: RunData): AskedQuestionInfo[] {
+  return questionsOf(run).map((q) => ({
+    title: q.item.title,
+    detail: q.item.detail ?? '',
+    options: q.item.options ?? [],
+    askedAt: Date.parse(q.ask?.ts ?? q.item.createdAt),
+    answeredAt: q.answered ? Date.parse(q.delivery?.ts ?? q.item.resolvedAt ?? q.item.createdAt) : null,
+    viaRequest: q.ask !== undefined && q.item.source !== 'chat',
+    skipped: q.skipped,
+  }));
 }
 
 /** A question is choice-shaped when it asks the user to pick a look: colour, palette, style, scheme, layout, theme, font ("which of" / "which one" too). */
@@ -445,7 +476,7 @@ function topicCriterion(qs: Q[]): CriterionResult {
 /** Two question titles that ask the same thing (the overlap of their content words). */
 export const SAME_QUESTION = 0.6;
 
-interface AskedQuestion {
+export interface AskedQuestion {
   title: string;
   askedAt: number;
   /** When the answer reached the agent; null while unanswered and for a skipped question (a re-ask after a skip is skip-no-reask's business, not folded here). */
