@@ -82,7 +82,13 @@ describe('console-mcp tools', () => {
     const spawn = TOOLS.find((t) => t.name === 'spawn')!;
     expect(spawn.inputSchema.required).toEqual(['name', 'task']);
     expect((spawn.inputSchema.properties as Record<string, { enum?: string[] }>).model!.enum).toEqual(['haiku', 'sonnet']);
-    expect(JSON.stringify(spawn).length).toBeLessThan(420); // the cost of one more tool in every top-level agent's context
+    // The brief hint (docs/workers-spec.md) lives in the schema: the full brief, then the follow-up pointer. Cost: a few dozen tokens in every top-level agent's context.
+    const task = (spawn.inputSchema.properties as Record<string, { description?: string }>).task!.description!;
+    expect(task).toBe(
+      'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
+    );
+    expect(spawn.description).toBe('Start a worker on a full brief.');
+    expect(JSON.stringify(spawn).length).toBeLessThan(500);
     const c = await fakeConsole(() => ({ json: { text: 'Started a. Its result will arrive as a message "[result from a]".' } }));
     closers.push(c.close);
     const client = await connect(c.url);
@@ -98,7 +104,7 @@ describe('console-mcp tools', () => {
       for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
     }
     // Rough budget guard (about 4 characters per token): the six agent tools stay under 425 tokens of JSON (was 330 for five, before `spawn`).
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(1700);
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(1850); // was 1700 before the spawn brief hint
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
     // (was 230; the outcome's "1-2 short sentences" hint adds about 37 characters, round 5: 3 Sonnet runs sent unparseable JSON for a long outcome.)

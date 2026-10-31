@@ -227,6 +227,15 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       ALTER TABLE inbox_items ADD COLUMN source TEXT;
     `,
   },
+  {
+    id: 11,
+    name: 'worker-reports',
+    // docs/workers-spec.md. reports: how many results a worker has delivered to its parent. result_sent now means "nothing owed":
+    // 0 while the worker has a task or follow-up whose result is still to come, 1 once that result was delivered.
+    sql: `
+      ALTER TABLE agents ADD COLUMN reports INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export interface AgentRow {
@@ -236,8 +245,10 @@ export interface AgentRow {
   state: AgentState;
   error: string | null;
   createdAt: string;
-  /** Subagents only: the first turn was already reported to the parent. */
+  /** Workers only: false while a task or follow-up is waiting for its result to be delivered to the parent. */
   resultSent: boolean;
+  /** Workers only: results delivered to the parent so far. */
+  reports: number;
 }
 
 export interface SessionRow {
@@ -365,9 +376,14 @@ export class Store {
     );
   }
 
-  /** A subagent's first turn has been reported to its parent. */
+  /** A worker's current task or follow-up has been reported to its parent (true), or a new one was given to it (false). */
   setResultSent(id: string, sent: boolean): void {
     this.run('UPDATE agents SET result_sent = ? WHERE id = ?', sent ? 1 : 0, id);
+  }
+
+  /** The number of results a worker has delivered to its parent. */
+  setReports(id: string, reports: number): void {
+    this.run('UPDATE agents SET reports = ? WHERE id = ?', reports, id);
   }
 
   /** Hides the agent (deleting archives it: all its rows stay). */
@@ -752,6 +768,7 @@ function toAgentRow(r: Row): AgentRow {
     error: r.error === null ? null : String(r.error),
     createdAt: String(r.created_at),
     resultSent: Number(r.result_sent ?? 0) === 1,
+    reports: Number(r.reports ?? 0),
   };
 }
 

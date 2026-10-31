@@ -14,6 +14,7 @@ import {
   type PermissionMode,
   type ServerMessage,
   type SpawnModel,
+  DEFAULT_SPAWN_MODEL,
   SPAWN_MODELS,
 } from '@console/shared';
 import { neutralizeResultText } from '../agent/subagent.js';
@@ -46,8 +47,10 @@ export interface ConsoleAgents {
   requestFinish?(id: string, input: { outcome: string; decisions: string[] }): void;
   /** Creates a subagent of `parentId` and sends it its task (docs/subagents-spec.md). Throws an ApiError with a short message when it cannot. */
   spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel }): AgentSummary;
-  /** Names of the agent's subagents that have not reported yet (still working, or queued for a slot). */
+  /** Names of the agent's workers that are mid-turn (working on the task or a follow-up, or queued for a slot). Idle workers that reported are not listed. */
   runningSubagents?(parentId: string): string[];
+  /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
+  retireWorkers?(parentId: string): Promise<string[]>;
 }
 
 export interface ConsoleServiceOptions {
@@ -283,8 +286,11 @@ export class ConsoleService {
     if (this.isFinished(recipient.id)) return `error: ${recipient.name} has finished`;
     const verdict = this.guard.attempt(sender.id, recipient.id);
     if (!verdict.ok) return this.refuse(sender, recipient, verdict.reason);
+    // A parent's follow-up to its own worker is a plain user message (more work on the same task); everything else carries the sender's name.
+    const toWorker = this.agentList().some((a) => a.config.id === recipient.id && a.config.spawnedBy === sender.id);
+    const body = neutralizeResultText(clip(text, MAX_MESSAGE));
     try {
-      this.agents.sendMessage(recipient.id, formatAgentMessage(sender.name, neutralizeResultText(clip(text, MAX_MESSAGE))), { automated: true });
+      this.agents.sendMessage(recipient.id, toWorker ? body : formatAgentMessage(sender.name, body), { automated: true });
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -297,7 +303,7 @@ export class ConsoleService {
   // ---- spawn ----
 
   /**
-   * The `spawn` tool: a top-level agent starts a subagent and goes on (or ends its turn). Returns the one line the agent sees.
+   * The `spawn` tool: a top-level agent starts a worker on a full brief and goes on (or ends its turn); the worker's report arrives later and it can be sent follow-ups with `message`. Returns the one line the agent sees.
    * The manager does the work (name, config, first message); its short refusals ("6 subagents are already running") come back as text.
    */
   spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown }): string {
@@ -305,7 +311,7 @@ export class ConsoleService {
     if (this.isSubagent(agentId)) return 'error: subagents cannot spawn';
     const task = str(input.task)?.trim();
     if (!task) return 'error: task is required';
-    const model = input.model === undefined || input.model === null || input.model === '' ? 'haiku' : input.model;
+    const model = input.model === undefined || input.model === null || input.model === '' ? DEFAULT_SPAWN_MODEL : input.model;
     if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(SPAWN_MODELS, model)) return `error: model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`;
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
     try {
@@ -336,7 +342,7 @@ export class ConsoleService {
    */
   finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string {
     this.mustAgent(agentId);
-    if (this.isSubagent(agentId)) return 'error: subagents finish on their own once their reply is delivered';
+    if (this.isSubagent(agentId)) return 'error: workers do not finish themselves: your parent retires you when it finishes';
     const outcome = str(input.outcome)?.trim();
     if (!outcome) return 'error: outcome is required';
     let decisions: string[] = [];
@@ -357,6 +363,8 @@ export class ConsoleService {
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
+    // Accepted: its idle workers (all of them, the guard above saw none mid-turn) go to the shelf with their last report.
+    void this.agents.retireWorkers?.(agentId)?.catch((err) => this.log(`could not retire the workers of ${agentId}: ${err instanceof Error ? err.message : String(err)}`));
     this.expireChatCards(agentId);
     // Only after finish was accepted, so a refusal never changes the plan. Goes through `milestones` for the same progress update and journal line.
     if (m && openCount > 0) this.updateMilestones(agentId, { completed: m.items.length }, true);
