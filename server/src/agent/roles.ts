@@ -15,7 +15,7 @@ export const ROLE_PROMPTS: Partial<Record<AgentRole, string>> = {
 
 /** Model and sprite a new agent of each role starts with. */
 export const ROLE_DEFAULTS: Record<AgentRole, { model: string; sprite: string }> = {
-  orchestrator: { model: 'claude-opus-5-5', sprite: 'wizard' },
+  orchestrator: { model: 'claude-sonnet-5-5', sprite: 'wizard' },
   worker: { model: 'claude-sonnet-5-5', sprite: 'knight' },
   reviewer: { model: 'claude-sonnet-5-5', sprite: 'sage' },
   none: { model: 'claude-sonnet-5-5', sprite: 'knight' },
