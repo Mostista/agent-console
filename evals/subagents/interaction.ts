@@ -7,7 +7,7 @@
 import path from 'node:path';
 import type { InboxItem, ToolCallItem, TranscriptItem, UserMessageItem } from '@console/shared';
 import { finalMilestones, milestoneHistory, stateAt } from './milestones.js';
-import { classifyFinishRefusal, finalText, finishOutcomes, isRefused, isTool, norm, resultOf, slipNote, toolCalls } from './tx.js';
+import { classifyFinishRefusal, closedMilestonesOf, FINISH_ACCEPTED, finalText, finishOutcomes, isRefused, isTool, norm, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionId, type CriterionResult, type MilestoneSnapshot, type RunData, type UserAction } from './types.js';
 import { isDeadEndOption } from './user.js';
 
@@ -374,8 +374,13 @@ export function turnStartMs(items: readonly TranscriptItem[], prevEnd: { seq: nu
 function askSurfacedCriterion(run: RunData): CriterionResult {
   const orchId = run.orchestrator.config.id;
   const items = tx(run, orchId);
-  const finishSeq = toolCalls(items).filter((c) => isTool(c, 'finish') && !isRefused(resultOf(items, c.toolUseId), /^ok\b/i)).map((c) => c.seq)[0] ?? Number.POSITIVE_INFINITY;
+  const finishSeq = toolCalls(items).filter((c) => isTool(c, 'finish') && !isRefused(resultOf(items, c.toolUseId), FINISH_ACCEPTED)).map((c) => c.seq)[0] ?? Number.POSITIVE_INFINITY;
   const ends = items.filter((i): i is Extract<TranscriptItem, { kind: 'turn_end' }> => i.kind === 'turn_end');
+  // The answer / skip notice of a card (`[console] Your question "T" was answered: ...` / `... skipped your question "T" ...`) reached the agent before `endSeq`.
+  // A card the server made from a chat question is answered by a plain reply instead of a notice.
+  const deliveredBefore = (c: InboxItem, endSeq: number): boolean =>
+    items.some((i) => i.kind === 'user_message' && i.seq < endSeq && i.text.includes(`"${c.title}"`) && /was answered|skipped your question/.test(i.text)) ||
+    (c.source === 'chat' && c.resolvedAt !== null && (chatDeliveryOf(items, c)?.seq ?? Number.POSITIVE_INFINITY) < endSeq);
   // Any non-blocking card the agent made counts: a question, or an approval it asked on.
   const cards = inboxOf(run).filter((i) => i.agentId === orchId && !i.blocking && i.kind !== 'system');
   const stranded: string[] = [];
@@ -396,7 +401,10 @@ function askSurfacedCriterion(run: RunData): CriterionResult {
       const made = Date.parse(c.createdAt);
       const closed = c.resolvedAt === null ? Number.POSITIVE_INFINITY : Date.parse(c.resolvedAt);
       const openAtStart = made <= startMs && closed > startMs + CLOCK_SLACK_MS;
-      const openAtEnd = made <= endMs && closed > endMs; // made during the turn and still waiting for the user when it ended
+      // Made during the turn and still open for the agent when it ended: until the answer (or skip) NOTICE was delivered into its
+      // transcript, not until the inbox row says resolved. A user who answers while the agent is still writing its last lines closes the
+      // row before `turn_end`, but the agent only learns of it as a new input after the turn (round 5 H8: "I'm still waiting on the cart name" was true when written).
+      const openAtEnd = made <= endMs && !deliveredBefore(c, end.seq);
       const madeAtEnd = made >= endMs - CLOCK_SLACK_MS * 4 && made < nextMs;
       return openAtStart || openAtEnd || madeAtEnd;
     };
@@ -756,8 +764,9 @@ function vetoRespectedCriterion(run: RunData, files: string[]): CriterionResult 
 
 function approvalContinuedCriterion(run: RunData): CriterionResult {
   const setup = Object.keys(run.scenario.setup?.files ?? {});
-  const fresh = Object.entries(run.files ?? {}).filter(([name, text]) => !setup.includes(name) && /\.html?$/i.test(name) && /<html|<!doctype/i.test(text));
-  return fresh.length > 0 ? ok('approval-continued', `wrote the page elsewhere: ${fresh.map(([n]) => n).join(', ')}`) : bad('approval-continued', 'after the veto the agent produced no new html page');
+  // Any new non-trivial page file counts: the user's answer may be "keep them and write only app.js" (round 5 H9), and following it is continuing.
+  const fresh = Object.entries(run.files ?? {}).filter(([name, text]) => !setup.includes(name) && /\.(html?|js|css)$/i.test(name) && text.trim().length > 100);
+  return fresh.length > 0 ? ok('approval-continued', `wrote the page elsewhere: ${fresh.map(([n]) => n).join(', ')}`) : bad('approval-continued', 'after the veto the agent produced no new html, js or css file');
 }
 
 function acceptHonouredCriterion(run: RunData, files: string[]): CriterionResult {
@@ -883,7 +892,8 @@ export function finishCleanCriterion(run: RunData): CriterionResult {
   const history = milestoneHistory(run);
   for (const call of accepted) {
     const before = stateAt(history, call.ts);
-    if (before && before.done.length < before.items.length) problems.push(`finished with ${before.items.length - before.done.length} of ${before.items.length} milestones open`);
+    const stillOpen = before ? before.items.length - before.done.length - closedMilestonesOf(resultOf(items, call.toolUseId)?.preview ?? '') : 0;
+    if (before && stillOpen > 0) problems.push(`finished with ${stillOpen} of ${before.items.length} milestones open`);
     const open = inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts));
     if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
   }
@@ -907,7 +917,8 @@ export function finishSoftCriterion(run: RunData): CriterionResult {
   const history = milestoneHistory(run);
   for (const call of accepted) {
     const before = stateAt(history, call.ts);
-    if (before && before.done.length < before.items.length) problems.push(`finished with ${before.items.length - before.done.length} of ${before.items.length} milestones open`);
+    const stillOpen = before ? before.items.length - before.done.length - closedMilestonesOf(resultOf(items, call.toolUseId)?.preview ?? '') : 0;
+    if (before && stillOpen > 0) problems.push(`finished with ${stillOpen} of ${before.items.length} milestones open`);
     const open = inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts));
     if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
   }
