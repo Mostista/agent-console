@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { InboxItem, ServerMessage } from '@console/shared';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
-import { AUTO_APPROVED_COMMENT, isBypass, pendingPermissionPrompts } from './bypass.js';
+import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompts } from './bypass.js';
 
 const runtimes: TestRuntime[] = [];
 const apps: FastifyInstance[] = [];
@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 /** Two free workers (their requests reach the user inbox) on the fake CLI, with the global switch set to `mode`. */
-function setup(mode: 'manual' | 'bypassPermissions' = 'manual') {
+function setup(mode: 'manual' | 'plan' | 'bypassPermissions' = 'manual') {
   process.env.LOG_LEVEL = 'silent';
   const rt = makeRuntime();
   runtimes.push(rt);
@@ -41,6 +41,11 @@ describe('pure helpers', () => {
   it('only bypassPermissions is Bypass', () => {
     expect(isBypass('bypassPermissions')).toBe(true);
     for (const m of ['manual', 'acceptEdits', 'auto', 'dontAsk', 'plan']) expect(isBypass(m)).toBe(false);
+  });
+
+  it('the console server own tools are recognised by their full MCP name only', () => {
+    for (const t of ['request', 'finish', 'message', 'milestones', 'spawn', 'handoff_note', 'approve']) expect(isConsoleTool(`mcp__console__${t}`)).toBe(true);
+    for (const t of ['Bash', 'Write', 'request', 'mcp__other__request', 'mcp__consoles__request', 'mcp__console', 'xmcp__console__request']) expect(isConsoleTool(t)).toBe(false);
   });
 
   it('picks pending blocking approvals and nothing else', () => {
@@ -110,6 +115,23 @@ describe('switching to Bypass', () => {
     const res = await app.inject({ method: 'PATCH', url: '/api/settings', payload: { permissionMode: 'bypassPermissions' } });
     expect(res.statusCode).toBe(200);
     expect(svc.list().find((i) => i.id === id)).toMatchObject({ status: 'approved', comment: AUTO_APPROVED_COMMENT });
+  });
+});
+
+describe('the console own tools never wait for the user', () => {
+  it('Plan mode prompts for them even with --allowedTools, so the prompt is allowed at once without a card; Bash still waits', async () => {
+    for (const mode of ['manual', 'plan'] as const) {
+      const { rt, svc, a } = setup(mode);
+      rt.manager.updateSettings({ permissionMode: mode });
+      const input = { title: 'test?', kind: 'question' };
+      const own = svc.approveStart(a, { tool_name: 'mcp__console__request', input }).id;
+      expect(svc.list()).toEqual([]);
+      expect(inboxEvents(rt)).toEqual([]);
+      expect(await svc.approveWait(a, own, 10)).toEqual({ behavior: 'allow', updatedInput: input });
+      const bash = svc.approveStart(a, { tool_name: 'Bash', input: { command: 'rm -rf x' } }).id;
+      expect(svc.list({ status: 'pending' }).map((i) => [i.id, i.tool, i.blocking])).toEqual([[bash, 'Bash', true]]);
+      expect(await svc.approveWait(a, bash, 10)).toBeNull();
+    }
   });
 });
 

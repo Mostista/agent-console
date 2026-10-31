@@ -2,38 +2,12 @@
  * Calls for finishing, reviving and clearing the Completed shelf (routes in shared/src/graph.ts). Same per-run UI secret
  * handling as api.ts: fetched once from the web origin, kept in memory, fetched again when the server restarted.
  */
-import type { AgentSummary, ApiErrorBody, FinishAgentRequest, SessionResponse } from '@console/shared';
+import type { AgentSummary, ApiErrorBody, FinishAgentRequest } from '@console/shared';
 import { USER_SECRET_HEADER } from '@console/shared';
-import { ApiRequestError } from './api';
+import { ApiRequestError, isStaleSecret, sessionSecret } from './session';
 
-let secret: Promise<string> | null = null;
-
-async function fetchSecret(): Promise<string> {
-  let res: Response;
-  try {
-    res = await fetch('/api/session');
-  } catch {
-    throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
-  }
-  if (!res.ok) throw new ApiRequestError('The server did not give this page a session. Reload the page.', res.status, 'no_session');
-  return ((await res.json()) as SessionResponse).secret;
-}
-
-function sessionSecret(refresh = false): Promise<string> {
-  if (refresh || secret === null) {
-    const p = fetchSecret();
-    secret = p;
-    p.catch(() => {
-      if (secret === p) secret = null;
-    });
-  }
-  return secret;
-}
-
-/** For tests: forget the cached secret. */
-export function resetShelfSecret(): void {
-  secret = null;
-}
+/** For tests. */
+export { resetSessionSecret as resetShelfSecret } from './session';
 
 async function post<T>(url: string, body?: unknown, retried = false): Promise<T> {
   const headers: Record<string, string> = { [USER_SECRET_HEADER]: await sessionSecret(retried) };
@@ -48,15 +22,7 @@ async function post<T>(url: string, body?: unknown, retried = false): Promise<T>
   } catch {
     throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
   }
-  if (res.status === 401 && !retried) {
-    let code = '';
-    try {
-      code = ((await res.clone().json()) as ApiErrorBody).error.code;
-    } catch {
-      /* not our error shape */
-    }
-    if (code === 'bad_secret') return post<T>(url, body, true);
-  }
+  if (isStaleSecret(res.status) && !retried) return post<T>(url, body, true);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     let code = 'http';

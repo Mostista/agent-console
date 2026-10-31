@@ -24,7 +24,9 @@ import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode
  *
  * `--permission-mode` non-bypass values need a permission prompt tool: the manager passes
  * `--permission-prompt-tool mcp__console__approve` (console-mcp) then, plus `--allowedTools mcp__console` so the console's own
- * tools never prompt. `--mcp-config` carries the per-agent console server (docs: headless / cli-reference).
+ * tools never prompt. That rule (a server-level name; `mcp__console__*` behaves the same) works in every mode EXCEPT `plan`,
+ * where the CLI asks for every non-read-only MCP tool whatever the allow rules say (verified live, CLI 2.1.285); there the
+ * server's approve handler allows console tools itself (console/service.ts approveStart). `--mcp-config` carries the per-agent console server (docs: headless / cli-reference).
  */
 
 /**
