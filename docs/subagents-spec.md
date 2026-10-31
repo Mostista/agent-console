@@ -27,7 +27,7 @@ Must stay short and Claude-like. Drafts to evaluate (the eval harness picks the 
 - finish rules (below).
 
 ## Finishing (fixes the "sent the plan then offed himself" bug)
-- `finish` (top-level agents only) is **refused** by the server while any of the agent's milestones are open, or while any of its subagents are still running. The refusal is one short line saying what is open.
+- `finish` (top-level agents only) is **refused** by the server while any of the agent's milestones are open, while any of its subagents are still running, or while it has its own question or approval unanswered in the inbox (cards the console made from its chat messages do not count). The refusal is one short line saying what is open.
 - Subagents never call `finish`; they are finished automatically after their result.
 - A Stop hook (enforcement layer 2) is NOT part of this round unless the evals show the prompt + tool guards are not enough.
 

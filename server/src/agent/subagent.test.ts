@@ -117,6 +117,15 @@ describe('the protocol note', () => {
     expect(PROTOCOL_NOTE).toMatch(/Do not answer until you have them all/);
   });
 
+  it('tells agents to ask with `request` (one decision, options, never in chat), to ask when they would invent, and never to finish with a question open', () => {
+    expect(PROTOCOL_NOTE).toMatch(/`milestones` sets 3-5 milestones/);
+    expect(PROTOCOL_NOTE).toMatch(/`completed: n` = how many are finished, counting from the first/);
+    expect(PROTOCOL_NOTE).toMatch(/call `request` \(kind question, one decision per request, 2-5 options\), never a plain chat message/);
+    expect(PROTOCOL_NOTE).toMatch(/if a name, colour or content is missing and you would invent it, ask/);
+    expect(PROTOCOL_NOTE).toMatch(/Never `finish` with a question open/);
+    expect(PROTOCOL_NOTE).not.toMatch(/done/i);
+  });
+
   it('can be replaced by a variant file for eval runs only, read once and never silently ignored', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-variant-'));
     try {

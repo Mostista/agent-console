@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   displayLongInput,
+  REPLIED_IN_CHAT,
   formatAgentMessage,
   formatRoutedRequest,
   type AgentSummary,
@@ -16,7 +17,8 @@ import {
   SPAWN_MODELS,
 } from '@console/shared';
 import { neutralizeResultText } from '../agent/subagent.js';
-import { cleanAnswer, formatRequestOutcome, parseOptions } from './question.js';
+import { detectChatQuestion } from './chat-question.js';
+import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } from './question.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
@@ -197,7 +199,7 @@ export class ConsoleService {
     for (const i of res.milestones.done) {
       if (!before.has(i)) this.journal.event(agentId, 'milestone', `Reached milestone ${i + 1} of ${res.milestones.items.length}: ${res.milestones.items[i]}`);
     }
-    return `ok ${milestoneProgress(res.milestones)}${res.warning ? ` (warning: ${res.warning})` : ''}`;
+    return `ok ${milestoneProgress(res.milestones)}`;
   }
 
   // ---- request ----
@@ -344,6 +346,7 @@ export class ConsoleService {
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
+    this.expireChatCards(agentId);
     return 'ok: you are finished. Reply with one short closing line.';
   }
 
@@ -468,7 +471,7 @@ export class ConsoleService {
 
     this.guard.noteUserMessage(item.agentId);
     this.forgetNotes(item.agentId);
-    const delivered = this.deliver(item.agentId, formatRequestOutcome(item, decision === 'accept', answer, note));
+    const delivered = this.deliver(item.agentId, this.outcomeText(item, decision === 'accept', answer, note));
     if (!delivered) this.store.setDeliveryFailed(id, true);
     const updated = this.store.getInboxItem(id)!;
     this.emit(updated);
@@ -481,7 +484,7 @@ export class ConsoleService {
     if (!item) throw notFound(`inbox item ${id}`);
     if (item.blocking || (item.status !== 'accepted' && item.status !== 'vetoed')) throw badRequest('only an answered request can be delivered again');
     if (!item.deliveryFailed) throw new ApiError(409, 'not_failed', 'this answer was already delivered');
-    if (this.deliver(item.agentId, formatRequestOutcome(item, item.status === 'accepted', item.answer ?? null, item.comment))) {
+    if (this.deliver(item.agentId, this.outcomeText(item, item.status === 'accepted', item.answer ?? null, item.comment))) {
       this.store.setDeliveryFailed(id, false);
     }
     const updated = this.store.getInboxItem(id)!;
@@ -549,6 +552,46 @@ export class ConsoleService {
   noteUserMessage(agentId: string): void {
     this.guard.noteUserMessage(agentId);
     this.forgetNotes(agentId);
+    // A question card made from the agent's chat message is answered by the user simply writing back.
+    for (const item of this.pendingChatCards(agentId)) {
+      if (this.store.resolveInboxItem(item.id, 'accepted', null, this.iso(), REPLIED_IN_CHAT)) this.emit(this.store.getInboxItem(item.id)!);
+    }
+  }
+
+  /**
+   * ConsoleHooks: a top-level agent's turn ended and nothing else is queued for it; `text` is its final message. When that message
+   * asks the user something (detectChatQuestion) and the agent has no question or approval of its own waiting, a normal question
+   * card is made from it (source 'chat'), so the question is in the inbox even though the agent only chatted. Returns the card.
+   */
+  onAgentIdle(agentId: string, text: string): InboxItem | null {
+    const agent = this.agentList().find((a) => a.config.id === agentId);
+    if (!agent || agent.finished != null || agent.config.spawnedBy != null) return null;
+    if (this.openRequests(agentId).length > 0) return null;
+    const q = detectChatQuestion(text);
+    if (!q) return null;
+    const item: InboxItem = {
+      id: shortId(),
+      agentId,
+      kind: 'question',
+      title: clip(q.title, MAX_TITLE),
+      detail: q.detail ? clip(q.detail, MAX_DETAIL) : null,
+      tool: null,
+      status: 'pending',
+      comment: null,
+      createdAt: this.iso(),
+      resolvedAt: null,
+      blocking: false,
+      agentSays: null,
+      longInput: false,
+      deliveryFailed: false,
+      options: q.options,
+      answer: null,
+      source: 'chat',
+    };
+    this.store.insertInboxItem(item);
+    this.emit(item);
+    this.journal.event(agentId, 'request', `Asked you: ${item.title}`);
+    return item;
   }
 
   // ---- internals ----
@@ -628,14 +671,42 @@ export class ConsoleService {
       const open = m.items.filter((_, i) => !m.done.includes(i));
       if (open.length > 0) {
         const shown = open.slice(0, 3).map((s) => `"${clip(s, 40)}"`).join(', ');
-        parts.push(`${open.length} milestone${open.length === 1 ? '' : 's'} still open (${shown}${open.length > 3 ? ', ...' : ''}): mark ${open.length === 1 ? 'it' : 'them'} done first.`);
+        parts.push(`${open.length} milestone${open.length === 1 ? '' : 's'} still open (${shown}${open.length > 3 ? ', ...' : ''}): finish ${open.length === 1 ? 'it' : 'them'}, then set completed: ${m.items.length}.`);
       }
+    }
+    // A question the user has not answered: finishing would throw the answer away (chat-made cards resolve themselves, so they do not count).
+    const asked = this.openRequests(agentId).filter((i) => i.source !== 'chat');
+    if (asked.length > 0) {
+      parts.push(`${asked.length === 1 ? `your question "${clip(asked[0]!.title, 60)}" is` : `${asked.length} of your questions are`} still unanswered: end your turn and wait for the reply.`);
     }
     const running = this.agents.runningSubagents?.(agentId) ?? [];
     if (running.length > 0) {
       parts.push(`${running.length} subagent${running.length === 1 ? ' is' : 's are'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}): end your turn and wait for ${running.length === 1 ? 'its result' : 'their results'}.`);
     }
     return parts.length > 0 ? parts.join(' ') : null;
+  }
+
+  /** The agent's own questions and approvals still waiting for the user (the `request` tool and chat-made cards; not permission prompts or suggestions). */
+  private openRequests(agentId: string): InboxItem[] {
+    return this.store.listInboxItems({ status: 'pending', agentId }).filter((i) => !i.blocking && (i.kind === 'question' || i.kind === 'approval'));
+  }
+
+  private pendingChatCards(agentId: string): InboxItem[] {
+    return this.openRequests(agentId).filter((i) => i.source === 'chat');
+  }
+
+  /** The agent finished: a question it only asked in chat has nobody left to answer it. */
+  private expireChatCards(agentId: string): void {
+    for (const item of this.pendingChatCards(agentId)) {
+      if (this.store.resolveInboxItem(item.id, 'expired', null, this.iso())) this.emit(this.store.getInboxItem(item.id)!);
+    }
+  }
+
+  /** What the agent is told when the user handles a card: a plain reply for a chat-made question, the `[console]` line otherwise. */
+  private outcomeText(item: InboxItem, accepted: boolean, answer: string | null, comment: string | null): string {
+    if (item.source !== 'chat') return formatRequestOutcome(item, accepted, answer, comment);
+    const state = this.agentList().find((a) => a.config.id === item.agentId)?.status.state;
+    return formatChatAnswer(item, accepted, answer, comment, state === 'working' || state === 'starting');
   }
 
   private isFinished(id: string): boolean {

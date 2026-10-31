@@ -20,65 +20,79 @@ describe('applyMilestones', () => {
     expect(applyMilestones(null, { set: 'abc' })).toMatchObject({ ok: false });
   });
 
-  it('done marks one item and moves the marker on', () => {
+  it('completed is a count: the first n are done and the next open item becomes current', () => {
     const start = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
-    const one = ok(applyMilestones(start, { done: 0 }));
+    const one = ok(applyMilestones(start, { completed: 1 }));
     expect(one).toMatchObject({ done: [0], current: 1 });
-    const two = ok(applyMilestones(one, { done: 1 }));
-    expect(two).toMatchObject({ done: [0, 1], current: 2 });
+    const three = ok(applyMilestones(one, { completed: 3 }));
+    expect(three).toMatchObject({ done: [0, 1, 2], current: 3 });
   });
 
-  it('finishing the last open item leaves no current marker', () => {
+  it('completed equal to the item count means all done and no current marker', () => {
     let m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    for (const i of [0, 1, 2]) m = ok(applyMilestones(m, { done: i }));
+    m = ok(applyMilestones(m, { completed: 3 }));
     expect(m).toEqual({ items: ['a', 'b', 'c'], done: [0, 1, 2], current: null });
   });
 
-  it('done is cumulative: done N marks 0..N, the next open item becomes current; repeating or going back changes nothing', () => {
+  it('completed sets the progress: repeating changes nothing, 0 clears it, a lower count goes back', () => {
     let m = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
-    m = ok(applyMilestones(m, { done: 2 }));
-    expect(m).toMatchObject({ done: [0, 1, 2], current: 3 });
-    expect(ok(applyMilestones(m, { done: 0 }))).toEqual(m);
-    expect(ok(applyMilestones(m, { done: 2 }))).toEqual(m);
+    m = ok(applyMilestones(m, { completed: 2 }));
+    expect(m).toMatchObject({ done: [0, 1], current: 2 });
+    expect(ok(applyMilestones(m, { completed: 2 }))).toEqual(m);
+    expect(ok(applyMilestones(m, { completed: 1 }))).toMatchObject({ done: [0], current: 1 });
+    expect(ok(applyMilestones(m, { completed: 0 }))).toEqual({ items: ['a', 'b', 'c', 'd'], done: [], current: 0 });
   });
 
-  it('the progress line names the open items', () => {
+  it('the progress line names the open items (labels, no indexes)', () => {
     let m = ok(applyMilestones(null, { set: ['plan', 'build', 'test'] }));
-    expect(milestoneProgress(m)).toBe('0/3, open: 0 plan; 1 build; 2 test');
-    m = ok(applyMilestones(m, { done: 1 }));
-    expect(milestoneProgress(m)).toBe('2/3, open: 2 test');
-    m = ok(applyMilestones(m, { done: 2 }));
+    expect(milestoneProgress(m)).toBe('0/3, open: plan; build; test');
+    m = ok(applyMilestones(m, { completed: 2 }));
+    expect(milestoneProgress(m)).toBe('2/3, open: test');
+    m = ok(applyMilestones(m, { completed: 3 }));
     expect(milestoneProgress(m)).toBe('3/3, all done');
   });
 
-  it('current moves the marker; set + done + current work in one call', () => {
-    const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'], done: 0, current: 2 }));
+  it('set + completed work in one call', () => {
+    const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'], completed: 1 }));
+    expect(m).toEqual({ items: ['a', 'b', 'c'], done: [0], current: 1 });
+  });
+
+  it('current (an index, not in the tool schema) still moves the marker', () => {
+    const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'], completed: 1, current: 2 }));
     expect(m).toEqual({ items: ['a', 'b', 'c'], done: [0], current: 2 });
   });
 
-  it('rejects bad indexes and calls without a list', () => {
+  it('a count sent as text ("2") is accepted (live Haiku does that); other text is refused', () => {
     const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    expect(applyMilestones(m, { done: 4 })).toMatchObject({ ok: false, error: expect.stringContaining('indexes start at 0') });
-    expect(applyMilestones(m, { done: -1 })).toMatchObject({ ok: false });
+    expect(ok(applyMilestones(m, { completed: '2' }))).toMatchObject({ done: [0, 1], current: 2 });
+    expect(ok(applyMilestones(m, { completed: ' 1 ' }))).toMatchObject({ done: [0] });
+    expect(applyMilestones(m, { completed: 'two' })).toMatchObject({ ok: false });
+    expect(applyMilestones(m, { completed: '"1"' })).toMatchObject({ ok: false });
+    expect(applyMilestones(m, { completed: '9' })).toMatchObject({ ok: false });
+  });
+
+  it('out-of-range or non-integer completed is an explicit error: nothing is clamped or applied', () => {
+    const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
+    expect(applyMilestones(m, { completed: 4 })).toEqual({
+      ok: false,
+      error: 'completed must be a whole number from 0 to 3 (how many of your 3 milestones are finished, counting from the first)',
+    });
+    expect(applyMilestones(m, { completed: -1 })).toMatchObject({ ok: false });
+    expect(applyMilestones(m, { completed: 1.5 })).toMatchObject({ ok: false });
+    expect(applyMilestones(m, { completed: true })).toMatchObject({ ok: false });
     expect(applyMilestones(m, { current: 1.5 })).toMatchObject({ ok: false });
-    expect(applyMilestones(null, { done: 0 })).toMatchObject({ ok: false, error: expect.stringContaining('set first') });
+    expect(applyMilestones(null, { completed: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('set first') });
     expect(applyMilestones(m, {})).toMatchObject({ ok: false });
   });
 
-  it('clamps done equal to the count (1-based by mistake) to the last index, with a warning', () => {
-    let m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    m = ok(applyMilestones(m, { done: 0 }));
-    const res = applyMilestones(m, { done: 3 });
-    expect(res.ok && res.milestones).toEqual({ items: ['a', 'b', 'c'], done: [0, 1, 2], current: null });
-    expect(res.ok && res.warning).toMatch(/indexes start at 0.*marked 2/);
-    // a normal call has no warning
-    const fine = applyMilestones(m, { done: 1 });
-    expect(fine.ok && fine.warning).toBeUndefined();
+  it('the old done argument is refused with a pointer to completed', () => {
+    const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
+    expect(applyMilestones(m, { done: 1 })).toEqual({ ok: false, error: 'use completed: <how many milestones are finished, counting from the first>' });
   });
 
   it('a new set clears earlier progress', () => {
     let m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    m = ok(applyMilestones(m, { done: 0 }));
+    m = ok(applyMilestones(m, { completed: 1 }));
     expect(ok(applyMilestones(m, { set: ['x', 'y', 'z'] }))).toEqual({ items: ['x', 'y', 'z'], done: [], current: 0 });
   });
 });

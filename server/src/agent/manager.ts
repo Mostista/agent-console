@@ -99,6 +99,8 @@ export interface ConsoleHooks {
   onBypassEnabled(): void;
   /** A quiet, already-handled note in the user's inbox history (e.g. a subagent's result that had nowhere to go). */
   systemNote(agentId: string, title: string, detail: string): void;
+  /** A top-level agent's turn ended with nothing else queued for it; `text` is its final message (the console may turn a question in it into an inbox card). */
+  onAgentIdle?(agentId: string, text: string): void;
 }
 
 /** Tool that answers permission prompts when the global mode is not bypassPermissions. */
@@ -162,6 +164,8 @@ interface Runtime {
    * subagent that is mid-turn look outdated (that would hold its messages until the turn ends).
    */
   parentName: string | null;
+  /** Final text of the turn that just ended, kept until the process reports it is idle (nothing else queued). Null when the turn does not count (error, finish, subagent). */
+  turnTail: string | null;
 }
 
 interface PendingMessage extends Outgoing {
@@ -239,6 +243,7 @@ export class AgentManager {
         pendingFinish: null,
         awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
         parentName: null,
+        turnTail: null,
       });
     }
 
@@ -394,6 +399,7 @@ export class AgentManager {
       pendingFinish: null,
       awaitingResult: config.spawnedBy != null,
       parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
+      turnTail: null,
     };
     if (rt.paused) this.pausedByAll.add(config.id);
     this.runtimes.set(config.id, rt);
@@ -1174,7 +1180,21 @@ export class AgentManager {
       if (status === 'waiting') {
         this.flushDeferred(rt);
         this.drain();
+        this.announceIdle(rt);
       }
+    }
+  }
+
+  /** The agent is idle after a turn (no message waiting for it): the console may turn a question in its last message into an inbox card. */
+  private announceIdle(rt: Runtime): void {
+    const text = rt.turnTail;
+    rt.turnTail = null;
+    if (!text || rt.finished || rt.pendingFinish || rt.paused) return;
+    if (rt.deferred.length > 0 || rt.held.length > 0 || this.pending.some((p) => p.agentId === rt.config.id)) return; // something else is about to reach the agent
+    try {
+      this.consoleHooks?.onAgentIdle?.(rt.config.id, text);
+    } catch (err) {
+      this.log(`[${rt.config.name}] chat question card failed: ${errText(err)}`);
     }
   }
 
@@ -1248,6 +1268,11 @@ export class AgentManager {
     if (out.rateLimit) this.updateWindows(agentId, out.rateLimit.fiveHour, out.rateLimit.sevenDay);
     if (changed) this.emitAgent(rt);
     if (out.turnEnded || out.rateLimit) this.emitUsage();
+    if (out.turnEnded) {
+      // Remember what the turn said; announceIdle hands it to the console once the process reports nothing else is queued.
+      const counts = !out.turnEnded.isError && !rt.pendingFinish && !rt.awaitingResult && rt.config.spawnedBy == null && !rt.finished;
+      rt.turnTail = counts ? out.turnEnded.resultText.trim() || (this.lastAssistantText(agentId) ?? '').trim() : null;
+    }
     if (out.turnEnded && rt.pendingFinish) {
       // The agent called `finish` and its turn is over: stop the process (no more tokens) and move it to the shelf.
       const pending = rt.pendingFinish;
