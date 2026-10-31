@@ -156,12 +156,17 @@ export function parseUserMessage(body: unknown): { text: string; images: ImageIn
 
 export const DECISIONS: readonly InboxDecision[] = ['accept', 'veto', 'approve', 'deny'];
 
-export function parseResolve(body: unknown): { decision: InboxDecision; comment: string | null } {
+export function parseResolve(body: unknown): { decision: InboxDecision; comment: string | null; answer: string | null } {
   const b = asBody(body);
-  rejectUnknown(b, ['decision', 'comment']);
+  rejectUnknown(b, ['decision', 'comment', 'answer']);
   const decision = oneOf('decision', b.decision, DECISIONS);
   if (b.comment !== undefined && b.comment !== null && typeof b.comment !== 'string') throw badRequest('comment must be a string');
-  return { decision, comment: typeof b.comment === 'string' && b.comment.trim() !== '' ? b.comment.trim().slice(0, 2000) : null };
+  if (b.answer !== undefined && b.answer !== null && typeof b.answer !== 'string') throw badRequest('answer must be a string');
+  return {
+    decision,
+    comment: typeof b.comment === 'string' && b.comment.trim() !== '' ? b.comment.trim().slice(0, 2000) : null,
+    answer: typeof b.answer === 'string' && b.answer.trim() !== '' ? b.answer.trim() : null,
+  };
 }
 
 export function parseInboxQuery(query: unknown): { status?: InboxStatus; snapshot?: boolean } {

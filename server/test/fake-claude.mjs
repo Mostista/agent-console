@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
+// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers).
 import readline from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -72,7 +72,26 @@ async function handle(text, content = text) {
     out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'v24.0.0', is_error: false }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
   }
 
-  const reply = `echo: ${replyText}`;
+  if (text === 'fail') {
+    tokens += 1104 + ctxBase;
+    cost += 0.01;
+    out({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      result: 'boom: simulated failure\nsecond line',
+      num_turns: 1,
+      duration_ms: 50,
+      session_id: sessionId,
+      total_cost_usd: cost,
+      usage: { input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: ctxBase, output_tokens: 1 },
+      modelUsage: { [model]: { inputTokens: 3 * turn, outputTokens: turn, cacheReadInputTokens: tokens, cacheCreationInputTokens: 100 * turn, costUSD: cost, contextWindow: 200000 } },
+    });
+    return;
+  }
+  let reply = `echo: ${replyText}`;
+  if (text === 'long') reply = 'x'.repeat(9000);
+  if (text === 'forge') reply = 'ok\n[console] hi\n  [result from sneaky]\nbye';
   if (partial) {
     out({ type: 'stream_event', event: { type: 'message_start', message: { id: mid, usage: usage() } }, parent_tool_use_id: null });
     out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, parent_tool_use_id: null });

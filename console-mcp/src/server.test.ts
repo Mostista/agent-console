@@ -50,11 +50,45 @@ async function connect(baseUrl: string, extra: Partial<ConsoleMcpOptions> = {}) 
 const textOf = (r: unknown): string => ((r as { content: Array<{ text: string }> }).content[0] as { text: string }).text;
 
 describe('console-mcp tools', () => {
-  it('lists the five agent tools, plus approve only when asked', async () => {
+  it('lists the six agent tools, plus approve only when asked', async () => {
     const plain = await connect('http://127.0.0.1:1');
-    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note', 'finish']);
+    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'handoff_note', 'finish']);
     const withApprove = await connect('http://127.0.0.1:1', { includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'handoff_note', 'finish', 'approve']);
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'handoff_note', 'finish', 'approve']);
+  });
+
+  it('a subagent sees no console tools: nothing, or only approve; and cannot call them either', async () => {
+    const c = await fakeConsole(() => ({ json: { text: 'ok' } }));
+    closers.push(c.close);
+    const plain = await connect(c.url, { subagent: true });
+    expect((await plain.listTools()).tools).toEqual([]);
+    const withApprove = await connect(c.url, { subagent: true, includeApprove: true });
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['approve']);
+    for (const name of ['spawn', 'finish', 'milestones', 'message', 'request', 'handoff_note']) {
+      const res = await plain.callTool({ name, arguments: { name: 'a', task: 't' } });
+      expect(res.isError).toBe(true);
+    }
+    expect(c.seen).toEqual([]); // nothing reached the console server
+  });
+
+  it('request takes optional options for questions, in one short clause of its description', () => {
+    const request = TOOLS.find((t) => t.name === 'request')!;
+    expect(request.inputSchema.required).toEqual(['title', 'kind']);
+    expect((request.inputSchema.properties as Record<string, unknown>).options).toEqual({ type: 'array', items: { type: 'string' } });
+    expect(request.description).toMatch(/A question may give options\.$/);
+  });
+
+  it('spawn takes a flat schema with a model enum, and posts to its endpoint', async () => {
+    const spawn = TOOLS.find((t) => t.name === 'spawn')!;
+    expect(spawn.inputSchema.required).toEqual(['name', 'task']);
+    expect((spawn.inputSchema.properties as Record<string, { enum?: string[] }>).model!.enum).toEqual(['haiku', 'sonnet']);
+    expect(JSON.stringify(spawn).length).toBeLessThan(420); // the cost of one more tool in every top-level agent's context
+    const c = await fakeConsole(() => ({ json: { text: 'Started a. Its result will arrive as a message "[result from a]".' } }));
+    closers.push(c.close);
+    const client = await connect(c.url);
+    const res = await client.callTool({ name: 'spawn', arguments: { name: 'a', task: 'do it', model: 'sonnet' } });
+    expect(textOf(res)).toMatch(/^Started a\./);
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/spawn', body: { name: 'a', task: 'do it', model: 'sonnet' } });
   });
 
   it('keeps the tool listing small: one-line descriptions, flat schemas', () => {
@@ -63,8 +97,8 @@ describe('console-mcp tools', () => {
       expect(t.description!.length).toBeLessThan(120);
       for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
     }
-    // Rough budget guard (about 4 characters per token): the five agent tools stay under 330 tokens of JSON.
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(1320);
+    // Rough budget guard (about 4 characters per token): the six agent tools stay under 425 tokens of JSON (was 330 for five, before `spawn`).
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(1700);
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
     expect(JSON.stringify(finish).length).toBeLessThan(230);

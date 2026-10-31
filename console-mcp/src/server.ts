@@ -14,6 +14,8 @@ export interface ConsoleMcpOptions {
   token: string;
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
+  /** A subagent: it gets NO console tools (not even `spawn`), only `approve` when includeApprove is set. */
+  subagent?: boolean;
   fetch?: typeof fetch;
   /** Wait per long-poll request while a permission prompt is open. */
   approveWaitMs?: number;
@@ -32,10 +34,10 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'request',
-    description: 'Ask the user (or your orchestrator). Never blocks; the answer arrives later as a message. Returns an id.',
+    description: 'Ask the user (or your orchestrator); never blocks, the answer arrives later as a message. A question may give options.',
     inputSchema: {
       type: 'object',
-      properties: { title: str, detail: str, kind: { type: 'string', enum: ['approval', 'question', 'suggestion'] } },
+      properties: { title: str, detail: str, kind: { type: 'string', enum: ['approval', 'question', 'suggestion'] }, options: { type: 'array', items: str } },
       required: ['title', 'kind'],
     },
   },
@@ -43,6 +45,15 @@ export const TOOLS: Tool[] = [
     name: 'message',
     description: 'Message another agent by name or id. Who you may message is set by the user; a refusal says why.',
     inputSchema: { type: 'object', properties: { to: str, text: str }, required: ['to', 'text'] },
+  },
+  {
+    name: 'spawn',
+    description: 'Start a subagent on a self-contained task (give it everything it needs). Its final answer arrives later as a message.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: str, task: str, model: { type: 'string', enum: ['haiku', 'sonnet'] } },
+      required: ['name', 'task'],
+    },
   },
   {
     name: 'handoff_note',
@@ -67,6 +78,12 @@ type TextResult = CallToolResult;
 
 const text = (t: string, isError = false): TextResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The tools an agent sees: the console tools (top-level agents only), plus `approve` when a person answers permission prompts. */
+export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent'>): Tool[] {
+  const own = options.subagent ? [] : TOOLS;
+  return options.includeApprove ? [...own, APPROVE_TOOL] : own;
+}
 
 export function createServer(options: ConsoleMcpOptions): Server {
   const doFetch = options.fetch ?? fetch;
@@ -102,7 +119,7 @@ export function createServer(options: ConsoleMcpOptions): Server {
   }
 
   const server = new Server({ name: 'console', version: '0.1.0' }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: options.includeApprove ? [...TOOLS, APPROVE_TOOL] : TOOLS }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listedTools(options) }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
     const args = (req.params.arguments ?? {}) as Args;
@@ -111,9 +128,12 @@ export function createServer(options: ConsoleMcpOptions): Server {
         case 'milestones':
         case 'request':
         case 'message':
+        case 'spawn':
         case 'finish':
+          if (options.subagent) return text(`error: unknown tool ${name}`, true);
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
         case 'handoff_note':
+          if (options.subagent) return text(`error: unknown tool ${name}`, true);
           return text((await call<{ text: string }>('POST', '/api/console/handoff-note', args)).text);
         case 'approve':
           if (!options.includeApprove) return text(`error: unknown tool ${name}`, true);
