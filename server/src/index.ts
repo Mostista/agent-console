@@ -2,7 +2,7 @@ import { buildApp } from './app.js';
 import { config } from './config.js';
 import { createRuntime, seedDefaultAgent } from './runtime.js';
 
-const runtime = createRuntime({ dataDir: config.dataDir, plainAgents: process.env.CONSOLE_PLAIN_AGENTS === '1', log: (m) => console.log(`[agent] ${m}`) });
+const runtime = createRuntime({ dataDir: config.dataDir, plainAgents: process.env.CONSOLE_PLAIN_AGENTS === '1', finishClosingLine: process.env.CONSOLE_FINISH_CLOSING_LINE === '1', log: (m) => console.log(`[agent] ${m}`) });
 if (seedDefaultAgent(runtime.manager)) console.log('[agent] seeded default orchestrator');
 
 const app = await buildApp({

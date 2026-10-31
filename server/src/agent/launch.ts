@@ -11,6 +11,9 @@ import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode
  * - `--append-system-prompt <prompt>` EXISTS: carries the role prompt in off/lean.
  * - `--settings <file-or-json>` EXISTS (a single value): carries the per-agent settings file, which holds the
  *   read-guard hook (lean/ultra) and `"fastMode": true` (Opus models that support it).
+ *   The same file holds the finish-stop hook (any mode): a PostToolUse hook on `mcp__console__finish` that returns
+ *   `continue: false` after an accepted finish, so the CLI ends the turn (`result` with `terminal_reason: "hook_stopped"`,
+ *   empty `result` text) instead of making one more API call for a closing line. CONSOLE_FINISH_CLOSING_LINE=1 leaves it out.
  * - `--fallback-model <model>` EXISTS: comma-separated list tried in order when the model is overloaded or
  *   unavailable; the primary is retried at the start of each user turn. We pass one id.
  * - Fast mode headless: `claude -p --settings '{"fastMode": true}'` (docs: fast-mode, CLI >= 2.1.205). The CLI
@@ -155,12 +158,31 @@ export function buildHookSettings(hookScriptPath: string): { hooks: { PreToolUse
   };
 }
 
+/** The full MCP name of the console's finish tool, which the finish-stop hook matches. */
+export const FINISH_TOOL_NAME = 'mcp__console__finish';
+
+/**
+ * The PostToolUse hook that ends the agent's turn right after an accepted `finish` (hooks/finish-stop-hook.mjs returns
+ * `continue: false`), so the CLI does not make one more API call, re-reading the whole context, just for a closing line.
+ * Without it the turn ends the old way: the agent is told to reply with one short closing line.
+ */
+export function buildFinishStopHookSettings(hookScriptPath: string): { hooks: { PostToolUse: unknown[] } } {
+  const script = hookScriptPath.split('\\').join('/');
+  return {
+    hooks: {
+      PostToolUse: [{ matcher: FINISH_TOOL_NAME, hooks: [{ type: 'command', command: `node "${script}"` }] }],
+    },
+  };
+}
+
 export interface AgentSettingsInput {
   mode: AgentMode;
   model: string;
   fastMode: boolean;
   /** Read-guard hook script; used in lean and ultra. */
   readGuardHook: string;
+  /** finish-stop hook script (any mode). Null or omitted: no hook, the agent writes a closing line after `finish` as before. */
+  finishStopHook?: string | null;
 }
 
 /**
@@ -169,7 +191,10 @@ export interface AgentSettingsInput {
  */
 export function buildAgentSettings(input: AgentSettingsInput): Record<string, unknown> | null {
   const settings: Record<string, unknown> = {};
-  if (input.mode !== 'off') Object.assign(settings, buildHookSettings(input.readGuardHook));
+  const hooks: Record<string, unknown[]> = {};
+  if (input.mode !== 'off') Object.assign(hooks, buildHookSettings(input.readGuardHook).hooks);
+  if (input.finishStopHook) Object.assign(hooks, buildFinishStopHookSettings(input.finishStopHook).hooks);
+  if (Object.keys(hooks).length > 0) settings.hooks = hooks;
   if (input.fastMode && supportsFastMode(input.model)) settings.fastMode = true;
   return Object.keys(settings).length > 0 ? settings : null;
 }
