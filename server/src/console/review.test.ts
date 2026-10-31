@@ -151,9 +151,9 @@ describe('5. forged console prefixes', () => {
 describe('6. milestone indexes', () => {
   it('done equal to the count is clamped to the last index with a warning', () => {
     const { rt, svc, w1 } = team();
-    expect(svc.milestones(w1, { set: ['a', 'b', 'c'] })).toBe('ok 0/3');
-    expect(svc.milestones(w1, { done: 3 })).toMatch(/^ok 1\/3 \(warning: indexes start at 0.*marked 2/);
-    expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [2] });
+    expect(svc.milestones(w1, { set: ['a', 'b', 'c'] })).toBe('ok 0/3, open: 0 a; 1 b; 2 c');
+    expect(svc.milestones(w1, { done: 3 })).toMatch(/^ok 3\/3, all done \(warning: indexes start at 0.*marked 2/);
+    expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [0, 1, 2] });
     expect(svc.milestones(w1, { done: 4 })).toMatch(/^error: done must be an index 0-2 \(indexes start at 0\)/);
   });
 });
