@@ -269,7 +269,15 @@ function addBucket(a: Bucket, b: Bucket): void {
 }
 
 /** The console tools by name. Anything else under `mcp__console__` is reported under its own name. */
-export const CONSOLE_TOOL_NAMES = ['milestones', 'request', 'finish', 'spawn', 'message', 'handoff_note'] as const;
+export const CONSOLE_TOOL_NAMES = ['milestones', 'request', 'finish', 'spawn', 'message', 'handoff_note', 'team'] as const;
+
+/**
+ * Console tools whose calls are never waste: `team` returns one status line per worker, an orchestrator polls it with the same (empty)
+ * input again and again while it waits, and every poll is a console-only call (group A "console-only" bucket) by design. Neither an
+ * `error:` reply nor a repeat of the same call makes it a refused-finish / console-error / resent call.
+ */
+export const NEVER_WASTE_TOOLS: readonly string[] = ['team'];
+const neverWaste = (toolName: string): boolean => NEVER_WASTE_TOOLS.includes(consoleToolOf(toolName) ?? '');
 
 export function consoleToolOf(name: string): string | null {
   const m = /^mcp__console__(.+)$/.exec(name);
@@ -409,7 +417,7 @@ const tool = (acc: AgentAccount, name: string): ConsoleToolStats => (acc.console
 
 /** Why a reply is waste, or null: `error:` from the console, `<tool_use_error>` (the call never reached the tool). */
 export function replyWaste(toolName: string, reply: LogReply | undefined): WasteKind | null {
-  if (!reply) return null;
+  if (!reply || neverWaste(toolName)) return null;
   const head = reply.head.trimStart();
   if (head.startsWith('<tool_use_error>')) return 'slip';
   if (head.startsWith('error:') && consoleToolOf(toolName) !== null) return toolName.endsWith('__finish') ? 'refusedFinish' : 'consoleError';
@@ -487,7 +495,7 @@ export function accountAgent(meta: AgentMeta, log: ParsedLog): AgentAccount {
     if (uses.length > 0) {
       let wasteCalls = 0;
       for (const u of uses) {
-        const kind = replyWaste(u.name, log.replies.get(u.id)) ?? (consoleToolOf(u.name) !== null && seen.has(callKey(u)) ? 'resent' : null);
+        const kind = replyWaste(u.name, log.replies.get(u.id)) ?? (consoleToolOf(u.name) !== null && !neverWaste(u.name) && seen.has(callKey(u)) ? 'resent' : null);
         if (kind !== null) {
           wasteCalls++;
           acc.wasteCalls[kind]++;

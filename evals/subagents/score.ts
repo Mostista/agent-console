@@ -6,7 +6,7 @@ import { SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem }
 import { interactionCriteria, interactionMetrics } from './interaction.js';
 import { classifyFinishRefusal, FINISH_ACCEPTED, finalText, finishClosedMilestones, finishOutcomes, isRefused, isTool, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
-import { followUpArrived, resultBlocks, scanFollowUps, workerEnd, workerResults, type ResultBlock } from './workers.js';
+import { followUpArrived, resultBlocks, scanFollowUps, workerEnd, workerResults, workerTokenList, type ResultBlock } from './workers.js';
 
 export { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls };
 
@@ -327,7 +327,8 @@ export function computeMetrics(run: RunData, spawnCalls: number, refusedSpawns: 
   const orchId = run.orchestrator.config.id;
   const peerTokens = (run.peers ?? []).reduce((n, p) => n + p.status.tokensUsedTotal, 0);
   const orchTokens = run.orchestrator.status.tokensUsedTotal + peerTokens;
-  const subTokens = run.subagents.reduce((n, s) => n + s.status.tokensUsedTotal, 0);
+  // (a worker without a token count of its own takes the figure from its result footer)
+  const subTokens = workerTokenList(run).reduce((n, w) => n + w.tokens, 0);
   const orchTurns = turnEnds(run.transcripts[orchId] ?? []);
   const subTurns = run.subagents.reduce((n, s) => n + turnEnds(run.transcripts[s.config.id] ?? []), 0);
   return {

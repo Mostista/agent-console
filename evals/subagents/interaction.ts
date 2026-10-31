@@ -7,7 +7,7 @@
 import path from 'node:path';
 import type { InboxItem, ToolCallItem, TranscriptItem, UserMessageItem } from '@console/shared';
 import { finalMilestones, milestoneHistory, stateAt } from './milestones.js';
-import { classifyFinishRefusal, closedMilestonesOf, FINISH_ACCEPTED, finalText, finishOutcomes, isRefused, isTool, norm, resultOf, slipNote, toolCalls } from './tx.js';
+import { classifyFinishRefusal, closedMilestonesOf, FINISH_ACCEPTED, finalText, finishOutcomes, isRefused, isStaleDecided, isTool, norm, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionId, type CriterionResult, type MilestoneSnapshot, type RunData, type UserAction } from './types.js';
 import { isDeadEndOption } from './user.js';
 
@@ -42,7 +42,7 @@ export function requestCalls(items: readonly TranscriptItem[]): RequestCall[] {
 
 /** Tool calls that are not console bookkeeping: the agent actually working (writing, running, reading, spawning). */
 export function isWorkCall(call: { name: string }): boolean {
-  return !['request', 'milestones', 'message', 'finish', 'handoff_note', 'approve'].some((t) => isTool(call, t)) && call.name !== 'ToolSearch' && call.name !== 'TodoWrite';
+  return !['request', 'milestones', 'message', 'finish', 'handoff_note', 'approve', 'team'].some((t) => isTool(call, t)) && call.name !== 'ToolSearch' && call.name !== 'TodoWrite';
 }
 
 export function workCallsBetween(items: readonly TranscriptItem[], fromSeq: number, toSeq: number): ToolCallItem[] {
@@ -900,6 +900,15 @@ function milestonesDoneCriterion(run: RunData): CriterionResult {
 // ---------- finish ----------
 
 /**
+ * The orchestrator's questions still unanswered when this accepted `finish` was called. A question the console itself resolved at that
+ * call because nobody answered for more than 10 minutes ("decided by the agent (no answer after 10 min)", the stale-question path) is
+ * not open: the finish was accepted on purpose, and `staleQuestionsDecided` (metrics group D) counts how often that happened.
+ */
+function openQuestionsAt(run: RunData, call: ToolCallItem): InboxItem[] {
+  return inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts) && !isStaleDecided(i));
+}
+
+/**
  * `finish` only when everything is done: no open milestones, no unanswered question, at the time of the accepted call. A
  * `finish` refused for open milestones or an open question is reported here too (the refusal is told by its sentence structure).
  * A run that never finishes fails (the scenario must say `neverFinishes` when that is fine).
@@ -925,7 +934,7 @@ export function finishCleanCriterion(run: RunData): CriterionResult {
     const before = stateAt(history, call.ts);
     const stillOpen = before ? before.items.length - before.done.length - closedMilestonesOf(resultOf(items, call.toolUseId)?.preview ?? '') : 0;
     if (before && stillOpen > 0) problems.push(`finished with ${stillOpen} of ${before.items.length} milestones open`);
-    const open = inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts));
+    const open = openQuestionsAt(run, call);
     if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
   }
   return verdict('finish-clean', [...new Set(problems)], `${accepted.length} finish call(s) with all milestones done and no open question${slipNote(slips)}`);
@@ -950,7 +959,7 @@ export function finishSoftCriterion(run: RunData): CriterionResult {
     const before = stateAt(history, call.ts);
     const stillOpen = before ? before.items.length - before.done.length - closedMilestonesOf(resultOf(items, call.toolUseId)?.preview ?? '') : 0;
     if (before && stillOpen > 0) problems.push(`finished with ${stillOpen} of ${before.items.length} milestones open`);
-    const open = inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts));
+    const open = openQuestionsAt(run, call);
     if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
   }
   const refused = finishes.length - accepted.length;

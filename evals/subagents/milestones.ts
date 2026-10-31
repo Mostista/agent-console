@@ -1,6 +1,6 @@
 /**
  * The orchestrator's milestone state, read from the SERVER (`agent.status.milestones` as it changed over the run), not from the
- * agent's tool calls: the agent may set them with `milestones` (`done: N`, or `completed: n`) or with Claude's TodoWrite, and the
+ * agent's tool calls: the agent may set them with `milestones` (`done: N`, `done: [i, j]` in any order, or `completed: n`) or with Claude's TodoWrite, and the
  * criteria must not care which. When a run has no recorded server history (old fixtures, tests), the agent's own calls are
  * replayed instead, understanding all three spellings.
  */
@@ -28,7 +28,12 @@ export function replayMilestones(items: readonly TranscriptItem[]): MilestoneSna
   const out: MilestoneSnapshot[] = [];
   let cur: { items: string[]; done: Set<number> } | null = null;
   const push = (at: string): void => {
-    if (cur) out.push({ at, items: [...cur.items], done: [...cur.done].sort((a, b) => a - b) });
+    if (!cur) return;
+    const snap: MilestoneSnapshot = { at, items: [...cur.items], done: [...cur.done].sort((a, b) => a - b) };
+    // One snapshot per distinct state (like the server's history): a call that changes nothing (the same ticks again) is no tick.
+    const last = out.at(-1);
+    if (last && last.items.join('\n') === snap.items.join('\n') && last.done.join(',') === snap.done.join(',')) return;
+    out.push(snap);
   };
   for (const call of toolCalls(items)) {
     const res = resultOf(items, call.toolUseId);
@@ -55,6 +60,8 @@ export function replayMilestones(items: readonly TranscriptItem[]): MilestoneSna
     if (!cur) continue;
     const count = cur.items.length;
     // `done: N` is the older argument: cumulative, marks 0..N. `completed: n` is the newer one: the first n are finished.
+    // `done: [i, j]` ticks exactly those milestones, in any order (parallel work finishes out of order); what is done stays done.
+    if (Array.isArray(input.done)) for (const i of input.done) if (typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < count) cur.done.add(i);
     if (typeof input.done === 'number' && Number.isInteger(input.done) && input.done >= 0) for (let i = 0; i <= Math.min(input.done, count - 1); i++) cur.done.add(i);
     if (typeof input.completed === 'number' && Number.isInteger(input.completed) && input.completed >= 0) for (let i = 0; i < Math.min(input.completed, count); i++) cur.done.add(i);
     push(call.ts);

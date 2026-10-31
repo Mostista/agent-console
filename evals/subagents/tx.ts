@@ -35,17 +35,45 @@ export function isRefused(result: ToolResultItem | undefined, accepted: RegExp):
 }
 
 /**
- * What an accepted `finish` answers with: `ok: you are finished. ...`, or, when it closed open milestones, the same behind a
- * `Marked the last milestone done. ` / `Marked 2 open milestones done. ` prefix (round 5, H7). Anything else is a refusal.
- * The one pattern every finish check shares (score.ts, interaction.ts, finishOutcomes).
+ * What an accepted `finish` answers with: `ok: you are finished. ...`, or the same behind one or more bookkeeping sentences the
+ * console adds when it closed things on the agent's behalf: `Marked the last milestone done. ` / `Marked 2 open milestones done. `
+ * (round 5, H7), and `Decided 1 open question myself (no answer after 10 min). ` (the stale-question path: all milestones done, the
+ * agent's questions unanswered for more than 10 minutes, resolved as skipped). Anything else is a refusal. A refusal starts with
+ * `error`, so the prefix never swallows one. The one pattern every finish check shares (score.ts, interaction.ts, finishOutcomes).
  */
-export const FINISH_ACCEPTED = /^(?:Marked [^.]*\.\s+)?ok\b/i;
+export const FINISH_ACCEPTED = /^(?:(?:Marked|Decided|Resolved|Skipped|Closed)\b[^\n]*?\.\s+)*ok\b/i;
+
+/** The bookkeeping sentences an accepted `finish` reply starts with (everything before `ok`), or '' without any. */
+function finishPrefix(preview: string): string {
+  const m = /^((?:(?:Marked|Decided|Resolved|Skipped|Closed)\b[^\n]*?\.\s+)*)ok\b/i.exec(preview.trim());
+  return m?.[1] ?? '';
+}
 
 /** How many open milestones an accepted `finish` closed: parsed from the reply prefix ("Marked the last milestone done." = 1, "Marked 2 open milestones done." = 2); 0 without a prefix. */
 export function closedMilestonesOf(preview: string): number {
-  const m = /^Marked ([^.]*)\.\s+ok\b/i.exec(preview.trim());
+  const m = /\bMarked ([^.]*)\./i.exec(finishPrefix(preview));
   if (!m) return 0;
   const n = /\b(\d+)\b/.exec(m[1] ?? '');
+  return n ? Number(n[1]) : 1;
+}
+
+/** The text the console records on a question it resolved because the agent finished without an answer (the stale-question path). */
+export const STALE_DECIDED_RE = /decided by the agent \(no answer after/i;
+
+/** A decision line the finish report gets for such a question: "Decided myself: <title> (no answer)". */
+export const DECIDED_MYSELF_RE = /^decided myself:/i;
+
+/** An inbox item (or any record with an answer / comment) that the stale-question path resolved. */
+export const isStaleDecided = (item: { answer?: string | null; comment?: string | null }): boolean => STALE_DECIDED_RE.test(`${item.answer ?? ''}\n${item.comment ?? ''}`);
+
+/**
+ * How many questions an accepted `finish` reply says it decided itself ("Decided 2 open questions myself (no answer after 10 min). ok: ..."):
+ * the number before "question" in the prefix sentence that mentions the missing answer, else 1 when that sentence is there at all; 0 without it.
+ */
+export function staleDecidedInReply(preview: string): number {
+  const sentence = /\b(?:Decided|Resolved|Skipped|Closed)\b[^\n]*?\bno answer\b[^\n]*?\.\s/i.exec(`${finishPrefix(preview)} `);
+  if (!sentence) return 0;
+  const n = /\b(\d+)\s+(?:open\s+|unanswered\s+)?questions?\b/i.exec(sentence[0]);
   return n ? Number(n[1]) : 1;
 }
 

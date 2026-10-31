@@ -9,12 +9,15 @@
  */
 import { MAX_RESULT_CHARS, type ToolCallItem, type TranscriptItem } from '@console/shared';
 import { askSurfaceCounts, askedQuestionList, callStartMs, deliveryOf, distinctQuestions, isWorkCall, requestCalls } from './interaction.js';
-import { classifyFinishRefusal, finalText, finishOutcomes, isRefused, isSlipResult, isTool, norm, resultOf, toolCalls } from './tx.js';
+import { DECIDED_MYSELF_RE, FINISH_ACCEPTED as TX_FINISH_ACCEPTED, classifyFinishRefusal, finalText, finishOutcomes, isRefused, isSlipResult, isStaleDecided, isTool, norm, resultOf, staleDecidedInReply, toolCalls } from './tx.js';
 import type { OutcomeCheck, RunData } from './types.js';
-import { scanFollowUps, spawnCallOf, workerEnd, workerResults } from './workers.js';
+import { lastFooters, scanFollowUps, spawnCallOf, stripResultFooter, workerEnd, workerResults, workerTokenList } from './workers.js';
 
-/** 2: group F gained `depth` (docs/workers-spec.md); older stored metrics are computed again from the stored run. */
-export const METRICS_VERSION = 2;
+/**
+ * 2: group F gained `depth` (docs/workers-spec.md). 3: group D gained `staleQuestionsDecided`, group F the result-footer figures
+ * (`footers`, `workerTokensFooter`). Older stored metrics are computed again from the stored run.
+ */
+export const METRICS_VERSION = 3;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // shapes
@@ -119,6 +122,12 @@ export interface RunMetrics {
     };
     humanTouches: { strandedAsks: number; neverFinished: boolean; total: number };
     permissions: { prompts: number; approved: number; denied: number; other: number };
+    /**
+     * Questions the agent's `finish` resolved itself because nobody answered for more than 10 minutes while every milestone was done
+     * ("decided by the agent (no answer after 10 min)"; the report lists them as "Decided myself: <title> (no answer)"). The run ended
+     * clean, but the user was never asked in time: a count of how often that happens. Absent in metrics stored before version 3.
+     */
+    staleQuestionsDecided?: number;
   };
 
   /** E. Delivery and stability. */
@@ -132,7 +141,12 @@ export interface RunMetrics {
   /** F. Subagent economics. */
   f: {
     workers: number;
+    /** Tokens of all workers: the server's per-agent count, and for a worker without one (0) the figure in its result footer. */
     workerTokens: number;
+    /** Sum of the tokens the workers' LAST result footers report (`(readme: 82k tokens, 23k context, 2 turn(s))`); null when no result has a footer. */
+    workerTokensFooter?: number | null;
+    /** Each worker's last result footer: tokens, context and turns as the parent saw them. Absent in metrics stored before version 3. */
+    footers?: { name: string; tokens: number; context: number; turns: number }[];
     totalTokens: number;
     workerTokenShare: number | null;
     trivialSpawns: { name: string; taskChars: number; apiTurns: number }[];
@@ -319,8 +333,8 @@ function reworkOf(run: RunData): { bytesWritten: number; finalBytes: number; rat
 // B. speed
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** What an accepted `finish` answers with. The console closes open milestones itself first and says so ("Marked 2 open milestones done. ok: you are finished ..."). */
-export const FINISH_ACCEPTED = /^(?:Marked [^.]*\.\s*)?ok\b/i;
+/** What an accepted `finish` answers with (tx.ts: also behind the "Marked ... done." and "Decided ... myself (no answer after 10 min)." sentences). */
+export const FINISH_ACCEPTED = TX_FINISH_ACCEPTED;
 
 /** The orchestrator's `finish` attempts split into accepted and refused (slips, calls the CLI rejected unparsed, are neither). */
 export function finishCalls(items: readonly TranscriptItem[]): { accepted: ToolCallItem[]; refused: ToolCallItem[] } {
@@ -646,7 +660,8 @@ function bouncesOf(run: RunData): RunMetrics['d']['bounces'] {
     const slip = isSlipResult(res);
     const refused = isTool(call, 'finish') && !slip && isRefused(res, FINISH_ACCEPTED);
     // A refused finish is counted once, as a refused finish, though the console words some refusals as errors too.
-    const errored = res !== undefined && !slip && !refused && failedReply(res.preview);
+    // (`team` only reads the workers' status: it is a console-only call and never a bounce.)
+    const errored = res !== undefined && !slip && !refused && !isTool(call, 'team') && failedReply(res.preview);
     const input = JSON.stringify(call.input);
     if (lastFailed.get(call.name) === input) resends++;
     if (slip || errored || refused) lastFailed.set(call.name, input);
@@ -659,6 +674,21 @@ function bouncesOf(run: RunData): RunMetrics['d']['bounces'] {
   }
   const toolErrorTotal = sum(Object.values(toolErrors));
   return { refusedFinish: finish, toolErrors, toolErrorTotal, slips, resends, total: finish.total + toolErrorTotal + slips };
+}
+
+/**
+ * Questions the agent finished past instead of getting an answer (the stale-question path of `finish`). Three witnesses, the largest
+ * wins: inbox cards resolved with "decided by the agent (no answer after ...)", "Decided myself: ..." lines in the finish reports of
+ * the run's agents, and the sentence in the accepted `finish` reply itself.
+ */
+export function staleQuestionsOf(run: RunData): number {
+  const agents = runAgents(run);
+  const ids = new Set(agents.map((a) => a.id));
+  const cards = (run.inbox ?? []).filter((i) => ids.has(i.agentId) && isStaleDecided(i)).length;
+  const reports = [run.orchestrator, ...run.subagents, ...(run.peers ?? [])].reduce((n, a) => n + (a.finished?.report.decisions ?? []).filter((d) => DECIDED_MYSELF_RE.test(d.trim())).length, 0);
+  const items = orchItems(run);
+  const replies = finishCalls(items).accepted.reduce((n, c) => n + staleDecidedInReply(resultOf(items, c.toolUseId)?.preview ?? ''), 0);
+  return Math.max(cards, reports, replies);
 }
 
 function permissionsOf(run: RunData): RunMetrics['d']['permissions'] {
@@ -688,6 +718,7 @@ function frictionOf(run: RunData, finished: boolean): RunMetrics['d'] {
     bounces: bouncesOf(run),
     humanTouches: { strandedAsks: stranded, neverFinished, total: stranded + (neverFinished ? 1 : 0) },
     permissions: permissionsOf(run),
+    staleQuestionsDecided: staleQuestionsOf(run),
   };
 }
 
@@ -707,7 +738,8 @@ function resultDeliveries(run: RunData): RunMetrics['e']['results'] {
     if (it.kind !== 'user_message') continue;
     for (const b of blocksOf(it.text, '[result from ')) {
       const m = RESULT_BLOCK.exec(b);
-      if (m) blocks.push({ name: m[1] as string, body: b.slice(m[0].length).replace(/^\s*failed:\s*/i, '').trim(), ts: it.ts });
+      // The footer line the console adds (`(<name>: 82k tokens, ...)`) is not the worker's text: sized and compared without it.
+      if (m) blocks.push({ name: m[1] as string, body: stripResultFooter(b.slice(m[0].length).replace(/^\s*failed:\s*/i, '')), ts: it.ts });
     }
   }
   const delaysMs: number[] = [];
@@ -892,7 +924,8 @@ function depthOf(run: RunData): WorkerDepth {
 }
 
 function subagentsOf(run: RunData, tokensTotal: number): RunMetrics['f'] {
-  const workerTokens = sum(run.subagents.map((s) => s.status.tokensUsedTotal));
+  const workerTokens = sum(workerTokenList(run).map((w) => w.tokens));
+  const footers = [...lastFooters(run)].filter(([name]) => run.subagents.some((s) => s.config.name === name)).map(([name, f]) => ({ name, tokens: f.tokens, context: f.context, turns: f.turns }));
   const trivialSpawns = run.subagents
     .map((s) => {
       const items = tx(run, s.config.id);
@@ -908,7 +941,7 @@ function subagentsOf(run: RunData, tokensTotal: number): RunMetrics['f'] {
     if (it.kind !== 'user_message') continue;
     for (const b of blocksOf(it.text, '[result from ')) {
       const m = RESULT_BLOCK.exec(b);
-      if (m && !delivered.has(m[1] as string)) delivered.set(m[1] as string, b.slice(m[0].length));
+      if (m && !delivered.has(m[1] as string)) delivered.set(m[1] as string, stripResultFooter(b.slice(m[0].length)));
     }
   }
   const perWorker = run.subagents.map((s) => {
@@ -921,6 +954,8 @@ function subagentsOf(run: RunData, tokensTotal: number): RunMetrics['f'] {
   return {
     workers: run.subagents.length,
     workerTokens,
+    workerTokensFooter: footers.length === 0 ? null : sum(footers.map((f) => f.tokens)),
+    footers,
     totalTokens: tokensTotal,
     workerTokenShare: tokensTotal > 0 ? round(workerTokens / tokensTotal, 3) : null,
     trivialSpawns,
@@ -950,7 +985,7 @@ export function computeRunMetrics(run: RunData, opts: MetricsOptions = {}): RunM
   const gaps = idleGaps(run);
   const askFirst = run.scenario.expect?.questions?.askFirst === true;
   const intervals = run.subagents.map((s) => workerInterval(run, s.config.id));
-  const tokensTotal = run.orchestrator.status.tokensUsedTotal + sum((run.peers ?? []).map((p) => p.status.tokensUsedTotal)) + sum(run.subagents.map((s) => s.status.tokensUsedTotal));
+  const tokensTotal = run.orchestrator.status.tokensUsedTotal + sum((run.peers ?? []).map((p) => p.status.tokensUsedTotal)) + sum(workerTokenList(run).map((w) => w.tokens));
   const finished = end !== null;
   const ctx = run.orchestrator.status.contextTokens;
   return {
