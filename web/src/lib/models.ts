@@ -34,12 +34,63 @@ export const TOKEN_MODES: ReadonlyArray<{ id: AgentMode; label: string; tag: str
   },
 ];
 
-export const PERMISSION_OPTIONS: ReadonlyArray<{ mode: PermissionMode; label: string }> = [
-  { mode: 'bypassPermissions', label: 'Bypass' },
-  { mode: 'manual', label: 'Default' },
-  { mode: 'acceptEdits', label: 'Accept edits' },
-  { mode: 'plan', label: 'Plan' },
+export interface PermissionOption {
+  mode: PermissionMode;
+  label: string;
+  /** One plain line for the menu and tooltip. */
+  hint: string;
+}
+
+/**
+ * Every permission mode the server accepts, labelled one-to-one with its stored value. The first four are the
+ * mockup's switch; Don't ask and Auto are reachable in Settings (and shown in the switch while one of them is set).
+ */
+export const PERMISSION_OPTIONS: ReadonlyArray<PermissionOption> = [
+  { mode: 'bypassPermissions', label: 'Bypass', hint: 'Agents run everything without asking. Fastest, but nothing stops a mistake.' },
+  { mode: 'manual', label: 'Default', hint: 'Agents ask you before running commands or editing files.' },
+  { mode: 'acceptEdits', label: 'Accept edits', hint: 'File edits go through on their own. Commands and other actions still ask you.' },
+  { mode: 'plan', label: 'Plan', hint: 'Agents only plan until you approve; spawned workers run in Default.' },
+  { mode: 'dontAsk', label: "Don't ask", hint: 'Anything not already allowed is refused instead of asked about.' },
+  { mode: 'auto', label: 'Auto', hint: 'A safety check approves routine actions; risky ones still ask you.' },
 ];
+
+/** The modes the top-bar switch always offers (the mockup's four). */
+const SWITCH_MODES: ReadonlySet<string> = new Set(['bypassPermissions', 'manual', 'acceptEdits', 'plan']);
+
+export interface PermissionChoice {
+  /** The stored value; a plain string because an unknown value must still be representable. */
+  mode: string;
+  label: string;
+  hint: string;
+}
+
+/** The option for a stored value, or null when the value is not one we know. */
+export function findPermission(mode: string | null | undefined): PermissionOption | null {
+  return PERMISSION_OPTIONS.find((o) => o.mode === mode) ?? null;
+}
+
+/** What to call a stored mode. An unknown value shows its raw name, never another mode's label. */
+export function permissionLabel(mode: string): string {
+  return findPermission(mode)?.label ?? mode;
+}
+
+export function permissionHint(mode: string): string {
+  return findPermission(mode)?.hint ?? 'Unrecognised mode, passed to Claude Code as it is.';
+}
+
+/** Options for the top-bar switch: the four fixed ones, plus the current mode when it is not among them (including an unknown raw value). */
+export function switchPermissionOptions(current: string | null | undefined): PermissionChoice[] {
+  const base: PermissionChoice[] = PERMISSION_OPTIONS.filter((o) => SWITCH_MODES.has(o.mode));
+  if (!current || SWITCH_MODES.has(current)) return base;
+  return [...base, { mode: current, label: permissionLabel(current), hint: permissionHint(current) }];
+}
+
+/** Options for the Settings list: every known mode, plus the current one when it is unknown. */
+export function allPermissionOptions(current: string | null | undefined): PermissionChoice[] {
+  const all: PermissionChoice[] = [...PERMISSION_OPTIONS];
+  if (!current || findPermission(current)) return all;
+  return [...all, { mode: current, label: permissionLabel(current), hint: permissionHint(current) }];
+}
 
 export interface SpriteInfo {
   id: string;

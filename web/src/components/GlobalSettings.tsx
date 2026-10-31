@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { MessagePolicy, NotificationSettings, PermissionMode } from '@console/shared';
 import { clampEvery, MILESTONE_EVERY_MAX, MILESTONE_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
 import { playChime, sendTest, useNotificationPermission, type PermissionState } from '../lib/notificationsRuntime';
-import { PERMISSION_OPTIONS } from '../lib/models';
+import { allPermissionOptions } from '../lib/models';
 import { saveNotifications } from '../lib/settingsApi';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
@@ -14,13 +14,6 @@ const MESSAGE_POLICY_OPTIONS: ReadonlyArray<{ value: MessagePolicy; label: strin
   { value: 'team', label: 'Their team', hint: 'An agent can message its orchestrator and the others under it. An agent with no orchestrator can message no one.' },
   { value: 'orchestrator', label: 'Only their orchestrator', hint: 'An agent can message only the orchestrator it reports to, which can message its own workers.' },
 ];
-
-const PERMISSION_LINES: Record<string, string> = {
-  bypassPermissions: 'Agents run everything without asking. Fastest, but nothing stops a mistake.',
-  manual: 'Agents ask you before running commands or editing files.',
-  acceptEdits: 'File edits go through on their own. Commands and other actions still ask you.',
-  plan: 'Agents read and plan only. They change nothing until you approve the plan.',
-};
 
 const EVENTS: ReadonlyArray<{ kind: NotifyKind; label: string; hint: string }> = [
   { kind: 'waiting', label: 'An agent is waiting on you', hint: 'It needs your approval to carry on.' },
@@ -309,14 +302,14 @@ function PermissionsSection() {
   return (
     <Section title="Permissions">
       <div className="gs-radios" role="radiogroup" aria-label="Permissions">
-        {PERMISSION_OPTIONS.map((o) => (
+        {allPermissionOptions(mode).map((o) => (
           <button key={o.mode} type="button" role="radio" aria-checked={o.mode === mode} className={`gs-radio${o.mode === mode ? ' on' : ''}`} onClick={() => void updateSettings({ permissionMode: o.mode as PermissionMode })}>
             <span className="gs-radio-dot" aria-hidden="true">
               {o.mode === mode && <Icon name="check" />}
             </span>
             <span className="gs-radio-text">
               <span className="gs-label">{o.label}</span>
-              <span className="gs-hint">{PERMISSION_LINES[o.mode]}</span>
+              <span className="gs-hint">{o.hint}</span>
             </span>
           </button>
         ))}
