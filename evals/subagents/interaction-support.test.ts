@@ -222,6 +222,30 @@ describe('report with categories', () => {
       ['ALL', 'sonnet-5-5', 1, 1],
     ]);
   });
+  it('H15: finish-clean (hard) and finish-soft are both columns of the finish table, and ALL soft ignores a fixed refusal', () => {
+    // 1 clean run, 1 run that was refused once and then finished (hard fails, soft passes), 1 that never finished (both fail)
+    const refused = result('bakery', 'claude-haiku-5-5', 2, 'core', (d) => {
+      d.transcripts.o = (d.transcripts.o ?? []).flatMap((i) =>
+        i.kind === 'tool_call' && /finish$/.test(i.name)
+          ? [
+              { ...i, toolUseId: 'refused-1', seq: i.seq - 0.5 },
+              { kind: 'tool_result' as const, seq: i.seq - 0.4, ts: i.ts, toolUseId: 'refused-1', ok: false, preview: 'error: you cannot finish yet: 2 milestones still open ("a", "b"): mark them done first.', fullLength: 90, durationMs: 5 },
+              i,
+            ]
+          : [i],
+      );
+    });
+    const never = result('bakery', 'claude-haiku-5-5', 3, 'core', (d) => void (d.transcripts.o = (d.transcripts.o ?? []).filter((i) => !(i.kind === 'tool_call' && /finish$/.test(i.name)))));
+    const rows = aggregate([result('bakery', 'claude-haiku-5-5', 1, 'core'), refused, never]);
+    const bakery = rows[0];
+    expect(bakery?.applicable['finish-clean']).toBe(3);
+    expect(bakery?.passes['finish-clean']).toBe(1);
+    expect(bakery?.passes['finish-soft']).toBe(2);
+    expect(bakery).toMatchObject({ allPass: 1, allPassSoft: 2 });
+    const finishTable = sections(rows).find((s) => s.title === 'finish');
+    expect(finishTable?.header).toEqual(expect.arrayContaining(['finish-clean', 'finish-soft']));
+    expect(renderTable(rows)).toMatch(/ALL\s+ALL soft/);
+  });
   it('one table per category that applied, then the overview', () => {
     const titles = sections(aggregate(results)).map((s) => s.title);
     expect(titles).toEqual(['requests', 'finish', 'app-works', 'overview (ALL = every applicable criterion passed)']);

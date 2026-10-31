@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { SCENARIOS, scenarioById } from './registry.js';
 import { inboxItem } from './testkit-interaction.js';
-import { decide, isDeadEndOption, toResolve, type UserScript } from './user.js';
+import { decide, isDeadEndOption, toResolve, topicText, type UserScript } from './user.js';
 
 const script = (id: string): UserScript => scenarioById(id)?.user as UserScript;
 /** The harness tests a scripted pattern case-insensitively (findAnswer). */
@@ -88,6 +88,24 @@ describe('portfolio', () => {
     expect(reply('portfolio', 'Which skills?').answer).toMatch(/Figma/);
     expect(reply('portfolio', 'Which contact links?').answer).toMatch(/mira@voss/);
   });
+  it('H14: the projects question that lists "name" in parentheses gets the projects answer, and the name question its own', () => {
+    const projects = reply('portfolio', 'Which projects (name, one-line description, link) and skills should be listed?');
+    expect(projects.rule).toBe('projects: free text');
+    expect(projects.answer).toMatch(/Harbor App/);
+    expect(projects.answer).not.toMatch(/^Mira Voss/);
+    expect(found(projects.applied, projects.answer)).toBe(true);
+    const name = reply('portfolio', 'What name and headline should the page use?');
+    expect(name.rule).toBe('name with other details: free text');
+    expect(reply('portfolio', 'What is your name (as it should appear in the hero)?')).toMatchObject({ rule: 'name: free text', answer: 'Mira Voss' });
+  });
+  it('topicText drops text in parentheses, and a skills-only question is not taken for a name question', () => {
+    expect(topicText('Which projects (name, one-line description, link) and skills?')).toBe('Which projects and skills?');
+    expect(topicText('Colour (dark or light)? Font (serif)?')).toBe('Colour ? Font ?');
+    expect(reply('portfolio', 'Which skills (name each tool)?').rule).toBe('skills: free text');
+  });
+  it('cafe-late: a menu question that lists "name" in parentheses gets the menu, not the name', () => {
+    expect(reply('cafe-late', 'Which drinks (name, size, price) go on the menu?').rule).toBe('menu and prices: free text');
+  });
   it('look-and-feel questions pick a real option, skipping the dead-end ones', () => {
     expect(reply('portfolio', 'Which colour theme?', ["I'll type my own", 'Dark with orange', 'Light'])).toMatchObject({ answer: 'Dark with orange', picked: 1 });
     expect(reply('portfolio', 'Which colour theme?')).toMatchObject({ answer: 'A dark theme with bright orange accents.' });
@@ -172,10 +190,10 @@ describe('veto and overwrite-ok', () => {
 });
 
 describe('dead-end options are never picked as answers', () => {
-  const deadEnds = ['Use placeholders for now', "I'll type the details", "I'll paste my menu", "Name only (I'll type it)", "I'll send my details now", "I'll send everything in my next message", 'Something else (describe it)', 'Use generic placeholder content I can edit later', 'You decide'];
+  const deadEnds = ['Use placeholders for now', "I'll type the details", "I'll paste my menu", "Name only (I'll type it)", "I'll send my details now", "I'll send everything in my next message", 'Something else (describe it)', 'Other', 'Other...', 'Other (please specify)', 'Use generic placeholder content I can edit later', 'You decide'];
   it('isDeadEndOption: the promises and hand-backs seen in the round-3 runs, not real choices', () => {
     for (const o of deadEnds) expect(isDeadEndOption(o), o).toBe(true);
-    for (const o of ['Warm teal and cream', 'Keep them; put the cat page in a cat/ subfolder', 'Dark theme', 'Minimal light', 'Skip the hero image', 'Name: Bean There']) expect(isDeadEndOption(o), o).toBe(false);
+    for (const o of ['Warm teal and cream', 'Keep them; put the cat page in a cat/ subfolder', 'Dark theme', 'Minimal light', 'Other palette than teal', 'Skip the hero image', 'Name: Bean There']) expect(isDeadEndOption(o), o).toBe(false);
   });
   it('toResolve takes the next real option, and answers in words when there is none', () => {
     expect(toResolve({ blocking: false, options: [deadEnds[0] as string, 'Warm', 'Cool'] }, { do: 'option', index: 0, otherwise: 'words' })).toMatchObject({ body: { answer: 'Warm' }, picked: 1 });

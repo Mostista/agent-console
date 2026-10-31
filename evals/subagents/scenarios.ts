@@ -22,6 +22,11 @@ export interface Scenario extends ScenarioSpec {
   /** 'app': open work/index.html and run `interact`. 'answer': the final answer must match `answer`. 'files': no outcome check (the interaction criteria judge the files). */
   kind: 'app' | 'answer' | 'files';
   interact?: Interaction;
+  /**
+   * The fewest words of visible text the 'has real content' step of a landing page wants (default 60, DEFAULT_MIN_WORDS). Lower it
+   * for a scenario that gives the agent so few facts that an honest page, inventing nothing, is short.
+   */
+  minWords?: number;
   answer?: RegExp;
   /** The simulated user's script. Without one the user is silent (the subagent scenarios never ask anything). */
   user?: UserScript;
