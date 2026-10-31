@@ -34,6 +34,8 @@ export interface EvalArgs {
   help: boolean;
   /** --rescore: run folders to score again from their stored data (no agents run). Empty: a normal run. */
   rescore: string[];
+  /** --tokens: run folders to account tokens for from their stored data (no agents run). Empty: a normal run. */
+  tokens: string[];
   serverPort: number;
   webPort: number;
 }
@@ -54,6 +56,8 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
   --list                             print the scenarios and exit
   --rescore DIR[,DIR...]             score stored run folders again with the current scoring code (no agents run); writes
                                      results.rescored.json and summary.rescored.md next to the originals
+  --tokens DIR[,DIR...]              token accounting of stored run folders (no agents run): per agent and run, by console tool, deliveries,
+                                     waste and cache; writes tokens.json and tokens.md in each folder and prints the combined markdown summary
 Ports: EVAL_SERVER_PORT (default 4950), EVAL_WEB_PORT (default 4951). Never 4318 / 5173.`;
 
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -95,6 +99,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       fake: { type: 'boolean' },
       list: { type: 'boolean' },
       rescore: { type: 'string', multiple: true },
+      tokens: { type: 'string', multiple: true },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
@@ -129,6 +134,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     list: values.list === true,
     help: values.help === true,
     rescore: (values.rescore ?? []).flatMap((v) => csv(v, [])),
+    tokens: (values.tokens ?? []).flatMap((v) => csv(v, [])),
     serverPort: positiveInt('EVAL_SERVER_PORT', env.EVAL_SERVER_PORT, 4950, 65535),
     webPort: positiveInt('EVAL_WEB_PORT', env.EVAL_WEB_PORT, 4951, 65535),
   };
