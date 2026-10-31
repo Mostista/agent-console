@@ -8,7 +8,7 @@ import { scenarioById } from './registry.js';
 import { scoreRun } from './score.js';
 import { agent } from './testkit.js';
 import { designRun } from './testkit-interaction.js';
-import type { CriterionResult, RunData, RunResult, RunScore } from './types.js';
+import type { CriterionResult, OutcomeCheck, RunData, RunResult, RunScore } from './types.js';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -133,6 +133,44 @@ describe('--rescore', () => {
     expect(loadRunData(root, result, events)?.milestoneHistory).toEqual([{ at: at(2), items: ['a', 'b', 'c'], done: [0] }]);
     fs.writeFileSync(path.join(root, 'bakery', 'haiku-1', 'milestones.json'), JSON.stringify([{ at: at(9), items: ['x', 'y', 'z'], done: [] }]));
     expect(loadRunData(root, result, events)?.milestoneHistory).toEqual([{ at: at(9), items: ['x', 'y', 'z'], done: [] }]);
+  });
+
+  it('H13: a stored "only 46 words" failure is judged by the scenario minimum again (35 for cafe-late), no browser needed', () => {
+    const { root, result } = storedBatch();
+    const stored: OutcomeCheck = {
+      ok: false,
+      detail: 'failed: has real content',
+      steps: [
+        { name: 'page loads', ok: true },
+        { name: 'has real content', ok: false, detail: 'only 46 words of visible text' },
+      ],
+      consoleErrors: [],
+    };
+    const cafe = loadRunData(root, { ...result, scenario: 'cafe-late', outcome: stored });
+    expect(cafe?.outcome).toMatchObject({ ok: true, steps: [{ name: 'page loads', ok: true }, { name: 'has real content', ok: true, detail: '46 words' }] });
+    // bakery keeps the 60-word rule, so the stored failure stands
+    expect(loadRunData(root, { ...result, outcome: stored })?.outcome).toEqual(stored);
+    // alt / aria-label text in the stored page counts too
+    fs.writeFileSync(path.join(root, 'bakery', 'haiku-1', 'work', 'index.html'), `<h1>x</h1><img alt="${'word '.repeat(20)}">`);
+    expect(loadRunData(root, { ...result, outcome: { ...stored, steps: [stored.steps[0] as never, { name: 'has real content', ok: false, detail: 'only 45 words of visible text' }] } })?.outcome?.ok).toBe(true);
+  });
+
+  it('H15: a stored run refused once then finished rescores to finish-clean failing (hard) and finish-soft passing', () => {
+    const { root, result, data } = storedBatch();
+    const items = (data.transcripts.o ?? []).flatMap((i) =>
+      i.kind === 'tool_call' && /finish$/.test(i.name)
+        ? [
+            { ...i, toolUseId: 'refused-1', seq: i.seq - 0.5 },
+            { kind: 'tool_result' as const, seq: i.seq - 0.4, ts: i.ts, toolUseId: 'refused-1', ok: false, preview: 'error: you cannot finish yet: 2 milestones still open ("a", "b"): mark them done first.', fullLength: 90, durationMs: 5 },
+            i,
+          ]
+        : [i],
+    );
+    writeJson(path.join(root, 'bakery', 'haiku-1', 'transcripts', 'bakery-haiku-1.json'), { agent: data.orchestrator, items });
+    const run = rescoreBatch(root).results[0] as RunResult;
+    expect(run.score?.criteria.find((c) => c.id === 'finish-clean')?.ok).toBe(false);
+    expect(run.score?.criteria.find((c) => c.id === 'finish-soft')?.ok).toBe(true);
+    expect(run.rescored?.flips.map((f) => [f.criterion, f.was, f.now])).toEqual([['finish-clean', true, false]]); // soft stays passing
   });
 
   it('flipsOf lists changed, added and dropped criteria only', () => {

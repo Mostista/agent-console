@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
 import { readWorkFiles } from './files.js';
+import { DEFAULT_MIN_WORDS, labelWords, reassessRealContent } from './interactions-apps.js';
 import { historyFromEvents } from './milestones.js';
 import { aggregate, renderSummary, shortModel, type SummaryMeta } from './report.js';
 import { scenarioById } from './registry.js';
@@ -50,6 +51,14 @@ function readEvents(batchDir: string): { t?: string; type?: string; agent?: Agen
   return out;
 }
 
+/**
+ * The stored browser outcome judged by the current word rule for landing pages (the browser check is not run again): the stored word
+ * count plus the alt / aria-label words of the stored index.html, against the scenario's minimum. Other outcomes pass through.
+ */
+function reassessOutcome(outcome: OutcomeCheck | null, minWords: number, indexHtml: string): OutcomeCheck | null {
+  return outcome ? reassessRealContent(outcome, minWords, labelWords(indexHtml)) : outcome;
+}
+
 /** Rebuilds the RunData of one stored run from its folder. Null when the run has no stored score (it broke) or its scenario is gone. */
 export function loadRunData(batchDir: string, result: RunResult, events: { t?: string; type?: string; agent?: AgentSummary }[] = []): RunData | null {
   const scenario = scenarioById(result.scenario);
@@ -69,7 +78,8 @@ export function loadRunData(batchDir: string, result: RunResult, events: { t?: s
   for (const t of stored) transcripts[t.agent.config.id] = t.items;
   const subagents = stored.filter((t) => t.agent.config.spawnedBy === orchestrator.config.id).map((t) => t.agent);
   const peers = stored.filter((t) => /-peer\d+$/.test(t.agent.config.name) && !t.agent.config.spawnedBy).map((t) => t.agent);
-  const outcome = result.outcome ?? readJson<OutcomeCheck>(path.join(dir, 'outcome.json'));
+  const files = readWorkFiles(path.join(dir, 'work'));
+  const outcome = reassessOutcome(result.outcome ?? readJson<OutcomeCheck>(path.join(dir, 'outcome.json')), scenario.minWords ?? DEFAULT_MIN_WORDS, files['index.html'] ?? '');
   const milestoneHistory = readJson<MilestoneSnapshot[]>(path.join(dir, 'milestones.json')) ?? historyFromEvents(events, orchestrator.config.id);
   return {
     scenario,
@@ -81,7 +91,7 @@ export function loadRunData(batchDir: string, result: RunResult, events: { t?: s
     timedOut: result.timedOut,
     inbox: readJson<InboxItem[]>(path.join(dir, 'inbox.json')) ?? [],
     userLog: readJson<UserAction[]>(path.join(dir, 'user-log.json')) ?? result.userLog ?? [],
-    files: readWorkFiles(path.join(dir, 'work')),
+    files,
     peers,
     milestoneHistory,
   };
