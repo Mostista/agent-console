@@ -2,11 +2,13 @@ import { MAX_MILESTONES, MIN_MILESTONES, type Milestones } from '@console/shared
 
 export interface MilestoneInput {
   set?: unknown;
-  done?: unknown;
+  completed?: unknown;
   current?: unknown;
+  /** The old argument (an index). Never applied: its presence only produces an error that explains `completed`. */
+  done?: unknown;
 }
 
-export type MilestoneResult = { ok: true; milestones: Milestones; warning?: string } | { ok: false; error: string };
+export type MilestoneResult = { ok: true; milestones: Milestones } | { ok: false; error: string };
 
 const MAX_LABEL = 80;
 
@@ -23,16 +25,20 @@ function nextOpen(count: number, done: ReadonlySet<number>, from: number): numbe
 
 /**
  * The `milestones` tool as a pure function.
- * - `set` replaces the list (3 to 7 labels), clears `done`, and makes item 0 current unless `current` says otherwise.
- * - indexes start at 0
- * - `done: N` marks items 0..N finished: agents read it as "I'm through step N" (measured in docs/evals/baseline-subagents.md), so it is cumulative.
- *   A `done` equal to the item count (a 1-based slip) is clamped to the last item with a warning. The next open item becomes current.
- * - `current` moves the marker.
+ * - `set` replaces the list (3 to 7 labels), clears the progress, and makes item 0 current.
+ * - `completed: n` is a COUNT: the first n milestones are finished (0 = none, the item count = all). It sets the progress, it does not
+ *   add to it. An agent says "I have finished 2 of them" the same way every time, so there is no index to get wrong
+ *   (round 2 evals: `done: N` read as an index by Haiku and as a count by Sonnet). Out of range is an error, never clamped.
+ *   The first open item becomes current.
+ * - `current` (an index, not offered in the tool schema any more) moves the marker.
  * Several fields in one call apply in that order. Returns an error text instead of throwing, because the text goes back to the agent.
  */
 export function applyMilestones(prev: Milestones | null, input: MilestoneInput): MilestoneResult {
-  if (input.set === undefined && input.done === undefined && input.current === undefined) {
-    return { ok: false, error: 'give set, done or current' };
+  if (input.done !== undefined && input.completed === undefined) {
+    return { ok: false, error: 'use completed: <how many milestones are finished, counting from the first>' };
+  }
+  if (input.set === undefined && input.completed === undefined && input.current === undefined) {
+    return { ok: false, error: 'give set or completed' };
   }
   let items: string[];
   let done = new Set<number>();
@@ -54,17 +60,14 @@ export function applyMilestones(prev: Milestones | null, input: MilestoneInput):
     current = prev.current;
   }
 
-  let warning: string | undefined;
-  if (input.done !== undefined) {
-    let index = input.done;
-    if (isIndex(index) && index === items.length) {
-      // A 1-based slip ("done 5" for the fifth of five): accept it as the last item rather than failing the call.
-      index = items.length - 1;
-      warning = `indexes start at 0, so done ${items.length} is out of range; marked ${index} (the last one) instead`;
+  if (input.completed !== undefined) {
+    // Models sometimes send the number as text ("2"): accept that, it is unambiguous. Anything else must be a whole number.
+    const n = typeof input.completed === 'string' && /^\s*\d{1,3}\s*$/.test(input.completed) ? Number(input.completed) : input.completed;
+    if (!isIndex(n) || n > items.length) {
+      return { ok: false, error: `completed must be a whole number from 0 to ${items.length} (how many of your ${items.length} milestones are finished, counting from the first)` };
     }
-    if (!isIndex(index) || index >= items.length) return { ok: false, error: `done must be an index 0-${items.length - 1} (indexes start at 0)` };
-    for (let i = 0; i <= index; i++) done.add(i);
-    current = nextOpen(items.length, done, index + 1);
+    done = new Set(Array.from({ length: n }, (_, i) => i));
+    current = nextOpen(items.length, done, 0);
   }
   if (input.current !== undefined) {
     if (!isIndex(input.current) || input.current >= items.length) return { ok: false, error: `current must be an index 0-${items.length - 1} (indexes start at 0)` };
@@ -72,12 +75,12 @@ export function applyMilestones(prev: Milestones | null, input: MilestoneInput):
   }
   if (current !== null && done.has(current)) current = nextOpen(items.length, done, current);
 
-  return { ok: true, milestones: { items, done: [...done].sort((a, b) => a - b), current }, ...(warning ? { warning } : {}) };
+  return { ok: true, milestones: { items, done: [...done].sort((a, b) => a - b), current } };
 }
 
-/** "2/5" style progress for a tool reply, naming what is still open so the agent never has to guess. */
+/** "2/5, open: Review; Ship" style progress for a tool reply, naming what is still open (labels only, no indexes) so the agent never has to guess. */
 export function milestoneProgress(m: Milestones): string {
   const open = m.items.map((label, i) => ({ label, i })).filter(({ i }) => !m.done.includes(i));
-  const tail = open.length === 0 ? 'all done' : `open: ${open.map(({ label, i }) => `${i} ${label}`).join('; ')}`;
+  const tail = open.length === 0 ? 'all done' : `open: ${open.map(({ label }) => label).join('; ')}`;
   return `${m.done.length}/${m.items.length}, ${tail}`;
 }

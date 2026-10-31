@@ -41,8 +41,8 @@ async function appFor(rt: TestRuntime): Promise<FastifyInstance> {
 describe('milestones', () => {
   it('are stored, broadcast in agent.updated and survive a reload', () => {
     const { rt, svc, w1 } = team();
-    expect(svc.milestones(w1, { set: ['plan', 'build', 'test'] })).toBe('ok 0/3, open: 0 plan; 1 build; 2 test');
-    expect(svc.milestones(w1, { done: 0 })).toBe('ok 1/3, open: 1 build; 2 test');
+    expect(svc.milestones(w1, { set: ['plan', 'build', 'test'] })).toBe('ok 0/3, open: plan; build; test');
+    expect(svc.milestones(w1, { completed: 1 })).toBe('ok 1/3, open: build; test');
     const status = rt.manager.getAgent(w1).status;
     expect(status.milestones).toEqual({ items: ['plan', 'build', 'test'], done: [0], current: 1 });
     const last = [...rt.messages].reverse().find((m) => m.type === 'agent.updated' && m.agent.config.id === w1);
@@ -53,7 +53,7 @@ describe('milestones', () => {
   it('answers a bad call with a short error and changes nothing', () => {
     const { rt, svc, w1 } = team();
     expect(svc.milestones(w1, { set: ['only', 'two'] })).toMatch(/^error: set needs 3-7/);
-    expect(svc.milestones(w1, { done: 0 })).toMatch(/^error:/);
+    expect(svc.milestones(w1, { completed: 1 })).toMatch(/^error:/);
     expect(rt.manager.getAgent(w1).status.milestones).toBeNull();
   });
 });
@@ -376,7 +376,7 @@ describe('HTTP: inbox routes and token auth', () => {
     expect(rt.manager.getAgent(w1).status.milestones).toBeNull();
     const ok = await post(asAgent(w1, svc.tokenFor(w1)));
     expect(ok.statusCode).toBe(200);
-    expect(ok.json()).toEqual({ text: 'ok 0/3, open: 0 a; 1 b; 2 c' });
+    expect(ok.json()).toEqual({ text: 'ok 0/3, open: a; b; c' });
     expect(rt.manager.getAgent(w1).status.milestones?.items).toEqual(['a', 'b', 'c']);
     // the browser API itself needs no token
     expect((await app.inject({ method: 'GET', url: '/api/inbox' })).statusCode).toBe(200);

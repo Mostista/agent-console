@@ -367,13 +367,13 @@ describe('finish guard', () => {
   it('is refused while milestones are open, naming them; allowed once they are done', async () => {
     const { rt, svc, boss } = setup();
     svc.milestones(boss, { set: ['Plan the page', 'Write the code', 'Check it'] });
-    svc.milestones(boss, { done: 0 });
+    svc.milestones(boss, { completed: 1 });
     const refused = svc.finish(boss, { outcome: 'All done' });
-    expect(refused).toBe('error: you cannot finish yet: 2 milestones still open ("Write the code", "Check it"): mark them done first.');
+    expect(refused).toBe('error: you cannot finish yet: 2 milestones still open ("Write the code", "Check it"): finish them, then set completed: 3.');
     expect(isFinished(rt, boss)).toBe(false);
-    svc.milestones(boss, { done: 1 });
-    expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open \("Check it"\): mark it done first\.$/);
-    svc.milestones(boss, { done: 2 });
+    svc.milestones(boss, { completed: 2 });
+    expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open \("Check it"\): finish it, then set completed: 3\.$/);
+    svc.milestones(boss, { completed: 3 });
     expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^ok: you are finished/);
     await until(() => isFinished(rt, boss));
   });
@@ -387,9 +387,7 @@ describe('finish guard', () => {
     // both guards in one short line
     svc.milestones(boss, { set: ['a', 'b', 'c'] });
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/3 milestones still open .* 2 subagents are still running/);
-    svc.milestones(boss, { done: 0 });
-    svc.milestones(boss, { done: 1 });
-    svc.milestones(boss, { done: 2 });
+    svc.milestones(boss, { completed: 3 });
     rt.manager.sendMessage(a, 'go'); // alpha finishes
     await until(() => isFinished(rt, a));
     expect(svc.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: 1 subagent is still running (beta): end your turn and wait for its result.');

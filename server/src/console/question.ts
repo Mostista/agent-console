@@ -49,3 +49,16 @@ export function formatRequestOutcome(item: { kind: string; title: string }, acce
   if (item.kind === 'question' && !accepted) return `[console] The user skipped your question "${title}"; decide yourself.${tail}`;
   return `[console] Your request "${title}" was ${accepted ? 'ACCEPTED' : 'VETOED'}.${tail}`;
 }
+
+/**
+ * What the agent reads after the user handled a question card the console made from its chat message (`source: 'chat'`).
+ * The agent asked in plain chat, so it gets a plain reply, like normal Claude: the answer text, with "(answering: <question>)" added
+ * only when `needsContext` (the agent has moved on since asking, so a bare "Yes" would be unclear). A skip tells it to decide itself.
+ */
+export function formatChatAnswer(item: { title: string }, accepted: boolean, answer: string | null, comment: string | null, needsContext: boolean): string {
+  const c = comment?.trim();
+  if (!accepted) return `Skip that question and decide yourself.${c ? ` ${c}` : ''}`;
+  let text = answer !== null ? answer : 'Go ahead.';
+  if (needsContext) text += ` (answering: ${oneLine(item.title)})`;
+  return c ? `${text}\n${c}` : text;
+}
