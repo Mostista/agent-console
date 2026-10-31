@@ -364,15 +364,12 @@ describe('after the result', () => {
 });
 
 describe('finish guard', () => {
-  it('is refused while milestones are open, naming them; allowed once they are done', async () => {
+  it('open milestones no longer block: finish marks them all done and succeeds', async () => {
     const { rt, svc, boss } = setup();
     svc.milestones(boss, { set: ['Plan the page', 'Write the code', 'Check it'] });
     svc.milestones(boss, { completed: 1 });
-    const refused = svc.finish(boss, { outcome: 'All done' });
-    expect(refused).toBe('error: you cannot finish yet: 2 milestones still open ("Write the code", "Check it"): finish them, then set completed: 3.');
-    expect(isFinished(rt, boss)).toBe(false);
-    svc.milestones(boss, { completed: 3 });
-    expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^ok: you are finished/);
+    expect(svc.finish(boss, { outcome: 'All done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
+    expect(rt.manager.getAgent(boss).status.milestones!.done).toEqual([0, 1, 2]);
     await until(() => isFinished(rt, boss));
   });
 
@@ -385,6 +382,7 @@ describe('finish guard', () => {
     // both guards in one short line
     svc.milestones(boss, { set: ['a', 'b', 'c'] });
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/3 milestones still open .* 2 subagents are still running/);
+    expect(rt.manager.getAgent(boss).status.milestones!.done).toEqual([]); // a refusal leaves the milestones untouched
     svc.milestones(boss, { completed: 3 });
     rt.manager.sendMessage(a, 'go'); // alpha finishes
     await until(() => isFinished(rt, a));

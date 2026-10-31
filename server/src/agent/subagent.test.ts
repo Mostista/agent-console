@@ -111,21 +111,25 @@ describe('the protocol note', () => {
   it('stays within 110 words and covers spawn: when, waiting, results arrive as messages', () => {
     // 90 words before subagents and questions with options; 110 now (paid on every request of every top-level agent).
     expect(PROTOCOL_NOTE.trim().split(/\s+/).length).toBeLessThanOrEqual(110);
-    expect(PROTOCOL_NOTE).toMatch(/`spawn` starts a subagent for independent work/);
-    expect(PROTOCOL_NOTE).toMatch(/end your turn and wait/);
+    expect(PROTOCOL_NOTE).toMatch(/`spawn` starts a subagent: end your turn/);
     expect(PROTOCOL_NOTE).toContain('"[result from <name>]"');
   });
 
   it('tells agents to ask with `request` (one decision, options only for real choices, never in chat), to ask rather than invent, to stop at three questions, and to finish when done but never with a question open', () => {
-    expect(PROTOCOL_NOTE).toMatch(/`milestones` sets 3-5 milestones/);
+    expect(PROTOCOL_NOTE).toMatch(/`milestones` sets 3-5 milestones for the work itself \(never asking, reviewing or finishing\)/);
     expect(PROTOCOL_NOTE).toMatch(/`completed: n` = how many are finished, counting from the first/);
-    expect(PROTOCOL_NOTE).toMatch(/Update it as each step finishes, not at the end/);
-    expect(PROTOCOL_NOTE).toMatch(/call `request` \(kind question, one decision each\), never plain chat/);
-    expect(PROTOCOL_NOTE).toMatch(/offer options only for real choices/);
+    expect(PROTOCOL_NOTE).toMatch(/After each step, call it with the new count before the next; never one call at the end/);
+    expect(PROTOCOL_NOTE).toMatch(/call `request` \(kind question, one decision\), never plain chat/);
+    expect(PROTOCOL_NOTE).toMatch(/options only for real choices/);
     expect(PROTOCOL_NOTE).not.toMatch(/2-5/);
     expect(PROTOCOL_NOTE).toMatch(/Ask rather than invent a missing name, colour or content/);
-    expect(PROTOCOL_NOTE).toMatch(/at most three questions per task, then decide/);
-    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when your task is fully done, never with a question open/);
+    expect(PROTOCOL_NOTE).toMatch(/at most three questions, then decide/);
+    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when fully done, never with a question open/);
+  });
+
+  it('is exactly the round 4 winner evals/variants/r4-sonnet.txt', () => {
+    const file = path.resolve(import.meta.dirname, '../../../evals/variants/r4-sonnet.txt');
+    expect(PROTOCOL_NOTE).toBe(fs.readFileSync(file, 'utf8').trim());
   });
 
   it('can be replaced by a variant file for eval runs only, read once and never silently ignored', () => {
