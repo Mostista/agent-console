@@ -1,0 +1,109 @@
+/** Command-line parsing for `npm run eval:subagents`. Pure, so it is tested. */
+import { parseArgs } from 'node:util';
+import { MODELS, type EffortLevel } from '@console/shared';
+import { SCENARIOS } from './scenarios.js';
+
+/** The orchestrator models the eval accepts; short names map to explicit ids (never aliases). */
+export const ORCHESTRATOR_ALIASES: Record<string, string> = {
+  haiku: 'claude-haiku-5-5',
+  sonnet: 'claude-sonnet-5-5',
+  opus: 'claude-opus-5-5',
+};
+
+export interface EvalArgs {
+  orchestrators: string[];
+  scenarios: string[];
+  runs: number;
+  variant: string | null;
+  concurrency: number;
+  timeoutMin: number;
+  settleSec: number;
+  stuckSec: number;
+  maxAgents: number;
+  effort: EffortLevel;
+  fake: boolean;
+  list: boolean;
+  help: boolean;
+  serverPort: number;
+  webPort: number;
+}
+
+export const USAGE = `Usage: npm run eval:subagents -- [options]
+  --orchestrator haiku,sonnet,opus   orchestrator models (default: haiku); full ids such as claude-haiku-5-5 also work
+  --scenarios todo,tip,...           scenario ids (default: all: ${SCENARIOS.map((s) => s.id).join(', ')})
+  --runs N                           repetitions per scenario x orchestrator (default 1)
+  --variant FILE                     alternative protocol-note wording (CONSOLE_PROTOCOL_VARIANT_FILE for the server)
+  --concurrency N                    runs in parallel (default 2)
+  --timeout-min N                    per-run timeout in minutes (default 15)
+  --settle-sec N                     idle time before a run counts as over (default 6)
+  --stuck-sec N                      idle-but-unfinished subagents are scored after this long (default 120)
+  --max-agents N                     the server's concurrent-agent cap (default 12)
+  --effort low|medium|high|xhigh|max orchestrator effort (default medium)
+  --fake                             use the fake CLI: plumbing check only, no live agents, scores are meaningless
+  --list                             print the scenarios and exit
+Ports: EVAL_SERVER_PORT (default 4950), EVAL_WEB_PORT (default 4951). Never 4318 / 5173.`;
+
+const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function csv(v: string | undefined, fallback: string[]): string[] {
+  if (v === undefined) return fallback;
+  const parts = v.split(',').map((s) => s.trim()).filter(Boolean);
+  return parts.length === 0 ? fallback : parts;
+}
+
+function positiveInt(name: string, v: string | undefined, fallback: number, max: number): number {
+  if (v === undefined) return fallback;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`--${name} must be an integer from 1 to ${max} (got "${v}")`);
+  return n;
+}
+
+export function resolveOrchestrator(name: string): string {
+  const id = ORCHESTRATOR_ALIASES[name.toLowerCase()] ?? name;
+  if (!MODELS.some((m) => m.id === id)) throw new Error(`unknown orchestrator model "${name}" (use haiku, sonnet, opus or an explicit id)`);
+  return id;
+}
+
+export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): EvalArgs {
+  const { values } = parseArgs({
+    args: [...argv],
+    options: {
+      orchestrator: { type: 'string' },
+      scenarios: { type: 'string' },
+      runs: { type: 'string' },
+      variant: { type: 'string' },
+      concurrency: { type: 'string' },
+      'timeout-min': { type: 'string' },
+      'settle-sec': { type: 'string' },
+      'stuck-sec': { type: 'string' },
+      'max-agents': { type: 'string' },
+      effort: { type: 'string' },
+      fake: { type: 'boolean' },
+      list: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    },
+    strict: true,
+  });
+  const known = SCENARIOS.map((s) => s.id);
+  const scenarios = csv(values.scenarios, known);
+  for (const s of scenarios) if (!known.includes(s)) throw new Error(`unknown scenario "${s}" (known: ${known.join(', ')})`);
+  const effort = values.effort ?? 'medium';
+  if (!EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}`);
+  return {
+    orchestrators: [...new Set(csv(values.orchestrator, ['haiku']).map(resolveOrchestrator))],
+    scenarios: [...new Set(scenarios)],
+    runs: positiveInt('runs', values.runs, 1, 50),
+    variant: values.variant ?? null,
+    concurrency: positiveInt('concurrency', values.concurrency, 2, 8),
+    timeoutMin: positiveInt('timeout-min', values['timeout-min'], 15, 120),
+    settleSec: positiveInt('settle-sec', values['settle-sec'], 6, 120),
+    stuckSec: positiveInt('stuck-sec', values['stuck-sec'], 120, 900),
+    maxAgents: positiveInt('max-agents', values['max-agents'], 12, 32),
+    effort: effort as EffortLevel,
+    fake: values.fake === true || env.EVAL_FAKE_CLI === '1',
+    list: values.list === true,
+    help: values.help === true,
+    serverPort: positiveInt('EVAL_SERVER_PORT', env.EVAL_SERVER_PORT, 4950, 65535),
+    webPort: positiveInt('EVAL_WEB_PORT', env.EVAL_WEB_PORT, 4951, 65535),
+  };
+}
