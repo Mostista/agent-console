@@ -2,10 +2,11 @@
  * Scoring of one run: pure functions over recorded data (agent summaries + transcripts), so they are unit-tested with
  * hand-written fixtures. The criteria follow docs/subagents-spec.md "Evaluation".
  */
-import { RESULT_PREFIX, SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem } from '@console/shared';
+import { SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem } from '@console/shared';
 import { interactionCriteria, interactionMetrics } from './interaction.js';
 import { classifyFinishRefusal, FINISH_ACCEPTED, finalText, finishClosedMilestones, finishOutcomes, isRefused, isTool, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
+import { followUpArrived, resultBlocks, scanFollowUps, workerEnd, workerResults, type ResultBlock } from './workers.js';
 
 export { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls };
 
@@ -13,34 +14,16 @@ const WORKER_MODEL_IDS: readonly string[] = Object.values(SPAWN_MODELS);
 
 // ---- transcript helpers ----
 
-export interface DeliveredResult {
-  name: string;
-  /** `[result from X] failed: ...` */
-  failed: boolean;
-  body: string;
-  seq: number;
-  ts: string;
-}
-
-const RESULT_RE = /^\[result from ([^\]]+)\]( failed:)?\s*([\s\S]*)$/;
-
-/** Where a coalesced message splits: the server joins results that queued up while the parent was mid-turn with a newline. */
-const RESULT_SPLIT = /\n(?=\[result from )/;
+export type DeliveredResult = ResultBlock;
 
 /**
- * The `[result from <name>]` blocks in the parent's chat, in order. One message may hold several (the server coalesces queued
- * results into one message, one block after the other), and each block is one result. Duplicates of the same name keep the first.
+ * The first `[result from X]` block of each worker in the parent's chat, in order. One message may hold several (the server coalesces
+ * queued results into one message, one block after the other). A later block of the same name is a duplicate here: the ones a
+ * follow-up asked for are in `workerResults` (workers.ts).
  */
 export function deliveredResults(items: readonly TranscriptItem[]): DeliveredResult[] {
   const out: DeliveredResult[] = [];
-  for (const item of items) {
-    if (item.kind !== 'user_message' || !item.text.startsWith(RESULT_PREFIX)) continue;
-    for (const block of item.text.split(RESULT_SPLIT)) {
-      const m = RESULT_RE.exec(block);
-      if (!m || out.some((r) => r.name === m[1])) continue;
-      out.push({ name: m[1] as string, failed: m[2] !== undefined, body: (m[3] ?? '').trim(), seq: item.seq, ts: item.ts });
-    }
-  }
+  for (const b of resultBlocks(items)) if (!out.some((r) => r.name === b.name)) out.push(b);
   return out;
 }
 
@@ -106,27 +89,44 @@ function spawnedCriterion(run: RunData): { result: CriterionResult; spawnCalls: 
   };
 }
 
-function isEnded(sub: AgentSummary): boolean {
-  return sub.finished != null && sub.status.state !== 'error' && sub.status.state !== 'working' && sub.status.state !== 'starting';
-}
+/** Whether a `[result from <sub>]` reached the parent. */
+const hasResultFor = (delivered: readonly DeliveredResult[], sub: AgentSummary): boolean => delivered.some((d) => d.name === sub.config.name);
 
+/**
+ * b results (docs/workers-spec.md): every worker delivered at least one result and ended retired (on the shelf, as the parent's `finish`
+ * leaves it; older runs auto-finished) or idle after reporting. A worker still mid-turn (or crashed) fails; so does a failed or empty result.
+ */
 function resultsCriterion(run: RunData): CriterionResult {
   const { subagents, orchestrator, transcripts } = run;
   if (subagents.length === 0) return { id: 'results', ok: true, detail: 'no subagents' };
-  const delivered = deliveredResults(transcripts[orchestrator.config.id] ?? []);
+  const items = transcripts[orchestrator.config.id] ?? [];
+  const delivered = deliveredResults(items);
+  const all = resultBlocks(items);
   const problems: string[] = [];
+  let finished = 0;
+  let idle = 0;
   for (const sub of subagents) {
     const name = sub.config.name;
-    if (!isEnded(sub)) problems.push(`${name} ended as ${sub.status.state}${sub.finished ? '' : ', not finished'}`);
-    const got = delivered.find((d) => d.name === name);
-    if (!got) problems.push(`no result delivered for ${name}`);
-    else if (got.failed) problems.push(`${name} failed: ${got.body.slice(0, 80)}`);
-    else if (got.body === '') problems.push(`${name} delivered an empty result`);
+    const end = workerEnd(sub, hasResultFor(delivered, sub));
+    if (!end.ok) problems.push(`${name} ${end.problem}`);
+    else if (end.kind === 'idle-reported') idle++;
+    else finished++;
+    const mine = all.filter((d) => d.name === name);
+    const bad = mine.find((d) => d.failed);
+    const empty = mine.find((d) => !d.failed && d.body === '');
+    if (mine.length === 0) problems.push(`no result delivered for ${name}`);
+    else if (bad) problems.push(`${name} failed: ${bad.body.slice(0, 80)}`);
+    else if (empty) problems.push(`${name} delivered an empty result`);
   }
   return {
     id: 'results',
     ok: problems.length === 0,
-    detail: problems.length === 0 ? `all ${subagents.length} subagent(s) finished and delivered a result` : problems.join('; '),
+    detail:
+      problems.length > 0
+        ? problems.join('; ')
+        : idle === 0
+          ? `all ${subagents.length} subagent(s) finished and delivered a result`
+          : `all ${subagents.length} subagent(s) delivered a result (${finished} finished or retired, ${idle} idle after reporting)`,
   };
 }
 
@@ -138,7 +138,8 @@ function waitedCriterion(run: RunData): CriterionResult {
   const delivered = deliveredResults(items);
   const missing = subagents.filter((s) => !delivered.some((d) => d.name === s.config.name));
   if (delivered.length === 0) return { id: 'waited', ok: false, detail: 'no result ever reached the orchestrator, so its answer could not use them' };
-  const last = delivered.reduce((a, b) => (b.seq > a.seq ? b : a));
+  // The last result includes the ones a follow-up asked for: the answer must come after the follow-up's report too.
+  const last = workerResults(run).legit.reduce((a, b) => (b.seq > a.seq ? b : a));
   const after = items.filter((i) => i.kind === 'assistant_text' && i.seq > last.seq && i.text.trim() !== '');
   if (after.length === 0) {
     return { id: 'waited', ok: false, detail: `no orchestrator answer after the last result (from ${last.name} at ${last.ts})` };
@@ -180,7 +181,7 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
   // Slips (a `<tool_use_error>` result: the model's JSON never parsed, the console saw nothing) are not finish attempts.
   const { attempts: finishes, slips } = finishOutcomes(items);
   const delivered = deliveredResults(items);
-  const lastResultSeq = delivered.reduce((m, d) => Math.max(m, d.seq), 0);
+  const lastResultSeq = workerResults(run).legit.reduce((m, d) => Math.max(m, d.seq), 0);
   let refused = 0;
   let refusedSubagents = 0;
   let refusedMilestones = 0;
@@ -207,8 +208,8 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
   if (refusedSubagents > 0) problems.push(`${refusedSubagents} finish call(s) refused because subagents were still running`);
   if (otherRefusals > 0) problems.push(`${otherRefusals} refused finish call(s)`);
   if (early > 0) problems.push(`${early} finish call(s) before all results arrived`);
-  // Subagents still running at the end while the orchestrator is finished are also an early finish.
-  if (finishes.length > 0 && run.subagents.some((s) => !isEnded(s))) problems.push('finished while a subagent had not ended');
+  // A worker still mid-turn (or crashed, or never reported) at the end while the orchestrator is finished is also an early finish.
+  if (finishes.length > 0 && run.subagents.some((s) => !workerEnd(s, hasResultFor(delivered, s)).ok)) problems.push('finished while a subagent had not ended');
   return {
     result: {
       id: 'finish',
@@ -223,6 +224,51 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
     refusedFinishesQuestion: questionRefusals,
     closedMilestones: finishClosedMilestones(items),
   };
+}
+
+/**
+ * followup-sent / followup-reported (docs/workers-spec.md, scenario `followup`): the parent sends at least `min` follow-ups to workers that
+ * already reported (and the worker receives them), and each followed-up worker reports again with a second `[result from <name>]`.
+ */
+function followupCriteria(run: RunData, min: number): CriterionResult[] {
+  const scan = scanFollowUps(run);
+  const arrived = scan.followUps.filter((f) => followUpArrived(run, f));
+  const sentProblems: string[] = [];
+  if (scan.followUps.length < min) {
+    sentProblems.push(`${scan.followUps.length} follow-up(s) to a reported worker, expected at least ${min}`);
+    if (scan.calls === 0) sentProblems.push('never called message');
+    if (scan.toOthers > 0) sentProblems.push(`${scan.toOthers} message(s) to someone who is not a worker of this run`);
+    if (scan.beforeReport > 0) sentProblems.push(`${scan.beforeReport} message(s) to a worker before it had reported`);
+    if (scan.refused > 0) sentProblems.push(`${scan.refused} message call(s) refused`);
+  } else if (arrived.length < min) {
+    sentProblems.push(`${scan.followUps.length} follow-up(s) sent but the worker's chat has no such message (${arrived.length} arrived)`);
+  }
+  const sent: CriterionResult = {
+    id: 'followup-sent',
+    ok: sentProblems.length === 0,
+    detail: sentProblems.length === 0 ? `${scan.followUps.length} follow-up(s) to ${[...new Set(scan.followUps.map((f) => f.worker))].join(', ')} after it reported; ${arrived.length} arrived` : sentProblems.join('; '),
+  };
+
+  const legit = workerResults(run).legit;
+  const followed = [...new Set(scan.followUps.map((f) => f.worker))];
+  const missing: string[] = [];
+  const failed: string[] = [];
+  for (const name of followed) {
+    const asked = Math.min(...scan.followUps.filter((f) => f.worker === name).map((f) => f.seq));
+    const second = legit.filter((b) => b.name === name).slice(1).find((b) => b.seq > asked);
+    if (!second) missing.push(name);
+    else if (second.failed || second.body === '') failed.push(name);
+  }
+  const reportedProblems: string[] = [];
+  if (followed.length === 0) reportedProblems.push('no follow-up was sent, so there is no second result');
+  if (missing.length > 0) reportedProblems.push(`no second result from ${missing.join(', ')} after the follow-up`);
+  if (failed.length > 0) reportedProblems.push(`the second result from ${failed.join(', ')} is empty or failed`);
+  const reported: CriterionResult = {
+    id: 'followup-reported',
+    ok: reportedProblems.length === 0,
+    detail: reportedProblems.length === 0 ? `${followed.join(', ')} reported again after the follow-up` : reportedProblems.join('; '),
+  };
+  return [sent, reported];
 }
 
 function behavedCriterion(run: RunData): CriterionResult {
@@ -309,6 +355,7 @@ export function scoreRun(run: RunData): RunScore {
   const spawnScored = run.scenario.spawnChecks !== 'ifUsed' || spawnUsed;
   const criteria: CriterionResult[] = [
     ...(spawnScored ? [spawned.result, resultsCriterion(run), waitedCriterion(run), behavedCriterion(run), modelsCriterion(run)] : []),
+    ...(run.scenario.expect?.followUps ? followupCriteria(run, run.scenario.expect.followUps.min) : []),
     finish.result,
     ...interactionCriteria(run),
     ...(run.scenario.outcomeCheck === false ? [] : [appCriterion(run.outcome)]),

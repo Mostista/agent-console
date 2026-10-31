@@ -11,8 +11,10 @@ import { MAX_RESULT_CHARS, type ToolCallItem, type TranscriptItem } from '@conso
 import { askSurfaceCounts, askedQuestionList, callStartMs, deliveryOf, distinctQuestions, isWorkCall, requestCalls } from './interaction.js';
 import { classifyFinishRefusal, finalText, finishOutcomes, isRefused, isSlipResult, isTool, norm, resultOf, toolCalls } from './tx.js';
 import type { OutcomeCheck, RunData } from './types.js';
+import { scanFollowUps, spawnCallOf, workerEnd, workerResults } from './workers.js';
 
-export const METRICS_VERSION = 1;
+/** 2: group F gained `depth` (docs/workers-spec.md); older stored metrics are computed again from the stored run. */
+export const METRICS_VERSION = 2;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // shapes
@@ -138,7 +140,41 @@ export interface RunMetrics {
     missedSpawn: boolean;
     /** Share of each worker result's identifying tokens (backticked names, else longer words) that show up in the final files. */
     resultUsed: { perWorker: { name: string; tokens: number; found: number; share: number | null }[]; share: number | null };
+    /** How deep the workers worked (docs/workers-spec.md). Absent in metrics stored before version 2. */
+    depth?: WorkerDepth;
   };
+}
+
+/** One worker's depth. */
+export interface WorkerDepthEntry {
+  name: string;
+  /** Tool calls of the worker (console tools excluded). */
+  toolCalls: number;
+  /** Calls that check the work: a node / test run, or a browser / jsdom driver (see `isVerificationCall`). */
+  verificationSteps: number;
+  /** Characters of the `task` the parent gave in its `spawn` call (else the worker's first message). */
+  briefChars: number;
+  /** Accepted `message`s the parent sent to it after it had reported. */
+  followUps: number;
+  /** `[result from <name>]` blocks that counted (the first, plus one per follow-up that was answered). */
+  reports: number;
+}
+
+export interface WorkerDepth {
+  perWorker: WorkerDepthEntry[];
+  /** A scenario that builds an app, so each worker is expected to check its work. */
+  appTask: boolean;
+  /** Means over the workers; null without workers. */
+  toolCallsPerWorker: number | null;
+  verificationPerWorker: number | null;
+  followUpsPerWorker: number | null;
+  /** The fewest verification steps of any worker (the figure held to ">= 1 on app tasks") and the shortest brief (held to ">= 300"). */
+  fewestVerification: number | null;
+  shortestBrief: number | null;
+  meanBrief: number | null;
+  /** Workers with no verification step, and briefs under `BRIEF_TARGET_CHARS`. */
+  unverified: number;
+  thinBriefs: number;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -677,15 +713,21 @@ function resultDeliveries(run: RunData): RunMetrics['e']['results'] {
   const delaysMs: number[] = [];
   let lost = 0;
   let duplicates = 0;
+  // A worker that got a follow-up reports again: those results are expected, not duplicates.
+  const { legit } = workerResults(run);
+  const asked = scanFollowUps(run).followUps;
   for (const sub of run.subagents) {
     const mine = blocks.filter((b) => b.name === sub.config.name);
     if (mine.length === 0) lost++;
-    duplicates += Math.max(0, mine.length - 1);
-    const first = mine[0];
-    if (first) {
-      const { end } = workerInterval(run, sub.config.id);
-      if (Number.isFinite(end)) delaysMs.push(Math.max(0, ms(first.ts) - end));
-    }
+    duplicates += Math.max(0, mine.length - legit.filter((b) => b.name === sub.config.name).length);
+    // The delay is measured from the end of the turn that produced the result: with follow-ups, the n-th result follows the n-th turn end.
+    const turnEnds = tx(run, sub.config.id).filter((i) => i.kind === 'turn_end');
+    const followed = asked.some((f) => f.worker === sub.config.name);
+    mine.forEach((b, k) => {
+      if (k > 0 && !followed) return;
+      const end = followed ? ms(turnEnds[k]?.ts ?? '') : workerInterval(run, sub.config.id).end;
+      if (Number.isFinite(end)) delaysMs.push(Math.max(0, ms(b.ts) - end));
+    });
   }
   const sizes = blocks.map((b) => b.body.length);
   return {
@@ -751,8 +793,9 @@ export function serverErrorLines(log: string): string[] {
 
 function stabilityOf(run: RunData, serverLog: string): RunMetrics['e']['stability'] {
   const agents = runAgents(run);
-  const ended = (s: { finished?: unknown; status: { state: string } }): boolean => s.finished != null && s.status.state !== 'error' && s.status.state !== 'working' && s.status.state !== 'starting';
-  const unfinishedWorkers = run.subagents.filter((s) => !ended(s)).length;
+  // A worker that reported and sits idle counts as ended (docs/workers-spec.md), like one that was retired or auto-finished.
+  const reportedNames = new Set(workerResults(run).legit.map((b) => b.name));
+  const unfinishedWorkers = run.subagents.filter((s) => !workerEnd(s, reportedNames.has(s.config.name)).ok).length;
   const agentErrors = [run.orchestrator, ...run.subagents].filter((a) => a.status.state === 'error').length;
   const transcriptErrors = sum(agents.map((a) => a.items.filter((i) => i.kind === 'error').length));
   // Only server errors that name one of this run's agents are the run's; the unattributed ones are the batch's (serverErrorLines).
@@ -788,6 +831,64 @@ export function resultTokens(body: string): string[] {
   const words = new Set<string>(ticked);
   for (const w of body.toLowerCase().match(/[a-z][a-z0-9_-]{4,}/g) ?? []) if (!RESULT_STOP.has(w)) words.add(w);
   return [...words];
+}
+
+/** A brief shorter than this is thin (docs/workers-spec.md: goal, files, how to verify, what to report). */
+export const BRIEF_TARGET_CHARS = 300;
+
+const INSTALL_ONLY = /^\s*(?:npm|npx|pnpm|yarn)\s+(?:install|i|ci|add|init)\b/i;
+
+/**
+ * A call that checks work: a node / test run, or a browser / jsdom driver (the same notions as `verificationSteps`). Installing a
+ * package is not checking anything. Only the tool's name and a shell call's command say what was run.
+ */
+export function isVerificationCall(c: ToolCallItem): boolean {
+  if (isConsoleTool(c)) return false;
+  if (c.name !== 'Bash') return BROWSER_TOOL.test(c.name);
+  const command = str(c.input.command);
+  if (INSTALL_ONLY.test(command)) return false;
+  return BROWSER_STEP.test(command) || NODE_STEP.test(command);
+}
+
+/** An app-building scenario: the browser check ran on files in the work folder, or the scenario lists `step:` requirements. */
+function isAppTask(run: RunData): boolean {
+  return run.outcome?.files !== undefined || (run.scenario.requirements ?? []).some((r) => r.startsWith('step:'));
+}
+
+const mean = (xs: readonly number[]): number | null => (xs.length === 0 ? null : round(sum(xs) / xs.length, 2));
+
+function depthOf(run: RunData): WorkerDepth {
+  const { followUps } = scanFollowUps(run);
+  const { legit } = workerResults(run);
+  const perWorker: WorkerDepthEntry[] = run.subagents.map((s) => {
+    const items = tx(run, s.config.id);
+    const workerCalls = calls(items).filter((c) => !isConsoleTool(c));
+    const spawn = spawnCallOf(run, s.config.name);
+    const task = str(spawn?.input.task);
+    const first = items.find((i) => i.kind === 'user_message');
+    return {
+      name: s.config.name,
+      toolCalls: workerCalls.length,
+      verificationSteps: workerCalls.filter(isVerificationCall).length,
+      briefChars: task !== '' ? task.length : first?.kind === 'user_message' ? first.text.length : 0,
+      followUps: followUps.filter((f) => f.worker === s.config.name).length,
+      reports: legit.filter((b) => b.name === s.config.name).length,
+    };
+  });
+  const brief = perWorker.map((w) => w.briefChars);
+  const verify = perWorker.map((w) => w.verificationSteps);
+  return {
+    perWorker,
+    appTask: isAppTask(run),
+    toolCallsPerWorker: mean(perWorker.map((w) => w.toolCalls)),
+    verificationPerWorker: mean(verify),
+    followUpsPerWorker: mean(perWorker.map((w) => w.followUps)),
+    fewestVerification: verify.length === 0 ? null : Math.min(...verify),
+    shortestBrief: brief.length === 0 ? null : Math.min(...brief),
+    meanBrief: mean(brief),
+    unverified: verify.filter((n) => n === 0).length,
+    thinBriefs: brief.filter((n) => n < BRIEF_TARGET_CHARS).length,
+  };
 }
 
 function subagentsOf(run: RunData, tokensTotal: number): RunMetrics['f'] {
@@ -826,6 +927,7 @@ function subagentsOf(run: RunData, tokensTotal: number): RunMetrics['f'] {
     expectSpawn,
     missedSpawn: expectSpawn && run.subagents.length === 0,
     resultUsed: { perWorker, share: totalTokens === 0 ? null : round(sum(perWorker.map((w) => w.found)) / totalTokens, 3) },
+    depth: depthOf(run),
   };
 }
 
