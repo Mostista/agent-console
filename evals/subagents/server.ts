@@ -1,0 +1,115 @@
+/**
+ * Starts an ISOLATED console server for an eval session: its own data dir under evals/.runs, its own ports, never the
+ * user's server (4318 / 5173) or its data/ folder. No web app is needed: the harness talks to the API and /ws directly.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { SERVER_PORT, WEB_PORT } from '@console/shared';
+import { ConsoleClient } from './client.js';
+
+export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export interface ServerOptions {
+  dataDir: string;
+  port: number;
+  webPort: number;
+  logFile: string;
+  /** Use the fake CLI (server/test/fake-claude.mjs) through evals/subagents/fake-server.ts: plumbing checks only. */
+  fake: boolean;
+  /** Passed to the server as CONSOLE_PROTOCOL_VARIANT_FILE. */
+  variantFile?: string;
+}
+
+export interface ServerHandle {
+  client: ConsoleClient;
+  pid: number | undefined;
+  stop(): Promise<void>;
+}
+
+/** Refuses anything that could touch the user's own server or data. */
+export function assertIsolated(opts: Pick<ServerOptions, 'dataDir' | 'port' | 'webPort'>): void {
+  for (const [name, p] of [['server port', opts.port], ['web port', opts.webPort]] as const) {
+    if (p === SERVER_PORT || p === WEB_PORT) throw new Error(`${name} ${p} is the user's dev port: pick another (EVAL_SERVER_PORT / EVAL_WEB_PORT)`);
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error(`${name} ${p} is not a usable port`);
+  }
+  if (opts.port === opts.webPort) throw new Error('server port and web port must differ');
+  const data = path.resolve(opts.dataDir).toLowerCase();
+  const users = path.join(REPO_ROOT, 'data').toLowerCase();
+  if (data === users || data.startsWith(users + path.sep)) throw new Error(`data dir ${opts.dataDir} is inside the repo's data/ folder`);
+}
+
+function tsxLoader(): string {
+  return pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href;
+}
+
+async function waitHealthy(port: number, child: ChildProcess, logFile: string, timeoutMs = 60_000): Promise<void> {
+  const t0 = Date.now();
+  let exited: number | null = null;
+  child.once('exit', (code) => (exited = code ?? -1));
+  while (Date.now() - t0 < timeoutMs) {
+    if (exited !== null) throw new Error(`the server exited with code ${exited} before it was ready (see ${logFile})`);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (res.ok) return;
+    } catch {
+      /* not listening yet */
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`the server did not become healthy within ${timeoutMs / 1000}s (see ${logFile})`);
+}
+
+function killTree(child: ChildProcess): Promise<void> {
+  return new Promise((resolve) => {
+    if (child.pid === undefined || child.exitCode !== null) return resolve();
+    child.once('exit', () => resolve());
+    if (process.platform === 'win32') {
+      // child.kill() on Windows is a hard kill of the server only: its claude.exe children would be orphaned.
+      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => child.kill());
+    } else {
+      child.kill('SIGTERM');
+    }
+    setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve();
+    }, 8000).unref();
+  });
+}
+
+export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
+  assertIsolated(opts);
+  fs.mkdirSync(opts.dataDir, { recursive: true });
+  fs.mkdirSync(path.dirname(opts.logFile), { recursive: true });
+  const entry = opts.fake ? path.join(REPO_ROOT, 'evals', 'subagents', 'fake-server.ts') : path.join(REPO_ROOT, 'server', 'src', 'index.ts');
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    CONSOLE_PORT: String(opts.port),
+    CONSOLE_WEB_PORT: String(opts.webPort),
+    CONSOLE_DATA_DIR: opts.dataDir,
+    LOG_LEVEL: process.env.EVAL_SERVER_LOG_LEVEL ?? 'warn',
+  };
+  if (opts.variantFile) env.CONSOLE_PROTOCOL_VARIANT_FILE = path.resolve(opts.variantFile);
+  else delete env.CONSOLE_PROTOCOL_VARIANT_FILE;
+
+  const log = fs.openSync(opts.logFile, 'a');
+  const child = spawn(process.execPath, ['--import', tsxLoader(), entry], { cwd: REPO_ROOT, env, stdio: ['ignore', log, log], windowsHide: true });
+  child.on('error', (err) => fs.writeSync(log, `spawn error: ${err.message}\n`));
+  await waitHealthy(opts.port, child, opts.logFile);
+
+  const client = new ConsoleClient(opts.port, opts.webPort);
+  await client.fetchSecret();
+  return {
+    client,
+    pid: child.pid,
+    async stop() {
+      client.close();
+      // Stop every agent process first so none is left behind if the kill below misses a child.
+      await client.api('POST', '/api/agents/pause-all', {}).catch(() => undefined);
+      await killTree(child);
+      fs.closeSync(log);
+    },
+  };
+}

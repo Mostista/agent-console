@@ -1,0 +1,141 @@
+/**
+ * Subagent eval harness: runs real `claude` agents (scenario prompt -> orchestrator -> subagents) against an isolated console
+ * server and scores each run. See docs/subagents-spec.md "Evaluation".
+ *
+ *   npm run eval:subagents -- --orchestrator haiku,sonnet --scenarios todo,tip --runs 3 --variant path.txt --concurrency 2
+ *
+ * Output: evals/.runs/<timestamp>/results.json, summary.md, ws-events.jsonl, server.log and, per run,
+ * <scenario>/<orch>-<n>/{run.json, outcome.json, app.png, transcripts/*.json, work/}.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { BrowserHost } from './app-check.js';
+import { USAGE, parseEvalArgs } from './args.js';
+import { planJobs } from './plan.js';
+import { aggregate, renderSummary, renderTable } from './report.js';
+import { runOne, type EvalContext } from './run.js';
+import { SCENARIOS } from './scenarios.js';
+import { REPO_ROOT, startServer, type ServerHandle } from './server.js';
+import type { RunResult } from './types.js';
+
+/** Local time, e.g. 20261031-132338. */
+const stamp = (d = new Date()): string => {
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+};
+
+async function pool<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length && !stopping) {
+      const item = items[next++] as T;
+      await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
+}
+
+let stopping = false;
+
+async function main(): Promise<void> {
+  const args = parseEvalArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log(USAGE);
+    return;
+  }
+  if (args.list) {
+    for (const s of SCENARIOS) console.log(`${s.id.padEnd(9)} min ${s.minSubagents} max ${s.maxSubagents}  ${s.prompt}`);
+    return;
+  }
+  const jobs = planJobs(args);
+  const needsChrome = jobs.some((j) => j.scenario.kind === 'app');
+  if (needsChrome && !args.fake && BrowserHost.chromePath() === null) {
+    console.warn('[eval] no Chrome at CHROME_EXE / the default path: playwright will try its "chrome" channel');
+  }
+  if (!fs.existsSync(path.join(REPO_ROOT, 'console-mcp', 'dist', 'index.js'))) {
+    console.warn('[eval] console-mcp/dist is missing: agents will start console-mcp from source through tsx (slower). Run `npm run build` first for real runs.');
+  }
+
+  const startedAt = new Date();
+  const runRoot = path.join(REPO_ROOT, 'evals', '.runs', stamp(startedAt));
+  fs.mkdirSync(runRoot, { recursive: true });
+  const log = (m: string): void => console.log(`[eval ${new Date().toLocaleTimeString('en-GB')}] ${m}`);
+
+  let variantLabel: string | null = null;
+  if (args.variant) {
+    const text = fs.readFileSync(args.variant, 'utf8');
+    fs.writeFileSync(path.join(runRoot, 'variant.txt'), text);
+    variantLabel = `${path.basename(args.variant)} (sha256 ${crypto.createHash('sha256').update(text).digest('hex').slice(0, 10)})`;
+  }
+
+  log(`run folder ${runRoot}`);
+  log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}`);
+  log(`isolated server on 127.0.0.1:${args.serverPort} (web port ${args.webPort} for the session secret only)`);
+
+  const server: ServerHandle = await startServer({
+    dataDir: path.join(runRoot, 'data'),
+    port: args.serverPort,
+    webPort: args.webPort,
+    logFile: path.join(runRoot, 'server.log'),
+    fake: args.fake,
+    variantFile: args.variant ?? undefined,
+  });
+  const browser = new BrowserHost();
+  const results: RunResult[] = [];
+
+  const writeResults = (ended: Date): void => {
+    const meta = {
+      startedAt: startedAt.toISOString(),
+      endedAt: ended.toISOString(),
+      variant: variantLabel,
+      orchestrators: args.orchestrators,
+      scenarios: args.scenarios,
+      runsPerCell: args.runs,
+      fake: args.fake,
+    };
+    fs.writeFileSync(path.join(runRoot, 'results.json'), JSON.stringify({ meta, groups: aggregate(results), runs: results }, null, 2));
+    fs.writeFileSync(path.join(runRoot, 'summary.md'), renderSummary(results, meta));
+  };
+
+  const shutdown = async (): Promise<void> => {
+    stopping = true;
+    writeResults(new Date());
+    await browser.close();
+    await server.stop();
+  };
+  process.once('SIGINT', () => {
+    log('interrupted: stopping');
+    void shutdown().finally(() => process.exit(130));
+  });
+
+  try {
+    await server.client.connect(path.join(runRoot, 'ws-events.jsonl'));
+    await server.client.api('PATCH', '/api/settings', { permissionMode: 'bypassPermissions', maxConcurrentAgents: args.maxAgents });
+    const ctx: EvalContext = {
+      client: server.client,
+      browser,
+      runRoot,
+      timeoutMs: args.timeoutMin * 60_000,
+      settleMs: args.settleSec * 1000,
+      stuckMs: args.stuckSec * 1000,
+      effort: args.effort,
+      log,
+    };
+    await pool(jobs, args.concurrency, async (job) => {
+      results.push(await runOne(ctx, job));
+      writeResults(new Date());
+    });
+  } finally {
+    await shutdown();
+  }
+
+  console.log('\n' + renderTable(aggregate(results)));
+  console.log(`\nresults: ${path.join(runRoot, 'results.json')}\nsummary: ${path.join(runRoot, 'summary.md')}`);
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : err);
+  if (err instanceof Error && /unknown|must be|Unknown/.test(err.message)) console.error('\n' + USAGE);
+  process.exit(1);
+});

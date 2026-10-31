@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tasks</title><style>.task.completed .label { text-decoration: line-through; } .task { display: flex; gap: .5rem; }</style></head>
+<body>
+  <div class="app">
+    <input type="text" id="task-input" placeholder="New task">
+    <button id="plus" aria-label="Add task">+</button>
+    <div id="tasks"></div>
+  </div>
+  <script>
+    let items = JSON.parse(localStorage.getItem('tasks') || '[]');
+    const wrap = document.getElementById('tasks');
+    const persist = () => localStorage.setItem('tasks', JSON.stringify(items));
+    function draw() {
+      wrap.innerHTML = '';
+      items.forEach((it, i) => {
+        const row = document.createElement('div');
+        row.className = 'task' + (it.c ? ' completed' : '');
+        const label = document.createElement('span');
+        label.className = 'label';
+        label.textContent = it.t;
+        label.onclick = () => { it.c = !it.c; persist(); draw(); };
+        const x = document.createElement('button');
+        x.textContent = '×';
+        x.title = 'Remove';
+        x.onclick = () => { items.splice(i, 1); persist(); draw(); };
+        row.append(label, x);
+        wrap.append(row);
+      });
+    }
+    const add = () => {
+      const v = document.getElementById('task-input').value.trim();
+      if (v) { items.push({ t: v, c: false }); document.getElementById('task-input').value = ''; persist(); draw(); }
+    };
+    document.getElementById('plus').onclick = add;
+    draw();
+  </script>
+</body>
+</html>
