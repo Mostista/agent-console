@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { AgentSummary, InboxItem } from '@console/shared';
-import { handledItems, needsUser, relativeTime, sortNewestFirst, statusTag } from '../lib/inbox';
+import { answerQuote, handledItems, needsUser, relativeTime, sortNewestFirst, statusTag } from '../lib/inbox';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
 import { InboxCard } from './InboxCard';
@@ -16,6 +16,11 @@ function PastRow({ item }: { item: InboxItem }) {
         <span className={`tag${tag.tone === 'no' ? ' no' : tag.tone === 'muted' ? ' dim' : ''}`}>{tag.label}</span>
       </div>
       <div className="rp-s">{relativeTime(item.resolvedAt ?? item.createdAt, now)}</div>
+      {answerQuote(item) && (
+        <div className="rp-c" data-quote="answer">
+          <b>Your answer:</b> {answerQuote(item)}
+        </div>
+      )}
       {item.comment && (
         <div className="rp-c">
           <b>You:</b> {item.comment}

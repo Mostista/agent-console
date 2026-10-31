@@ -1,5 +1,5 @@
 /** Pure inbox helpers: ordering, counts, wording and relative times. No React, no I/O. */
-import type { InboxDecision, InboxItem, InboxStatus } from '@console/shared';
+import { MAX_REQUEST_OPTIONS, type InboxDecision, type InboxItem, type InboxStatus } from '@console/shared';
 
 /** Newest first. Ties (same millisecond) keep a stable order by id. */
 export function sortNewestFirst(items: Iterable<InboxItem>): InboxItem[] {
@@ -99,10 +99,61 @@ export function answeredStatus(decision: InboxDecision): InboxStatus {
   return ANSWER_STATUS[decision];
 }
 
-/** Tag on a handled item. System notes read "Note" (they are stored as expired because nothing can be answered). */
+/** A question the user answers with an option or words (not a permission prompt, not a tool call). Everything else keeps Accept / Veto. */
+export function isQuestionCard(item: Pick<InboxItem, 'kind' | 'blocking' | 'tool'>): boolean {
+  return item.kind === 'question' && !item.blocking && item.tool === null;
+}
+
+/** The choices to show: trimmed, empty and repeated ones dropped, at most MAX_REQUEST_OPTIONS. Empty when the question is free text only. */
+export function questionOptions(item: Pick<InboxItem, 'options'>): string[] {
+  const out: string[] = [];
+  for (const raw of item.options ?? []) {
+    const o = typeof raw === 'string' ? raw.trim() : '';
+    if (o !== '' && !out.includes(o)) out.push(o);
+    if (out.length === MAX_REQUEST_OPTIONS) break;
+  }
+  return out;
+}
+
+/** The option a number key picks ("1" is the first), or null for any other key, a key past the last option, or a key pressed with a modifier. */
+export function optionForKey(key: string, options: readonly string[], mods: { ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean } = {}): string | null {
+  if (mods.ctrlKey || mods.altKey || mods.metaKey) return null;
+  if (!/^[1-9]$/.test(key)) return null;
+  return options[Number(key) - 1] ?? null;
+}
+
+/** The typed answer ready to send: trimmed, or null when there is nothing but white space. */
+export function typedAnswer(text: string): string | null {
+  const t = text.trim();
+  return t === '' ? null : t;
+}
+
+/** Enter sends the typed answer; Shift+Enter is a new line, and Enter while an input method is composing belongs to the method. */
+export function sendsOnEnter(e: { key: string; shiftKey: boolean; isComposing?: boolean }): boolean {
+  return e.key === 'Enter' && !e.shiftKey && !e.isComposing;
+}
+
+/** What the user did with a question, from the status the card will have. */
+export function questionOutcome(status: InboxStatus): 'answered' | 'skipped' | null {
+  if (status === 'accepted') return 'answered';
+  if (status === 'vetoed') return 'skipped';
+  return null;
+}
+
+/** What History quotes under a question the user answered: the answer text. Skipped and unanswered questions quote nothing. */
+export function answerQuote(item: Pick<InboxItem, 'kind' | 'status' | 'answer'>): string | null {
+  return item.kind === 'question' && item.status === 'accepted' && item.answer ? item.answer : null;
+}
+
+/** Tag on a handled item. System notes read "Note" (they are stored as expired because nothing can be answered). Questions read "Answered" / "Skipped". */
 export function statusTag(item: Pick<InboxItem, 'status' | 'kind'> & { deliveryFailed?: boolean }): { label: string; tone: 'ok' | 'no' | 'muted' } {
   if (item.kind === 'system') return { label: 'Note', tone: 'muted' };
   if (item.deliveryFailed) return { label: 'Delivery failed', tone: 'no' };
+  if (item.kind === 'question') {
+    const outcome = questionOutcome(item.status);
+    if (outcome === 'answered') return { label: 'Answered', tone: 'ok' };
+    if (outcome === 'skipped') return { label: 'Skipped', tone: 'muted' };
+  }
   const tone = item.status === 'vetoed' || item.status === 'denied' ? 'no' : item.status === 'expired' ? 'muted' : 'ok';
   return { label: STATUS_LABEL[item.status], tone };
 }
