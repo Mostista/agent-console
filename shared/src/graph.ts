@@ -116,6 +116,8 @@ export const SPAWN_MODELS: Record<SpawnModel, string> = {
   haiku: 'claude-haiku-5-5',
   sonnet: 'claude-sonnet-5-5',
 };
+/** The model a worker gets when `spawn` names none (docs/workers-spec.md). Its effort is medium (Haiku: low). */
+export const DEFAULT_SPAWN_MODEL: SpawnModel = 'sonnet';
 /** Most subagents one parent may have running at once. */
 export const MAX_RUNNING_SUBAGENTS = 6;
 /** Prefix of the message that carries a subagent's result to its parent: `[result from <name>]\n<text>`. */

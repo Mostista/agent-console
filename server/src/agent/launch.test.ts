@@ -65,6 +65,17 @@ describe('buildLaunch', () => {
     expect(l.args).not.toContain('--settings');
   });
 
+  it('every lean and ultra agent gets the six file tools plus WebSearch and WebFetch (docs/workers-spec.md)', () => {
+    expect(LEAN_TOOLS).toBe('Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch');
+    for (const mode of ['lean', 'ultra'] as const) {
+      const l = buildLaunch({ ...base, mode }, globals);
+      expect(l.args[l.args.indexOf('--tools') + 1]).toBe('Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch');
+    }
+    expect(ULTRA_SYSTEM_PROMPT).toContain('WebSearch and WebFetch');
+    // off mode passes no list at all: the CLI default set already has both web tools
+    expect(buildLaunch({ ...base, mode: 'off' }, globals).args).not.toContain('--tools');
+  });
+
   it('lean: restricted tools, dynamic sections excluded, read guard, lean env; slash commands stay enabled', () => {
     const l = buildLaunch({ ...base, mode: 'lean' }, globals);
     expect(l.args).toEqual([

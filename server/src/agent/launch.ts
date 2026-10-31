@@ -27,11 +27,15 @@ import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode
  * tools never prompt. `--mcp-config` carries the per-agent console server (docs: headless / cli-reference).
  */
 
-export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep';
+/**
+ * The tool list of lean and ultra agents (both pass it as `--tools`). WebSearch and WebFetch are on for every agent
+ * (docs/workers-spec.md; about +250 cached tokens per request).
+ */
+export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch';
 
 /** The A/B-tested short system prompt used by ultra mode. Placeholder until the real prompt is settled. */
 export const ULTRA_SYSTEM_PROMPT =
-  'You are a coding agent working in the current directory with Read, Write, Edit, Bash, Glob and Grep tools. ' +
+  'You are a coding agent working in the current directory with Read, Write, Edit, Bash, Glob, Grep, WebSearch and WebFetch tools. ' +
   'Read the relevant files before editing. Make minimal, correct changes that satisfy the task, its spec and its tests. ' +
   'Always run the tests to verify before finishing and fix any failure. Do not edit tests unless asked. ' +
   'When done, reply with a brief summary of what changed.';

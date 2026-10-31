@@ -1,7 +1,7 @@
 import { MAX_RESULT_CHARS, RESULT_PREFIX, neutralizeAgentText } from '@console/shared';
 
 /**
- * Pure helpers for subagents (docs/subagents-spec.md): names, sprites, the prompt note, and the text of the messages that
+ * Pure helpers for workers, the spawned subagents (docs/subagents-spec.md, docs/workers-spec.md): names, sprites, the prompt note, and the text of the messages that
  * carry a subagent's result (or failure) to its parent. Nothing here touches the manager, the store or a process.
  */
 
@@ -50,14 +50,15 @@ export function pickSubagentSprite(all: readonly string[], parentSprite: string,
 }
 
 /**
- * The text of the system prompt note of a subagent: short and Claude-like. It replaces the console protocol note, because a
- * subagent has no console tools. `own` is a role prompt the user typed for it (normally empty).
+ * The text of the system prompt note of a worker (docs/workers-spec.md, at most 60 words): short and Claude-like. It replaces the
+ * console protocol note, because a worker has no console tools. `own` is a role prompt the user typed for it (normally empty).
  */
 export function subagentPrompt(own: string, parentName: string | null): string {
   const boss = parentName ?? 'its parent';
   const note =
-    `You are a subagent working for ${boss}. Do the task you are given completely, then reply with your final result; that reply is returned to ${boss}. ` +
-    'Keep it concise and list any files you created or changed. You cannot ask questions: if something is unclear, make a sensible choice and say so in your result.';
+    `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
+    'Then reply with a report: what you did, how you verified it, what is left or uncertain. ' +
+    `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task.`;
   return own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
 }
 
@@ -84,7 +85,7 @@ export function formatFailureMessage(name: string, reason: string): string {
   return `${RESULT_PREFIX}${name}] failed: ${clip(neutralizeResultText(oneLine(reason)) || 'it did not finish', MAX_FAILURE_REASON)}`;
 }
 
-/** The report outcome for the Completed card: the final text, whitespace kept, trimmed to about 600 characters. */
+/** The report outcome for the Completed card when the worker is retired: its last report, whitespace kept, trimmed to about 600 characters. */
 export function reportOutcome(text: string): string {
   return clip(text.trim(), MAX_REPORT_OUTCOME) || 'Done (no output).';
 }

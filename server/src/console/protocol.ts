@@ -4,7 +4,8 @@ import fs from 'node:fs';
  * The console protocol note appended to every top-level agent's system prompt (one place). Keep it at 110 words or fewer (it was 90 before
  * subagents and questions with options). Round 3 showed which sentences do work: dropping "call `finish` when ... fully done"
  * and "update as each step finishes" cost finishes and live milestone ticks, so they stay. The current wording is the round 4 winner
- * (evals/variants/r4-sonnet.txt, 109 words; 3/3 progressive milestones vs 0/5 for the old note). It is sent with every request of every agent. Subagents get a different, console-free note (agent/subagent.ts).
+ * (evals/variants/r4-sonnet.txt, 3/3 progressive milestones vs 0/5 for the old note) with only the spawn sentence changed for persistent
+ * workers (docs/workers-spec.md; the full-brief and follow-up hints live in the `spawn` tool's `task` description, which keeps the note at 110 words). It is sent with every request of every agent. Subagents get a different, console-free note (agent/subagent.ts).
  *
  * The wording of the spawn guidance lives in this ONE constant so the eval agent can try variants without a code change:
  * set CONSOLE_PROTOCOL_VARIANT_FILE to a text file and the server uses that file's text instead (see activeProtocolNote).
@@ -15,7 +16,7 @@ export const PROTOCOL_NOTE =
   'To ask the user, call `request` (kind question, one decision), never plain chat; options only for real choices. ' +
   'Ask rather than invent a missing name, colour or content; at most three questions, then decide. ' +
   'It never blocks: apply the reply as "[console]". ' +
-  '`spawn` starts a subagent: end your turn; results arrive as "[result from <name>]". ' +
+  '`spawn` starts a worker: end your turn; its report arrives as "[result from <name>]". ' +
   'Call `finish` when fully done, never with a question open.';
 
 /** Environment variable for eval runs ONLY: path of a text file whose content replaces PROTOCOL_NOTE. Read once, when an agent first launches. */
