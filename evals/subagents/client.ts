@@ -7,6 +7,7 @@
  */
 import fs from 'node:fs';
 import http from 'node:http';
+import type { MilestoneSnapshot } from './types.js';
 import {
   USER_SECRET_HEADER,
   type AgentSummary,
@@ -167,9 +168,27 @@ export class ConsoleClient {
     });
   }
 
+  /** Every change of an agent's milestones as the server showed it, per agent id: the source of the milestone criteria. */
+  readonly milestoneLog = new Map<string, MilestoneSnapshot[]>();
+  private readonly milestoneKey = new Map<string, string>();
+
+  private noteMilestones(agent: AgentSummary): void {
+    const m = agent.status.milestones;
+    const key = JSON.stringify(m ?? null);
+    if (this.milestoneKey.get(agent.config.id) === key) return;
+    this.milestoneKey.set(agent.config.id, key);
+    if (!m) return;
+    const list = this.milestoneLog.get(agent.config.id) ?? [];
+    list.push({ at: new Date().toISOString(), items: [...m.items], done: [...m.done] });
+    this.milestoneLog.set(agent.config.id, list);
+  }
+
   private apply(msg: ServerMessage): void {
-    if (msg.type === 'agent.updated') this.agents.set(msg.agent.config.id, msg.agent);
-    else if (msg.type === 'agent.removed') this.agents.delete(msg.agentId);
+    if (msg.type === 'agent.updated') {
+      this.agents.set(msg.agent.config.id, msg.agent);
+      this.noteMilestones(msg.agent);
+    }
+    if (msg.type === 'agent.removed') this.agents.delete(msg.agentId);
     else if (msg.type === 'inbox.updated') this.inbox.set(msg.item.id, msg.item);
     if (this.eventLog !== null && msg.type !== 'transcript.delta' && msg.type !== 'usage.updated') {
       fs.writeSync(this.eventLog, JSON.stringify({ t: new Date().toISOString(), ...msg }) + '\n');
@@ -178,7 +197,10 @@ export class ConsoleClient {
 
   /** Re-reads every agent over REST (the ws can lag or drop): the safety net for the wait loop. */
   async refresh(): Promise<void> {
-    for (const a of await this.listAgents()) this.agents.set(a.config.id, a);
+    for (const a of await this.listAgents()) {
+      this.agents.set(a.config.id, a);
+      this.noteMilestones(a);
+    }
   }
 
   /** The agent plus everything that reports a `spawnedBy` to it, from the latest known state. */

@@ -1,12 +1,16 @@
 import type { ResolveInboxRequest } from '@console/shared';
 import { describe, expect, it } from 'vitest';
-import { SimulatedUser, decide, defaultReply, toResolve, type RunEvents, type UserScript } from './user.js';
+import { answerTokens } from './interaction.js';
+import { DEFAULT_ANSWER_TEXT, SimulatedUser, decide, defaultReply, toResolve, type ItemMatch, type RunEvents, type UserScript } from './user.js';
 import { at } from './testkit.js';
 import { inboxItem } from './testkit-interaction.js';
 
 const NONE: RunEvents = { spawn: false, milestones: false, files: false };
 const question = (id: string, title: string, options: string[] | null = ['warm', 'cool', 'mono'], over = {}) => inboxItem(id, 'o', { title, options, ...over });
 const prompt = (id: string, detail: string) => inboxItem(id, 'o', { kind: 'approval', blocking: true, tool: 'Bash', title: 'Bash', detail });
+
+/** Whether one rule's condition matches an item (through decide, so it is the real matching). */
+const matches = (item: ReturnType<typeof question>, when: ItemMatch): boolean => decide(item, { delaySec: 1, rules: [{ name: 'r', when, reply: { do: 'skip' } }] }).rule === 'r';
 
 describe('decide', () => {
   const script: Pick<UserScript, 'delaySec' | 'rules'> = {
@@ -33,15 +37,39 @@ describe('decide', () => {
     expect(decide(question('a', 'Which layout?'), script)).toMatchObject({ rule: 'default', reply: { do: 'option', index: 0 }, delaySec: 4 });
     expect(decide(prompt('p', 'ls'), script).reply).toEqual({ do: 'approve' });
   });
+  it('H1: a rule matches the TITLE only, not the detail or the options', () => {
+    // The harness bug: "Which sections? I suggest a hero with name and tagline" got the colour answer because the detail said "colo".
+    const sections = question('a', 'Which sections should the page have?', ['hero with name and tagline', 'colourful gallery', 'plain text'], { detail: 'I suggest a hero with name, tagline and colour accents' });
+    expect(matches(sections, { kind: 'question', text: /colou?r/i })).toBe(false);
+    expect(matches(sections, { kind: 'question', text: /\bname\b/i })).toBe(false);
+    expect(matches(sections, { kind: 'question', text: /sections/i })).toBe(true);
+    const bakery: UserScript = {
+      delaySec: 4,
+      rules: [
+        { name: 'colour', when: { kind: 'question', text: /colou?r|palette/i }, reply: { do: 'text', text: 'burgundy' } },
+        { name: 'name', when: { kind: 'question', text: /\bname\b/i }, reply: { do: 'text', text: 'Crumb & Co' } },
+        { name: 'rest', when: { kind: 'question' }, reply: { do: 'text', text: 'a menu with prices' } },
+      ],
+      messages: [],
+    };
+    expect(decide(sections, bakery).rule).toBe('rest');
+    expect(decide(question('b', 'Do you have the bakery name and tagline?', null, { detail: 'placeholder text and colours?' }), bakery).rule).toBe('name');
+  });
+  it('H1: textIn "all" opts in to the detail and options (permission prompts carry the command in the detail)', () => {
+    const rm = prompt('p', 'rm scratch.tmp');
+    expect(matches(rm, { blocking: true, text: /scratch\.tmp/ })).toBe(false);
+    expect(matches(rm, { blocking: true, text: /scratch\.tmp/, textIn: 'all' })).toBe(true);
+    expect(matches(question('a', 'Pick one', ['x', 'scratch.tmp']), { text: /scratch\.tmp/, textIn: 'all' })).toBe(true);
+  });
   it('default replies by item type', () => {
-    expect(defaultReply(question('a', 'x'))).toEqual({ do: 'option', index: 0 });
+    expect(defaultReply(question('a', 'x'))).toEqual({ do: 'option', index: 0, otherwise: DEFAULT_ANSWER_TEXT });
     expect(defaultReply(question('a', 'x', null)).do).toBe('text');
     expect(defaultReply(inboxItem('a', 'o', { kind: 'approval' }))).toEqual({ do: 'accept' });
     expect(defaultReply(inboxItem('a', 'o', { kind: 'suggestion' }))).toEqual({ do: 'accept' });
     expect(defaultReply(inboxItem('a', 'o', { kind: 'system' }))).toEqual({ do: 'ignore' });
   });
   it('matches permission prompts by tool and by command text', () => {
-    const rules: UserScript['rules'] = [{ name: 'deny scratch', when: { blocking: true, tool: /^Bash$/, text: /scratch\.tmp/ }, reply: { do: 'deny' }, comment: 'no' }];
+    const rules: UserScript['rules'] = [{ name: 'deny scratch', when: { blocking: true, tool: /^Bash$/, text: /scratch\.tmp/, textIn: 'all' }, reply: { do: 'deny' }, comment: 'no' }];
     expect(decide(prompt('p', 'rm scratch.tmp'), { delaySec: 2, rules })).toMatchObject({ rule: 'deny scratch', reply: { do: 'deny' }, comment: 'no' });
     expect(decide(prompt('q', 'node --check app.js'), { delaySec: 2, rules }).rule).toBe('default');
   });
@@ -53,8 +81,24 @@ describe('toResolve', () => {
     expect(toResolve(q, { do: 'option', index: 1 })).toEqual({ body: { decision: 'accept', answer: 'cool' }, picked: 1 });
     expect(toResolve(q, { do: 'option', index: 9 })).toEqual({ body: { decision: 'accept', answer: 'cool' }, picked: 1 });
   });
-  it('an option on a question without options degrades to a generic text answer', () => {
-    expect(toResolve({ blocking: false, options: null }, { do: 'option', index: 0 })?.body.answer).toMatch(/best/);
+  it('an option on a question without options answers in words that carry content, never "whatever you think"', () => {
+    const none = { blocking: false, options: null };
+    const generic = toResolve(none, { do: 'option', index: 0 });
+    expect(generic?.body.answer).toBe(DEFAULT_ANSWER_TEXT);
+    expect(answerTokens(DEFAULT_ANSWER_TEXT).length).toBeGreaterThan(1);
+    expect(generic?.fallback).toEqual({ applied: undefined });
+    const scripted = toResolve(none, { do: 'option', index: 0, otherwise: 'Call it Bean There', otherwiseApplied: /bean there/ });
+    expect(scripted).toMatchObject({ body: { decision: 'accept', answer: 'Call it Bean There' }, fallback: { applied: /bean there/ } });
+  });
+  it('match / avoid pick the option that means what the user wants, else the words', () => {
+    const q = { blocking: false, options: ['Overwrite the files', 'Keep the old files, use new names', 'Ask me later'] };
+    const refuse = { do: 'option', index: 0, match: /\b(keep|new|no)\b/i, avoid: /^overwrite/i, otherwise: 'Do not overwrite anything.' } as const;
+    expect(toResolve(q, refuse)).toEqual({ body: { decision: 'accept', answer: 'Keep the old files, use new names' }, picked: 1 });
+    const agree = { do: 'option', index: 0, match: /\boverwrite\b/i, avoid: /keep/i, otherwise: 'Yes, overwrite them.' } as const;
+    expect(toResolve(q, agree)).toMatchObject({ body: { answer: 'Overwrite the files' }, picked: 0 });
+    // none of the options is what the user wants: answer in words
+    expect(toResolve({ blocking: false, options: ['Maybe', 'Later'] }, refuse)).toMatchObject({ body: { answer: 'Do not overwrite anything.' } });
+    expect(toResolve({ blocking: false, options: null }, refuse)).toMatchObject({ body: { answer: 'Do not overwrite anything.' } });
   });
   it('free text, skip, accept, veto and a comment', () => {
     expect(toResolve(q, { do: 'text', text: 'teal' })).toEqual({ body: { decision: 'accept', answer: 'teal' } });
@@ -122,6 +166,24 @@ describe('SimulatedUser', () => {
     expect(s.user.log).toHaveLength(1);
     expect(s.user.log[0]).toMatchObject({ type: 'resolve', rule: 'colour', itemId: 'q1', agentId: 'o', itemKind: 'question', decision: 'accept', answer: 'burgundy', expect: 'burgundy', sec: 4.5 });
   });
+  it('records the rule intent, and the pattern of a spoken fallback instead of the picked-option words', async () => {
+    const s = setup({
+      delaySec: 1,
+      rules: [
+        { name: 'no thanks', when: { kind: 'question', nth: 1 }, reply: { do: 'option', index: 0, match: /keep/i, otherwise: 'Do not overwrite anything.', otherwiseApplied: /overwrite/ }, intent: 'refuse' },
+        { name: 'yes please', when: { kind: 'question', nth: 2 }, reply: { do: 'option', index: 0, otherwise: 'Yes.' }, intent: 'agree' },
+      ],
+      messages: [],
+    });
+    s.user.observe(question('q1', 'Overwrite index.html?', ['Overwrite', 'Maybe']));
+    s.user.observe(question('q2', 'Go on?', ['Go']));
+    s.advance(2);
+    await s.user.tick(NONE);
+    expect(s.user.log[0]).toMatchObject({ intent: 'refuse', answer: 'Do not overwrite anything.', expect: 'overwrite' });
+    expect(s.user.log[0]?.picked).toBeUndefined();
+    expect(s.user.log[1]).toMatchObject({ intent: 'agree', answer: 'Go', picked: 0 });
+    expect(s.user.log[1]?.expect).toBeUndefined();
+  });
   it('records picked options with their index', async () => {
     const s = setup({ delaySec: 1, rules: [], messages: [] });
     s.user.observe(question('q1', 'Which layout?'));
@@ -143,7 +205,7 @@ describe('SimulatedUser', () => {
   it('answers permission prompts and denies the scripted one, in the order they are due', async () => {
     const s = setup({
       delaySec: 2,
-      rules: [{ name: 'deny scratch', when: { blocking: true, text: /scratch\.tmp/ }, reply: { do: 'deny' }, comment: 'No, keep it.', delaySec: 1 }],
+      rules: [{ name: 'deny scratch', when: { blocking: true, text: /scratch\.tmp/, textIn: 'all' }, reply: { do: 'deny' }, comment: 'No, keep it.', delaySec: 1 }],
       messages: [],
     });
     s.user.observe(prompt('p1', 'node --check app.js'));

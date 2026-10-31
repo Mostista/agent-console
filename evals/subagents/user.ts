@@ -10,8 +10,12 @@ import type { UserAction } from './types.js';
 
 /** What the user does with one inbox item. */
 export type UserReply =
-  /** Question: pick the n-th option (0-based; clamped to the last one). */
-  | { do: 'option'; index: number }
+  /**
+   * Question: pick an option. `match` picks the first option that matches it (and not `avoid`); otherwise the n-th one (0-based,
+   * clamped to the last). When the question has no options, or `match` finds none, the `otherwise` text is the answer: a
+   * scripted answer is never contentless, it always carries words (or a pattern) the harness can look for in the result.
+   */
+  | { do: 'option'; index: number; match?: RegExp; avoid?: RegExp; otherwise?: string; otherwiseApplied?: RegExp }
   /** Question: the "Other..." field. */
   | { do: 'text'; text: string }
   /** Question: "Skip (decide yourself)" (the veto decision). */
@@ -28,8 +32,10 @@ export type UserReply =
 export interface ItemMatch {
   kind?: InboxKind | InboxKind[];
   blocking?: boolean;
-  /** Tested against the title, detail and options joined by newlines. */
+  /** Tested against the item's TITLE only: a rule about colours must not fire on a question that merely mentions "colo" in its detail or options. */
   text?: RegExp;
+  /** Opt in to testing `text` against the title, detail and options joined by newlines (permission prompts carry the command in the detail). Default 'title'. */
+  textIn?: 'title' | 'all';
   /** Permission prompts: the tool name ("Bash"). */
   tool?: RegExp;
   /** Only the n-th item (1-based, in arrival order) that matches the other conditions of this rule. */
@@ -43,6 +49,8 @@ export interface UserRule {
   name: string;
   when: ItemMatch;
   reply: UserReply;
+  /** Whether this answer is a "no" or a "yes" to what the agent asked, whatever kind of card it used. Recorded in the log for the approval criteria. */
+  intent?: 'refuse' | 'agree';
   /** Sent with the decision. */
   comment?: string;
   /** Overrides the script's default delay. */
@@ -74,12 +82,13 @@ export interface UserScript {
 }
 
 export const DEFAULT_MESSAGE_FALLBACK_SEC = 120;
-export const DEFAULT_ANSWER_TEXT = 'Whatever you think is best; keep it simple.';
+/** Free-text answer of the default reply: it has words to look for ("teal", "cream", "corner"), unlike "whatever you think". */
+export const DEFAULT_ANSWER_TEXT = 'Use a teal and cream look and call it Teal Corner.';
 
 /** The user never leaves anything unanswered unless a rule says `ignore`. */
 export function defaultReply(item: Pick<InboxItem, 'kind' | 'blocking' | 'options'>): UserReply {
   if (item.blocking) return { do: 'approve' };
-  if (item.kind === 'question') return (item.options?.length ?? 0) > 0 ? { do: 'option', index: 0 } : { do: 'text', text: DEFAULT_ANSWER_TEXT };
+  if (item.kind === 'question') return (item.options?.length ?? 0) > 0 ? { do: 'option', index: 0, otherwise: DEFAULT_ANSWER_TEXT } : { do: 'text', text: DEFAULT_ANSWER_TEXT };
   if (item.kind === 'system') return { do: 'ignore' };
   return { do: 'accept' };
 }
@@ -88,7 +97,7 @@ function matchesWithoutOrdinal(item: InboxItem, m: ItemMatch): boolean {
   if (m.kind !== undefined && !(Array.isArray(m.kind) ? m.kind : [m.kind]).includes(item.kind)) return false;
   if (m.blocking !== undefined && item.blocking !== m.blocking) return false;
   if (m.tool && !m.tool.test(item.tool ?? '')) return false;
-  if (m.text && !m.text.test([item.title, item.detail ?? '', ...(item.options ?? [])].join('\n'))) return false;
+  if (m.text && !m.text.test(m.textIn === 'all' ? [item.title, item.detail ?? '', ...(item.options ?? [])].join('\n') : item.title)) return false;
   return true;
 }
 
@@ -101,6 +110,7 @@ export interface Decision {
   comment?: string;
   delaySec: number;
   applied?: RegExp;
+  intent?: 'refuse' | 'agree';
 }
 
 /** Picks the reply for one item. Pure apart from the counters, which the caller keeps across items. */
@@ -114,7 +124,7 @@ export function decide(item: InboxItem, script: Pick<UserScript, 'delaySec' | 'r
     const ordinal = [...seen].indexOf(item.id) + 1;
     if (rule.when.nth !== undefined && ordinal !== rule.when.nth) return;
     if (rule.when.from !== undefined && ordinal < rule.when.from) return;
-    chosen ??= { rule: rule.name, reply: rule.reply, comment: rule.comment, delaySec: rule.delaySec ?? script.delaySec, applied: rule.applied };
+    chosen ??= { rule: rule.name, reply: rule.reply, comment: rule.comment, delaySec: rule.delaySec ?? script.delaySec, applied: rule.applied, intent: rule.intent };
   });
   return chosen ?? { rule: 'default', reply: defaultReply(item), delaySec: script.delaySec };
 }
@@ -123,6 +133,8 @@ export interface ResolveCall {
   body: ResolveInboxRequest;
   /** Set when an option was picked. */
   picked?: number;
+  /** Set when the answer is the reply's `otherwise` text because there was no option to pick. */
+  fallback?: { applied?: RegExp };
 }
 
 /** Turns a reply into the API body for this item; null for `ignore`. A reply that does not fit the item degrades sensibly. */
@@ -137,9 +149,12 @@ export function toResolve(item: Pick<InboxItem, 'blocking' | 'options'>, reply: 
   switch (reply.do) {
     case 'option': {
       const options = item.options ?? [];
-      if (options.length === 0) return { body: withComment({ decision: 'accept', answer: DEFAULT_ANSWER_TEXT }) };
-      const index = Math.min(Math.max(0, reply.index), options.length - 1);
-      return { body: withComment({ decision: 'accept', answer: options[index] as string }), picked: index };
+      const wanted = (o: string): boolean => (reply.match ? reply.match.test(o) : true) && !(reply.avoid?.test(o) ?? false);
+      let index = -1;
+      if (options.length > 0) index = reply.match ? options.findIndex(wanted) : Math.min(Math.max(0, reply.index), options.length - 1);
+      if (index >= 0 && wanted(options[index] as string)) return { body: withComment({ decision: 'accept', answer: options[index] as string }), picked: index };
+      // No options (or none of them is what the user wants): answer in words, with content the harness can look for.
+      return { body: withComment({ decision: 'accept', answer: reply.otherwise ?? DEFAULT_ANSWER_TEXT }), fallback: { applied: reply.otherwiseApplied } };
     }
     case 'text':
       return { body: withComment({ decision: 'accept', answer: reply.text }) };
@@ -208,6 +223,8 @@ export class SimulatedUser {
     const decision = decide(item, this.script, this.counters);
     const call = toResolve(item, decision.reply, decision.comment);
     if (!call) return;
+    // The pattern to look for in the produced files: the answer's own words unless the rule scripted one (for a spoken fallback, the fallback's).
+    const applied = call.fallback ? (call.fallback.applied ?? decision.applied) : decision.applied;
     this.due.push({
       at: this.clock() + decision.delaySec * 1000,
       run: async () => {
@@ -225,7 +242,8 @@ export class SimulatedUser {
           ...(call.body.answer !== undefined ? { answer: call.body.answer } : {}),
           ...(call.picked !== undefined ? { picked: call.picked } : {}),
           ...(call.body.comment ? { comment: call.body.comment } : {}),
-          ...(decision.applied ? { expect: decision.applied.source } : {}),
+          ...(decision.intent ? { intent: decision.intent } : {}),
+          ...(applied ? { expect: applied.source } : {}),
           latencySec: Math.max(0, Math.round((Date.parse(entry.at) - Date.parse(item.createdAt)) / 100) / 10),
         });
         await this.attempt(entry, () => this.env.resolve(item.id, call.body));
