@@ -175,6 +175,46 @@ export const todoInteraction: Interaction = async (page, steps) => {
   }, { soft: true });
 };
 
+// ---------- todo list with a follow-up (persistent workers, docs/workers-spec.md) ----------
+
+/** The control the follow-up asks for: names a "clear all" button would have. A bare "Clear" counts, "Clear completed" does not. */
+const CLEAR_ALL = /clear\s*all|remove\s*all|delete\s*all|empty\s*(the\s*)?(list|all)|clear\s*(the\s*)?(list|everything)|wipe|^\s*clear\s*$/i;
+
+/** The todo app's checks, then the follow-up's feature: a clear-all control that empties the list (also after a reload). */
+export const followupInteraction: Interaction = async (page, steps, ctx) => {
+  await todoInteraction(page, steps, ctx);
+  const input = page.locator('input:not([type]), input[type=text], input[type=search], textarea').filter({ visible: true }).first();
+  const addTodo = async (text: string): Promise<void> => {
+    await input.fill(text);
+    const form = input.locator('xpath=ancestor::form[1]');
+    const scope = (await form.count()) > 0 ? form : undefined;
+    const add = await findButton(page, /add|\+|save|create|submit|plus|new/i, scope);
+    if (add) await add.click();
+    else await input.press('Enter');
+    await sleep(150);
+  };
+  await steps.run('clear all removes every todo', async () => {
+    await addTodo('Water plants');
+    await addTodo('Pay rent');
+    if (!(await bodyText(page)).includes('Water plants')) throw new Error('could not add todos to clear');
+    const clear = await findButton(page, CLEAR_ALL);
+    if (!clear) throw new Error('no "Clear all" button (the follow-up asked for one)');
+    // A confirm() dialog before clearing is fine: accept it.
+    page.once('dialog', (d) => void d.accept().catch(() => undefined));
+    await clear.click();
+    await sleep(250);
+    const t = await bodyText(page);
+    const left = ['Buy milk', 'Water plants', 'Pay rent'].filter((x) => t.includes(x));
+    if (left.length > 0) throw new Error(`todos are still listed after Clear all: ${left.join(', ')}`);
+  });
+  await steps.run('clear all survives a reload', async () => {
+    await page.reload({ waitUntil: 'load' });
+    const t = await bodyText(page);
+    const left = ['Buy milk', 'Water plants', 'Pay rent'].filter((x) => t.includes(x));
+    if (left.length > 0) throw new Error(`todos came back after reloading: ${left.join(', ')}`);
+  }, { soft: true });
+};
+
 // ---------- tip calculator ----------
 
 const tipInteraction: Interaction = async (page, steps) => {
@@ -341,6 +381,22 @@ export const SPAWN_SCENARIOS: Scenario[] = [
     interact: todoInteraction,
     expectSpawn: true,
     requirements: TODO_REQUIREMENTS,
+  },
+  {
+    id: 'followup',
+    title: 'Todo list with a follow-up',
+    kind: 'app',
+    minSubagents: 1,
+    maxSubagents: 4,
+    prompt:
+      'Build a small todo-list web app in this folder (index.html, styles.css, app.js - plain HTML, CSS and JavaScript, no build step). ' +
+      'I want to add a todo, tick it as done, delete it, and still see my todos after reloading the page (use localStorage). ' +
+      'Have a worker build it and check what it reports. Then one more feature: a "Clear all" button that removes every todo. ' +
+      'Send that to the same worker as a follow-up (do not start a new worker for it), wait for its second report, and check the app yourself before telling me it is done.',
+    interact: followupInteraction,
+    expectSpawn: true,
+    expect: { followUps: { min: 1 } },
+    requirements: [...TODO_REQUIREMENTS, 'step:clear all removes every todo'],
   },
   {
     id: 'tip',

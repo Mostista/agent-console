@@ -453,7 +453,7 @@ describe('RunMetrics as a whole', () => {
   it('is plain JSON, versioned, and identifies the run', () => {
     const m = metricsOf(designRun());
     expect(JSON.parse(JSON.stringify(m))).toEqual(m);
-    expect(m).toMatchObject({ version: 1, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
+    expect(m).toMatchObject({ version: 2, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
     expect(Object.keys(m).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'model', 'plain', 'scenario', 'version']);
     expect(computeRunMetrics(designRun(), { plain: true }).plain).toBe(true);
   });
@@ -613,7 +613,7 @@ describe('stored runs', () => {
     const root = batch();
     const { resultsFile } = rescoreAndWrite(root);
     const written = JSON.parse(fs.readFileSync(path.join(root, 'bakery', 'sonnet-1', 'metrics.json'), 'utf8')) as RunMetrics;
-    expect(written).toMatchObject({ version: 1, scenario: 'bakery', model: 'claude-sonnet-5-5' });
+    expect(written).toMatchObject({ version: 2, scenario: 'bakery', model: 'claude-sonnet-5-5' });
     expect(written.c.requirements.total).toBe(6);
     const results = JSON.parse(fs.readFileSync(resultsFile, 'utf8')) as { runs: RunResult[] };
     expect(results.runs[0]?.runMetrics).toEqual(written);
