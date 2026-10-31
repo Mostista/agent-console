@@ -65,7 +65,7 @@ try {
   console.log(`after report 1: reported=${first.reported} reports=${first.reports} state=${first.status.state} finished=${first.finished != null}`);
 
   if (fake) console.log(runtime.console.message(parent, { to: 'adder', text: 'and one more thing' }));
-  await until('the second report', () => m.getAgent(id).reports >= 2 && m.getAgent(id).reported === true);
+  await until('the second report', () => (m.getAgent(id).reports ?? 0) >= 2 && m.getAgent(id).reported === true);
   const second = m.getAgent(id);
   console.log(`after report 2: reported=${second.reported} reports=${second.reports} state=${second.status.state} finished=${second.finished != null}`);
 
