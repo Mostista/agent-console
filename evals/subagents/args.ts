@@ -30,6 +30,8 @@ export interface EvalArgs {
   maxAgents: number;
   effort: EffortLevel;
   fake: boolean;
+  /** --plain: the control condition. The orchestrator is a bare `claude` process: no console MCP, no protocol note. */
+  plain: boolean;
   list: boolean;
   help: boolean;
   /** --rescore: run folders to score again from their stored data (no agents run). Empty: a normal run. */
@@ -50,6 +52,8 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
   --stuck-sec N                      idle-but-unfinished subagents are scored after this long (default 120)
   --max-agents N                     the server's concurrent-agent cap (default 12)
   --effort low|medium|high|xhigh|max orchestrator effort (default medium)
+  --plain                            control condition: the same scenarios with a bare claude orchestrator (no console MCP, no protocol note, no chat-question cards);
+                                     the simulated user answers questions in chat; scores app-works, finish-soft ("turn ended with the task done"), tokens, time and questions
   --fake                             use the fake CLI: plumbing check only, no live agents, scores are meaningless
   --list                             print the scenarios and exit
   --rescore DIR[,DIR...]             score stored run folders again with the current scoring code (no agents run); writes
@@ -93,6 +97,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       'max-agents': { type: 'string' },
       effort: { type: 'string' },
       fake: { type: 'boolean' },
+      plain: { type: 'boolean' },
       list: { type: 'boolean' },
       rescore: { type: 'string', multiple: true },
       help: { type: 'boolean', short: 'h' },
@@ -111,6 +116,13 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     scenarios = scenarios.filter((s) => inCategories.has(s));
     if (scenarios.length === 0) throw new Error(`no scenario matches --categories ${categories.join(',')}`);
   }
+  if (values.plain === true) {
+    const needsConsole = scenarios.filter((id) => {
+      const s = scenarioById(id);
+      return (s?.peers?.length ?? 0) > 0 || (s?.permissionMode !== undefined && s.permissionMode !== 'bypassPermissions');
+    });
+    if (needsConsole.length > 0) throw new Error(`--plain cannot run ${needsConsole.join(', ')}: those scenarios need the console (a second agent to message, or permission prompts it answers)`);
+  }
   const effort = values.effort ?? 'medium';
   if (!EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}`);
   return {
@@ -126,6 +138,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     maxAgents: positiveInt('max-agents', values['max-agents'], 12, 32),
     effort: effort as EffortLevel,
     fake: values.fake === true || env.EVAL_FAKE_CLI === '1',
+    plain: values.plain === true,
     list: values.list === true,
     help: values.help === true,
     rescore: (values.rescore ?? []).flatMap((v) => csv(v, [])),

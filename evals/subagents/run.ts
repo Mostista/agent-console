@@ -12,6 +12,7 @@ import { readWorkFiles, writeSetup } from './files.js';
 import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
 import { shortModel } from './report.js';
 import type { Scenario } from './scenarios.js';
+import { MAX_CHAT_ANSWERS, chatItem, nextChatQuestion, plainScript, scorePlainRun } from './plain.js';
 import { checkAnswer, finalText, scoreRun } from './score.js';
 import type { OutcomeCheck, RunData, RunResult } from './types.js';
 import { SimulatedUser, type RunEvents, type UserScript } from './user.js';
@@ -28,6 +29,8 @@ export interface EvalContext {
   /** ... or when the orchestrator is idle and some subagent is neither finished nor working, for this long. */
   stuckMs: number;
   effort: EffortLevel;
+  /** --plain: the server runs bare `claude` agents (CONSOLE_PLAIN_AGENTS); the user answers their questions in chat and the run is scored on app-works, finish-soft, tokens, time and questions. */
+  plain?: boolean;
   log: (message: string) => void;
 }
 
@@ -72,7 +75,8 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   const work = path.join(dir, 'work');
   fs.mkdirSync(work, { recursive: true });
   const startedAt = new Date().toISOString();
-  const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, run: job.run, dir: dirRel, startedAt } as const;
+  const plain = ctx.plain === true;
+  const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, ...(plain ? { plain: true } : {}), run: job.run, dir: dirRel, startedAt } as const;
   const { client } = ctx;
   const { scenario } = job;
   const runName = `${scenario.id}-${shortModel(job.orchestrator)}-${job.run}`;
@@ -113,7 +117,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     // ---- the simulated user ----
     const scopeIds = (): Set<string> => new Set([orchId as string, ...peerIds, ...client.subagentsOf(orchId as string).map((s) => s.config.id)]);
     const user = new SimulatedUser(
-      scenario.user ?? SILENT_USER,
+      plain ? plainScript(scenario.user ?? SILENT_USER) : (scenario.user ?? SILENT_USER),
       { resolve: (id, body) => client.resolveInbox(id, body), send: (id, text) => client.send(id, text) },
       { primaryId: orchId, inScope: (id) => scopeIds().has(id) },
     );
@@ -129,6 +133,10 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     let timedOut = false;
     let polls = 0;
     let lastNote = '';
+    // plain: the turn ends already looked at for a question, the token count at the last look, the chat questions answered
+    let chatSeen = 0;
+    let chatTokens = -1;
+    let chatAsked = 0;
     for (;;) {
       if (polls++ % REFRESH_EVERY === 0) {
         await client.refresh().catch(() => undefined);
@@ -138,6 +146,16 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       if (!orch) throw new Error('the orchestrator disappeared from the server');
       const subs = client.subagentsOf(orchId);
       for (const item of client.inboxOf(scopeIds())) user.observe(item);
+      if (plain && !isBusy(orch) && orch.status.tokensUsedTotal > 0 && orch.status.tokensUsedTotal !== chatTokens) {
+        // The agent is idle after a turn: if it ended by asking the user something, the user answers in chat (no card exists).
+        const next = nextChatQuestion(await client.transcript(orchId), chatSeen);
+        if (next.turnEnds > chatSeen) {
+          // (The tokens can move a moment before the turn's end is stored: until a new turn end shows, look again on the next poll.)
+          chatSeen = next.turnEnds;
+          chatTokens = orch.status.tokensUsedTotal;
+          if (next.ask && chatAsked < MAX_CHAT_ANSWERS) user.observeChat(chatItem(orchId, next.ask, ++chatAsked));
+        }
+      }
       const events: RunEvents = { spawn: subs.length > 0, milestones: orch.status.milestones != null, files: hasNewFile(work, setupNames) };
       await user.tick(events);
       const peersBusy = peerIds.some((id) => {
@@ -200,7 +218,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     writeJson(path.join(dir, 'outcome.json'), outcome);
 
     const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers, milestoneHistory };
-    const score = scoreRun(data);
+    const score = plain ? scorePlainRun(data) : scoreRun(data);
     const result: RunResult = {
       ...base,
       timedOut,
@@ -211,7 +229,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       userLog: user.log,
     };
     writeJson(path.join(dir, 'run.json'), result);
-    ctx.log(`${label}: ${score.pass ? 'PASS' : 'FAIL'} (${score.criteria.filter((c) => !c.ok).map((c) => c.id).join(', ') || 'all criteria'})`);
+    ctx.log(`${label}${plain ? ' (plain)' : ''}: ${score.pass ? 'PASS' : 'FAIL'} (${score.criteria.filter((c) => !c.ok).map((c) => c.id).join(', ') || 'all criteria'})`);
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
