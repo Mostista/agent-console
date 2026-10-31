@@ -130,10 +130,10 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
       <div className="n-text">
         <InlineName id={id} className="n-name" />
         <div className="n-meta model" title={agent.config.model}>
-          {shortModel(agent.config.model)}
+          {agent.config.external ? 'external' : shortModel(agent.config.model)}
         </div>
         <div className="n-meta row">
-          <span>ctx {formatTokens(agent.status.contextTokens)}</span>
+          <span>ctx {agent.config.external ? 'n/a' : formatTokens(agent.status.contextTokens)}</span>
           {gen > 1 && (
             <span className="gen" title={`generation ${gen}`}>
               g{gen}
@@ -141,7 +141,7 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
           )}
         </div>
         <div className="n-meta" title="Tokens used so far, across all generations">
-          used {formatTokens(agent.status.tokensUsedTotal)} tok
+          used {agent.config.external ? 'n/a' : `${formatTokens(agent.status.tokensUsedTotal)} tok`}
         </div>
       </div>
       <div className="n-status">

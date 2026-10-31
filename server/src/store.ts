@@ -16,6 +16,7 @@ import type {
   AgentRole,
   AgentState,
   EffortLevel,
+  ExternalQueueItem,
   NewTranscriptItem,
   TranscriptItem,
 } from '@console/shared';
@@ -227,6 +228,23 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       ALTER TABLE inbox_items ADD COLUMN source TEXT;
     `,
   },
+  {
+    id: 11,
+    name: 'external-agents',
+    // docs/external-agent.md. external: the agent has no CLI process; what the console would write to its stdin waits in
+    // external_queue until the agent fetches it (delivered_at set). Existing agents keep everything: not external.
+    sql: `
+      ALTER TABLE agents ADD COLUMN external INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE external_queue (
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        ts TEXT NOT NULL,
+        text TEXT NOT NULL,
+        delivered_at TEXT,
+        PRIMARY KEY (agent_id, seq)
+      );
+    `,
+  },
 ];
 
 export interface AgentRow {
@@ -342,10 +360,10 @@ export class Store {
 
   insertAgent(config: AgentConfig, createdAt: string): void {
     this.run(
-      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, external, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
       config.id, config.name, config.role, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
-      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, createdAt,
+      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, config.external ? 1 : 0, createdAt,
     );
   }
 
@@ -413,6 +431,33 @@ export class Store {
   firstStartedAt(agentId: string): string | undefined {
     const row = this.get('SELECT MIN(started_at) AS t FROM sessions WHERE agent_id = ?', agentId);
     return row && row.t !== null && row.t !== undefined ? String(row.t) : undefined;
+  }
+
+  // ---- external agents: the queue of what would have gone to stdin ----
+
+  /** Appends one message to an external agent's queue. seq counts up per agent. */
+  enqueueExternal(agentId: string, ts: string, text: string): ExternalQueueItem {
+    return this.transaction(() => {
+      const seq = Number(this.get('SELECT COALESCE(MAX(seq), 0) AS s FROM external_queue WHERE agent_id = ?', agentId)?.s ?? 0) + 1;
+      this.run('INSERT INTO external_queue (agent_id, seq, ts, text) VALUES (?, ?, ?, ?)', agentId, seq, ts, text);
+      return { seq, ts, text };
+    });
+  }
+
+  /** Returns the agent's undelivered messages, oldest first, and marks them delivered. */
+  takeExternal(agentId: string, deliveredAt: string): ExternalQueueItem[] {
+    return this.transaction(() => {
+      const items = this.all('SELECT seq, ts, text FROM external_queue WHERE agent_id = ? AND delivered_at IS NULL ORDER BY seq', agentId).map(
+        (r): ExternalQueueItem => ({ seq: Number(r.seq), ts: String(r.ts), text: String(r.text) }),
+      );
+      if (items.length > 0) this.run('UPDATE external_queue SET delivered_at = ? WHERE agent_id = ? AND delivered_at IS NULL', deliveredAt, agentId);
+      return items;
+    });
+  }
+
+  /** How many messages wait for the agent to fetch them. */
+  countExternal(agentId: string): number {
+    return Number(this.get('SELECT COUNT(*) AS n FROM external_queue WHERE agent_id = ? AND delivered_at IS NULL', agentId)?.n ?? 0);
   }
 
   // ---- agent-to-agent message log ----
@@ -745,6 +790,7 @@ function toAgentRow(r: Row): AgentRow {
       cwd: r.cwd === null || r.cwd === undefined ? null : String(r.cwd),
       spawnedBy: r.spawned_by === null || r.spawned_by === undefined ? null : String(r.spawned_by),
       position: typeof r.pos_x === 'number' && typeof r.pos_y === 'number' ? { x: r.pos_x, y: r.pos_y } : null,
+      ...(Number(r.external ?? 0) === 1 ? { external: true } : {}),
     },
     finished: parseFinished(r),
     milestones: parseMilestones(r.milestones),
