@@ -724,8 +724,136 @@
   font-size: var(--fs-xs);
   white-space: nowrap;
 }
+/* an answered question's second line is the answer itself */
+.c-done .cd-s[data-answer] {
+  color: var(--text);
+  opacity: 0.85;
+}
 .card.resolved {
   animation: card-leave 0.25s ease 1.3s forwards;
+}
+
+/* ---------- a question: detail, options, own words, skip ---------- */
+.card[data-question]:focus {
+  outline: 0;
+}
+.q-detail {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.q-detail .md {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+.q-detail > .md > :first-child {
+  margin-top: 0;
+}
+.q-detail > .md > :last-child {
+  margin-bottom: 0;
+}
+.q-detail.folded {
+  max-height: calc(var(--q-lines, 5) * 1.45em);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+}
+.q-more {
+  margin: var(--sp-1) 0 0 -6px;
+}
+.q-ans {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin-top: var(--sp-5);
+}
+.q-opts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+/* one click answers: a full-width row per option; the digit is the key that picks it while the card has focus */
+.q-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  font-size: var(--fs-sm2);
+  line-height: 1.35;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+.q-opt:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  background: var(--accent-bg);
+}
+.q-opt:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.q-n {
+  flex: none;
+  width: 8px;
+  font: 500 var(--fs-xs) / 17px var(--mono);
+  color: var(--muted);
+}
+.q-t {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.q-other {
+  border-style: dashed;
+  border-color: var(--border);
+  color: var(--muted);
+}
+.q-other .q-t {
+  padding-left: 16px;
+}
+.q-other:hover:not(:disabled) {
+  color: var(--text);
+}
+.q-field textarea {
+  display: block;
+  width: 100%;
+  height: 54px;
+  resize: none;
+  padding: 7px 9px;
+  background: var(--bg);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  outline: 0;
+}
+.q-field textarea:focus {
+  border-color: var(--accent-line);
+}
+.q-send {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  margin-top: var(--sp-3);
+}
+.q-hint {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.q-skip {
+  align-self: flex-start;
+  margin-left: -6px;
 }
 @keyframes card-leave {
   to {

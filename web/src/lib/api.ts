@@ -195,6 +195,6 @@ export const api = {
   /** Pending items and the last handled ones: what the websocket sends on connect. */
   inboxSnapshot: () => request<InboxItem[]>('GET', '/api/inbox?snapshot=1'),
   retryDelivery: (id: string) => request<ResolveInboxResponse>('POST', `/api/inbox/${id}/retry-delivery`),
-  resolveInbox: (id: string, decision: InboxDecision, comment: string | null) =>
-    request<ResolveInboxResponse>('POST', `/api/inbox/${id}/resolve`, { decision, ...(comment ? { comment } : {}) }),
+  resolveInbox: (id: string, decision: InboxDecision, comment: string | null, answer: string | null = null) =>
+    request<ResolveInboxResponse>('POST', `/api/inbox/${id}/resolve`, { decision, ...(comment ? { comment } : {}), ...(answer ? { answer } : {}) }),
 };
