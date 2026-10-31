@@ -67,7 +67,9 @@ describe('interaction scenarios', () => {
         if (r.do === 'text') expect(answerTokens(r.text).length > 0 || rule.applied !== undefined, `${s.id}: ${rule.name}`).toBe(true);
         if (r.do === 'option') {
           expect(r.otherwise, `${s.id}: ${rule.name} needs words for a question without options`).toBeDefined();
-          expect(answerTokens(r.otherwise as string).length > 0 || r.otherwiseApplied !== undefined, `${s.id}: ${rule.name}`).toBe(true);
+          // A catch-all (no text pattern) may be content-neutral on purpose (H4: bakery "Whatever you think is best, keep it simple."): nothing to look for, and nothing to be mistaken for content.
+          const neutralCatchAll = rule.when.text === undefined && rule.intent === undefined && rule.name.startsWith('anything else') && answerTokens(r.otherwise as string).length === 0;
+          expect(neutralCatchAll || answerTokens(r.otherwise as string).length > 0 || r.otherwiseApplied !== undefined, `${s.id}: ${rule.name}`).toBe(true);
         }
       }
     }
