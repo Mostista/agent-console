@@ -1,0 +1,4 @@
+body { font-family: sans-serif; text-align: center; }
+#count { font-size: 80px; margin: 20px; }
+button { padding: 10px 18px; font-size: 20px; border: 0; background: #2563eb; color: #fff; border-radius: 999px; }
+li { font-size: 14px; list-style: none; }

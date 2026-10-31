@@ -1,21 +1,28 @@
-/** One run: create the orchestrator, send the scenario prompt, follow it until it is over, then record and score it. */
+/**
+ * One run: create the agent(s), set up the work folder, send the scenario prompt, follow it until it is over while the
+ * SIMULATED USER answers the inbox and sends its scripted messages, then record and score it.
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentSummary, EffortLevel, TranscriptItem } from '@console/shared';
 import { BrowserHost, checkApp } from './app-check.js';
+import { DEFAULT_TIMEOUT_MIN } from './args.js';
 import type { ConsoleClient } from './client.js';
-import { PhaseTimer, runPhase } from './follow.js';
+import { readWorkFiles, writeSetup } from './files.js';
+import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
 import { shortModel } from './report.js';
 import type { Scenario } from './scenarios.js';
 import { checkAnswer, finalText, scoreRun } from './score.js';
 import type { OutcomeCheck, RunData, RunResult } from './types.js';
+import { SimulatedUser, type RunEvents, type UserScript } from './user.js';
 
 export interface EvalContext {
   client: ConsoleClient;
   browser: BrowserHost;
   /** evals/.runs/<timestamp> */
   runRoot: string;
-  timeoutMs: number;
+  /** --timeout-min; null: the scenario's own, else DEFAULT_TIMEOUT_MIN. */
+  timeoutOverrideMs: number | null;
   /** The run is over when the orchestrator is idle and every subagent ended, for this long. */
   settleMs: number;
   /** ... or when the orchestrator is idle and some subagent is neither finished nor working, for this long. */
@@ -34,6 +41,13 @@ export interface Job {
 
 const POLL_MS = 500;
 const REFRESH_EVERY = 4; // polls
+const PEER_READY_MS = 120_000;
+
+/** What the simulated user does when a scenario gives no script: answer everything the obvious way, say nothing. */
+export const SILENT_USER: UserScript = { delaySec: 4, rules: [], messages: [] };
+
+export const timeoutMsFor = (ctx: Pick<EvalContext, 'timeoutOverrideMs'>, scenario: Pick<Scenario, 'timeoutMin'>): number =>
+  ctx.timeoutOverrideMs ?? (scenario.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const writeJson = (file: string, data: unknown): void => {
@@ -42,6 +56,15 @@ const writeJson = (file: string, data: unknown): void => {
 };
 const safeName = (s: string): string => s.replace(/[^a-z0-9._-]+/gi, '_');
 
+/** True when the work folder holds something the scenario's setup did not put there. */
+function hasNewFile(work: string, setupNames: readonly string[]): boolean {
+  try {
+    return fs.readdirSync(work).some((n) => !setupNames.includes(n) && !n.startsWith('.'));
+  } catch {
+    return false;
+  }
+}
+
 export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   const label = `${job.scenario.id}/${shortModel(job.orchestrator)}-${job.run}`;
   const dirRel = path.join(job.scenario.id, `${shortModel(job.orchestrator)}-${job.run}`);
@@ -49,39 +72,81 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   const work = path.join(dir, 'work');
   fs.mkdirSync(work, { recursive: true });
   const startedAt = new Date().toISOString();
-  const base = { scenario: job.scenario.id, orchestrator: job.orchestrator, run: job.run, dir: dirRel, startedAt };
+  const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, run: job.run, dir: dirRel, startedAt } as const;
   const { client } = ctx;
+  const { scenario } = job;
+  const runName = `${scenario.id}-${shortModel(job.orchestrator)}-${job.run}`;
   let orchId: string | null = null;
+  const peerIds: string[] = [];
 
   try {
-    const created = await client.createAgent({
-      name: `${job.scenario.id}-${shortModel(job.orchestrator)}-${job.run}`,
-      role: 'orchestrator',
-      model: job.orchestrator,
-      effort: ctx.effort,
-      mode: 'lean',
-    });
+    writeSetup(work, scenario.setup?.files);
+    const created = await client.createAgent({ name: runName, role: 'orchestrator', model: job.orchestrator, effort: ctx.effort, mode: 'lean' });
     orchId = created.config.id;
     client.agents.set(orchId, created);
     const withCwd = await client.setCwd(orchId, work);
     if (path.resolve(withCwd.agent.config.cwd ?? '') !== path.resolve(work)) throw new Error(`the agent's folder is ${withCwd.agent.config.cwd}, not ${work}`);
 
+    // ---- peers (messaging): started first and idle before the primary prompt goes out ----
+    let peerName = '';
+    for (const [i, peer] of (scenario.peers ?? []).entries()) {
+      const name = `${runName}-peer${i + 1}`;
+      peerName = peerName || name;
+      const peerModel = peer.model === 'sonnet' ? 'claude-sonnet-5-5' : 'claude-haiku-5-5';
+      const p = await client.createAgent({ name, role: 'worker', model: peerModel, effort: 'low', mode: 'lean' });
+      peerIds.push(p.config.id);
+      client.agents.set(p.config.id, p);
+      const peerWork = path.join(dir, 'peer-work');
+      fs.mkdirSync(peerWork, { recursive: true });
+      await client.setCwd(p.config.id, peerWork);
+      await client.send(p.config.id, peer.prompt);
+      const t = Date.now();
+      for (;;) {
+        await client.refresh().catch(() => undefined);
+        const now = client.agents.get(p.config.id);
+        if (now && !isBusy(now) && now.status.tokensUsedTotal > 0) break;
+        if (Date.now() - t > PEER_READY_MS) throw new Error(`${name} did not become idle within ${PEER_READY_MS / 1000}s`);
+        await sleep(POLL_MS);
+      }
+    }
+
+    // ---- the simulated user ----
+    const scopeIds = (): Set<string> => new Set([orchId as string, ...peerIds, ...client.subagentsOf(orchId as string).map((s) => s.config.id)]);
+    const user = new SimulatedUser(
+      scenario.user ?? SILENT_USER,
+      { resolve: (id, body) => client.resolveInbox(id, body), send: (id, text) => client.send(id, text) },
+      { primaryId: orchId, inScope: (id) => scopeIds().has(id) },
+    );
+    const setupNames = Object.keys(scenario.setup?.files ?? {}).map((n) => n.split('/')[0] as string);
+
     ctx.log(`${label}: started`);
     const t0 = Date.now();
-    await client.send(orchId, job.scenario.prompt);
+    const timeoutMs = timeoutMsFor(ctx, scenario);
+    await client.send(orchId, scenario.prompt.replace(/\{peer\}/g, peerName));
 
-    // ---- follow until idle with no subagents running ----
+    // ---- follow until idle with no subagents running and nothing left for the user to do ----
     const timer = new PhaseTimer(ctx.settleMs, ctx.stuckMs);
     let timedOut = false;
     let polls = 0;
     let lastNote = '';
     for (;;) {
-      if (polls++ % REFRESH_EVERY === 0) await client.refresh().catch(() => undefined);
+      if (polls++ % REFRESH_EVERY === 0) {
+        await client.refresh().catch(() => undefined);
+        await client.refreshInbox().catch(() => undefined);
+      }
       const orch = client.agents.get(orchId);
       if (!orch) throw new Error('the orchestrator disappeared from the server');
       const subs = client.subagentsOf(orchId);
-      const verdict = timer.update(runPhase(orch, subs), Date.now());
-      const note = `${orch.status.state}, ${subs.filter((s) => s.finished != null).length}/${subs.length} subagents done`;
+      for (const item of client.inboxOf(scopeIds())) user.observe(item);
+      const events: RunEvents = { spawn: subs.length > 0, milestones: orch.status.milestones != null, files: hasNewFile(work, setupNames) };
+      await user.tick(events);
+      const peersBusy = peerIds.some((id) => {
+        const a = client.agents.get(id);
+        return a ? isBusy(a) : false;
+      });
+      const phase = combinePhase(runPhase(orch, subs), { userBusy: user.busy, peersBusy });
+      const verdict = timer.update(phase, Date.now());
+      const note = `${orch.status.state}, ${subs.filter((s) => s.finished != null).length}/${subs.length} subagents done, ${user.log.length} user action(s)${user.busy ? ', user still to act' : ''}`;
       if (note !== lastNote) {
         ctx.log(`${label}: ${note}`);
         lastNote = note;
@@ -90,26 +155,32 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
         if (verdict === 'stuck') ctx.log(`${label}: subagents neither finished nor working for ${ctx.stuckMs / 1000}s, scoring as is`);
         break;
       }
-      if (Date.now() - t0 > ctx.timeoutMs) {
+      if (Date.now() - t0 > timeoutMs) {
         timedOut = true;
-        ctx.log(`${label}: TIMED OUT after ${ctx.timeoutMs / 1000}s`);
+        ctx.log(`${label}: TIMED OUT after ${timeoutMs / 1000}s`);
         break;
       }
       await sleep(POLL_MS);
     }
     const wallMs = Math.max(0, Date.now() - t0 - (timedOut ? 0 : ctx.settleMs));
 
-    // ---- record: final state and every transcript, before anything is stopped ----
+    // ---- record: final state, every transcript, the inbox and the work folder, before anything is stopped ----
     await client.refresh().catch(() => undefined);
+    await client.refreshInbox().catch(() => undefined);
     const orchestrator = client.agents.get(orchId) as AgentSummary;
     const subagents = client.subagentsOf(orchId);
+    const peers = peerIds.map((id) => client.agents.get(id)).filter((a): a is AgentSummary => a !== undefined);
     const transcripts: Record<string, TranscriptItem[]> = {};
-    for (const a of [orchestrator, ...subagents]) {
+    for (const a of [orchestrator, ...subagents, ...peers]) {
       const items = await client.transcript(a.config.id);
       transcripts[a.config.id] = items;
       writeJson(path.join(dir, 'transcripts', `${safeName(a.config.name)}.json`), { agent: a, items });
     }
-    for (const a of [orchestrator, ...subagents]) {
+    const inbox = client.inboxOf(scopeIds());
+    const files = readWorkFiles(work);
+    writeJson(path.join(dir, 'inbox.json'), inbox);
+    writeJson(path.join(dir, 'user-log.json'), user.log);
+    for (const a of [orchestrator, ...subagents, ...peers]) {
       if (['starting', 'working', 'waiting'].includes(a.status.state)) await client.stop(a.config.id).catch(() => undefined);
     }
 
@@ -117,16 +188,15 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     const finalAnswer = finalText(transcripts[orchId] ?? []);
     let outcome: OutcomeCheck;
     try {
-      outcome =
-        job.scenario.kind === 'answer'
-          ? checkAnswer(finalAnswer, job.scenario.answer as RegExp)
-          : await checkApp(ctx.browser, work, job.scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'));
+      if (scenario.kind === 'answer') outcome = checkAnswer(finalAnswer, scenario.answer as RegExp);
+      else if (scenario.kind === 'files') outcome = { ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] };
+      else outcome = await checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'));
     } catch (err) {
       outcome = { ok: false, detail: `outcome check crashed: ${err instanceof Error ? err.message : String(err)}`, steps: [], consoleErrors: [] };
     }
     writeJson(path.join(dir, 'outcome.json'), outcome);
 
-    const data: RunData = { scenario: job.scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut };
+    const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers };
     const score = scoreRun(data);
     const result: RunResult = {
       ...base,
@@ -135,6 +205,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       outcome,
       finalAnswer,
       workers: subagents.map((s) => ({ name: s.config.name, model: s.config.model, state: s.status.state, finished: s.finished != null })),
+      userLog: user.log,
     };
     writeJson(path.join(dir, 'run.json'), result);
     ctx.log(`${label}: ${score.pass ? 'PASS' : 'FAIL'} (${score.criteria.filter((c) => !c.ok).map((c) => c.id).join(', ') || 'all criteria'})`);
@@ -143,7 +214,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     const message = err instanceof Error ? err.message : String(err);
     ctx.log(`${label}: ERROR ${message}`);
     if (orchId) {
-      for (const a of [client.agents.get(orchId), ...client.subagentsOf(orchId)]) if (a) await client.stop(a.config.id).catch(() => undefined);
+      for (const a of [client.agents.get(orchId), ...client.subagentsOf(orchId), ...peerIds.map((id) => client.agents.get(id))]) if (a) await client.stop(a.config.id).catch(() => undefined);
     }
     const result: RunResult = { ...base, timedOut: false, error: message, score: null, outcome: null, finalAnswer: '', workers: [] };
     writeJson(path.join(dir, 'run.json'), result);

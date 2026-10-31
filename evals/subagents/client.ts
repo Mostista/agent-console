@@ -11,6 +11,9 @@ import {
   USER_SECRET_HEADER,
   type AgentSummary,
   type CreateAgentRequest,
+  type InboxItem,
+  type ResolveInboxRequest,
+  type ResolveInboxResponse,
   type SendMessageResponse,
   type ServerMessage,
   type SessionResponse,
@@ -49,6 +52,8 @@ export class ConsoleClient {
   private ws: WebSocket | null = null;
   /** Live agent state from /ws (and from polling). */
   readonly agents = new Map<string, AgentSummary>();
+  /** Every inbox item seen on /ws (latest state), by id. */
+  readonly inbox = new Map<string, InboxItem>();
   /** Appends every ServerMessage (except streaming deltas) to a jsonl file when set. */
   private eventLog: number | null = null;
   private closing = false;
@@ -92,6 +97,21 @@ export class ConsoleClient {
 
   send(id: string, text: string): Promise<SendMessageResponse> {
     return this.api('POST', `/api/agents/${id}/messages`, { text });
+  }
+
+  /** The user's answer to an inbox item (docs/interaction-spec.md: accept + answer, veto = skip, approve / deny for prompts). */
+  resolveInbox(itemId: string, body: ResolveInboxRequest): Promise<ResolveInboxResponse> {
+    return this.api('POST', `/api/inbox/${itemId}/resolve`, body);
+  }
+
+  /** The whole inbox over REST (the ws can lag): the safety net next to `inbox`. */
+  async refreshInbox(): Promise<void> {
+    for (const item of await this.api<InboxItem[]>('GET', '/api/inbox')) this.inbox.set(item.id, item);
+  }
+
+  /** Items of these agents, oldest first. */
+  inboxOf(agentIds: ReadonlySet<string>): InboxItem[] {
+    return [...this.inbox.values()].filter((i) => agentIds.has(i.agentId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
   stop(id: string): Promise<unknown> {
@@ -150,6 +170,7 @@ export class ConsoleClient {
   private apply(msg: ServerMessage): void {
     if (msg.type === 'agent.updated') this.agents.set(msg.agent.config.id, msg.agent);
     else if (msg.type === 'agent.removed') this.agents.delete(msg.agentId);
+    else if (msg.type === 'inbox.updated') this.inbox.set(msg.item.id, msg.item);
     if (this.eventLog !== null && msg.type !== 'transcript.delta' && msg.type !== 'usage.updated') {
       fs.writeSync(this.eventLog, JSON.stringify({ t: new Date().toISOString(), ...msg }) + '\n');
     }

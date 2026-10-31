@@ -12,7 +12,7 @@ export type RunPhase =
 const ACTIVE = new Set(['starting', 'working']);
 
 /** True while an agent is working or has something waiting for it. */
-function isBusy(a: AgentSummary): boolean {
+export function isBusy(a: AgentSummary): boolean {
   return ACTIVE.has(a.status.state) || a.status.queued > 0;
 }
 
@@ -28,6 +28,11 @@ export function runPhase(orchestrator: AgentSummary, subagents: readonly AgentSu
   if (subagents.some(isBusy)) return 'busy';
   const unended = subagents.filter((s) => s.finished == null && s.status.state !== 'error');
   return unended.length === 0 ? 'done' : 'stuck';
+}
+
+/** Adds the simulated user and the second agents of a messaging scenario: while either still has something to do, the run is busy. */
+export function combinePhase(phase: RunPhase, extra: { userBusy: boolean; peersBusy: boolean }): RunPhase {
+  return extra.userBusy || extra.peersBusy ? 'busy' : phase;
 }
 
 /**
