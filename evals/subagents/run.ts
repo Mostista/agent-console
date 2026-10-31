@@ -13,6 +13,8 @@ import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
 import { shortModel } from './report.js';
 import type { Scenario } from './scenarios.js';
 import { checkAnswer, finalText, scoreRun } from './score.js';
+import { readAgentLogs } from './tokens-folder.js';
+import { slimCliLog } from './tokens.js';
 import type { OutcomeCheck, RunData, RunResult } from './types.js';
 import { SimulatedUser, type RunEvents, type UserScript } from './user.js';
 
@@ -175,6 +177,9 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       const items = await client.transcript(a.config.id);
       transcripts[a.config.id] = items;
       writeJson(path.join(dir, 'transcripts', `${safeName(a.config.name)}.json`), { agent: a, items });
+      // Per-API-call usage lives only in the CLI's own log (the transcript has it per result): keep a slim copy with the run.
+      const cli = slimCliLog(readAgentLogs(ctx.runRoot, a.config.id));
+      if (cli !== '') fs.writeFileSync(path.join(dir, 'transcripts', `${safeName(a.config.name)}.cli.jsonl`), cli);
     }
     const inbox = client.inboxOf(scopeIds());
     const files = readWorkFiles(work);
