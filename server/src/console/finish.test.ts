@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import type { ServerMessage } from '@console/shared';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { PROTOCOL_NOTE } from './protocol.js';
+import { ConsoleService, DECIDED_BY_AGENT_NOTE, STALE_QUESTION_MS } from './service.js';
 
 const runtimes: TestRuntime[] = [];
 const apps: FastifyInstance[] = [];
@@ -147,10 +149,10 @@ describe('the finish guard for unanswered requests', () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });
     const q = svc.request(w, { title: 'Which colour scheme?', kind: 'question', options: ['warm', 'cool'] }).split(' ')[1]!;
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: your question "Which colour scheme?" is still unanswered: end your turn and wait for the reply.');
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: your question "Which colour scheme?" is still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
     expect(finishedOf(rt, w)).toBeNull();
     const a = svc.request(w, { title: 'Delete the old files?', kind: 'approval' }).split(' ')[1]!;
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply.');
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
     svc.resolve(q, 'accept', null, 'warm');
     svc.resolve(a, 'veto', null);
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
@@ -166,6 +168,56 @@ describe('the finish guard for unanswered requests', () => {
     svc.resolve(q, 'veto', null);
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
     await until(() => finishedOf(rt, w) !== null);
+  });
+
+  it('a question nobody answered for 10 minutes no longer blocks finish: it is skipped and listed as a decision (fake clock)', async () => {
+    const { rt, w } = setup();
+    rt.manager.updateAgent(w, { reportsTo: null });
+    let t = Date.now();
+    const sent: ServerMessage[] = [];
+    const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: (m) => sent.push(m), now: () => t });
+    expect(STALE_QUESTION_MS).toBe(10 * 60_000);
+    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    svc.milestones(w, { completed: 3 });
+    const q1 = svc.request(w, { title: 'Which look?', kind: 'question', options: ['warm', 'cool'] }).split(' ')[1]!;
+    t += 60_000;
+    const q2 = svc.request(w, { title: 'Ratings?\nstars or hearts', kind: 'question' }).split(' ')[1]!;
+    // a minute after the second question: both are young
+    t += 5 * 60_000;
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
+    // the first is 10 min old, the second only 9: one fresh question keeps both
+    t += 4 * 60_000;
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 2 of your questions/);
+    expect(rt.store.getInboxItem(q1)!.status).toBe('pending');
+    // both are now 10+ min old
+    t += 60_000;
+    expect(svc.finish(w, { outcome: 'Built it with defaults', decisions: ['Kept it plain'] })).toBe('ok: you are finished. Reply with one short closing line.');
+    await until(() => finishedOf(rt, w) !== null);
+    for (const id of [q1, q2]) {
+      expect(rt.store.getInboxItem(id)).toMatchObject({ status: 'vetoed', comment: DECIDED_BY_AGENT_NOTE });
+      expect(rt.store.getInboxItem(id)!.resolvedAt).not.toBeNull();
+    }
+    expect(DECIDED_BY_AGENT_NOTE).toBe('decided by the agent (no answer after 10 min)');
+    expect(rt.manager.getAgent(w).finished!.report.decisions).toEqual(['Kept it plain', 'Decided myself: Which look? (no answer)', 'Decided myself: Ratings? stars or hearts (no answer)']);
+    // the card moved to history and the UI was told; the finishing agent heard nothing about it
+    expect(sent.some((m) => m.type === 'inbox.updated' && m.item.id === q1 && m.item.status === 'vetoed')).toBe(true);
+    const heard = rt.manager.transcript(w, 0, 100).items.filter((i) => i.kind === 'user_message');
+    expect(heard).toHaveLength(0);
+  });
+
+  it('stale questions do not help when a worker is still mid-turn, and an old approval counts like a question', async () => {
+    const { rt, w } = setup();
+    rt.manager.updateAgent(w, { reportsTo: null });
+    let t = Date.now();
+    const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined, now: () => t });
+    const a = svc.request(w, { title: 'Delete the old files?', kind: 'approval' }).split(' ')[1]!;
+    t += STALE_QUESTION_MS;
+    const spawned = svc.spawn(w, { name: 'scout', task: 'hang' });
+    expect(spawned).toMatch(/^Started scout/);
+    const blocked = svc.finish(w, { outcome: 'Done' });
+    expect(blocked).toMatch(/^error: you cannot finish yet: 1 subagent is still running \(scout\)/);
+    expect(blocked).not.toContain('unanswered');
+    expect(rt.store.getInboxItem(a)!.status).toBe('pending'); // a refusal changes nothing
   });
 
   it('marks the last milestone done and finishes when it is the only one open', async () => {

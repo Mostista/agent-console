@@ -52,9 +52,9 @@ const textOf = (r: unknown): string => ((r as { content: Array<{ text: string }>
 describe('console-mcp tools', () => {
   it('lists the six agent tools, plus approve only when asked', async () => {
     const plain = await connect('http://127.0.0.1:1');
-    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'handoff_note', 'finish']);
+    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish']);
     const withApprove = await connect('http://127.0.0.1:1', { includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'handoff_note', 'finish', 'approve']);
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish', 'approve']);
   });
 
   it('a subagent sees no console tools: nothing, or only approve; and cannot call them either', async () => {
@@ -64,7 +64,7 @@ describe('console-mcp tools', () => {
     expect((await plain.listTools()).tools).toEqual([]);
     const withApprove = await connect(c.url, { subagent: true, includeApprove: true });
     expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['approve']);
-    for (const name of ['spawn', 'finish', 'milestones', 'message', 'request', 'handoff_note']) {
+    for (const name of ['spawn', 'team', 'finish', 'milestones', 'message', 'request', 'handoff_note']) {
       const res = await plain.callTool({ name, arguments: { name: 'a', task: 't' } });
       expect(res.isError).toBe(true);
     }
@@ -97,14 +97,37 @@ describe('console-mcp tools', () => {
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/spawn', body: { name: 'a', task: 'do it', model: 'sonnet' } });
   });
 
+  it('milestones takes done: [i] for out-of-order items next to completed, in one short clause', async () => {
+    const m = TOOLS.find((t) => t.name === 'milestones')!;
+    expect(Object.keys(m.inputSchema.properties as object)).toEqual(['set', 'completed', 'done']);
+    expect((m.inputSchema.properties as Record<string, unknown>).done).toEqual({ type: 'array', items: { type: 'integer' } });
+    expect(m.description).toMatch(/or done: \[i\] for out-of-order ones\.$/);
+    const c = await fakeConsole(() => ({ json: { text: 'ok 1/3, open: a; b' } }));
+    closers.push(c.close);
+    const client = await connect(c.url);
+    expect(textOf(await client.callTool({ name: 'milestones', arguments: { done: [2] } }))).toBe('ok 1/3, open: a; b');
+    expect(c.seen[0]).toMatchObject({ url: '/api/console/milestones', body: { done: [2] } });
+  });
+
+  it('team has no parameters and a tiny schema, and posts to its endpoint', async () => {
+    const team = TOOLS.find((t) => t.name === 'team')!;
+    expect(team.inputSchema).toEqual({ type: 'object', properties: {} });
+    expect(JSON.stringify(team).length).toBeLessThan(150);
+    const c = await fakeConsole(() => ({ json: { text: 'scout: working, 0 reports, 1.2k tokens, 9s' } }));
+    closers.push(c.close);
+    const client = await connect(c.url);
+    expect(textOf(await client.callTool({ name: 'team', arguments: {} }))).toBe('scout: working, 0 reports, 1.2k tokens, 9s');
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/team' });
+  });
+
   it('keeps the tool listing small: one-line descriptions, flat schemas', () => {
     for (const t of [...TOOLS, APPROVE_TOOL]) {
       expect(t.description).not.toContain('\n');
-      expect(t.description!.length).toBeLessThan(120);
+      expect(t.description!.length).toBeLessThan(150); // was 120 before the milestones clause for out-of-order items
       for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
     }
-    // Rough budget guard (about 4 characters per token): the six agent tools stay under 425 tokens of JSON (was 330 for five, before `spawn`).
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(1850); // was 1700 before the spawn brief hint
+    // Rough budget guard (about 4 characters per token): the seven agent tools stay under 515 tokens of JSON (was 425 for six, 330 for five, before `spawn`).
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(2050); // was 1850 before `team` (about 100 characters) and milestones `done` (about 100); 1700 before the spawn brief hint
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
     // (was 230; the outcome's "1-2 short sentences" hint adds about 37 characters, round 5: 3 Sonnet runs sent unparseable JSON for a long outcome.)

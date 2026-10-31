@@ -85,9 +85,41 @@ describe('applyMilestones', () => {
     expect(applyMilestones(m, {})).toMatchObject({ ok: false });
   });
 
-  it('the old done argument is refused with a pointer to completed', () => {
+  it('done: [i, ...] marks those items in any order, additively, and keeps current on the first open item', () => {
+    let m = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
+    m = ok(applyMilestones(m, { done: [2] }));
+    expect(m).toEqual({ items: ['a', 'b', 'c', 'd'], done: [2], current: 0 });
+    expect(milestoneProgress(m)).toBe('1/4, open: a; b; d');
+    m = ok(applyMilestones(m, { done: [0, 3, 3] }));
+    expect(m).toMatchObject({ done: [0, 2, 3], current: 1 });
+    m = ok(applyMilestones(m, { done: [] }));
+    expect(m).toMatchObject({ done: [0, 2, 3], current: 1 });
+    m = ok(applyMilestones(m, { done: [1] }));
+    expect(m).toEqual({ items: ['a', 'b', 'c', 'd'], done: [0, 1, 2, 3], current: null });
+    expect(milestoneProgress(m)).toBe('4/4, all done');
+  });
+
+  it('done moves the marker past a current item it finishes, and combines with completed (completed first)', () => {
+    const m = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
+    expect(ok(applyMilestones(m, { done: [0] }))).toMatchObject({ done: [0], current: 1 });
+    expect(ok(applyMilestones(m, { completed: 1, done: [3] }))).toMatchObject({ done: [0, 3], current: 1 });
+  });
+
+  it('done is validated: a bare number, a non-index and an out-of-range index are errors that change nothing', () => {
     const m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    expect(applyMilestones(m, { done: 1 })).toEqual({ ok: false, error: 'use completed: <how many milestones are finished, counting from the first>' });
+    expect(applyMilestones(m, { done: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('done must be a list of 0-based indexes') });
+    expect(applyMilestones(m, { done: [3] })).toEqual({ ok: false, error: 'done must be indexes from 0 to 2 (indexes start at 0; got 3)' });
+    expect(applyMilestones(m, { done: [-1] })).toMatchObject({ ok: false });
+    expect(applyMilestones(m, { done: [0.5] })).toMatchObject({ ok: false });
+    expect(applyMilestones(m, { done: ['1'] })).toMatchObject({ ok: false, error: expect.stringContaining('got "1"') });
+    expect(applyMilestones(null, { done: [0] })).toMatchObject({ ok: false, error: expect.stringContaining('set first') });
+  });
+
+  it('closeAtFinish after out-of-order done only marks the items that were still open', () => {
+    let m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
+    m = ok(applyMilestones(m, { done: [2] }));
+    const closed = ok(applyMilestones(m, { completed: 3 }, { closeAtFinish: true }));
+    expect(closed).toEqual({ items: ['a', 'b', 'c'], done: [0, 1, 2], current: null, closedAtFinish: [0, 1] });
   });
 
   it('a new set clears earlier progress', () => {

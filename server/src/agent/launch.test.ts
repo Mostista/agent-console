@@ -7,6 +7,7 @@ import {
   buildHookSettings,
   buildLaunch,
   cleanEnv,
+  effectivePermissionMode,
   type LaunchConfig,
   type LaunchGlobals,
 } from './launch.js';
@@ -146,6 +147,18 @@ describe('buildLaunch', () => {
     const l = buildLaunch(base, { ...globals, permissionMode: 'plan', exePrefixArgs: ['fake.mjs'] });
     expect(l.args[0]).toBe('fake.mjs');
     expect(l.args[l.args.indexOf('--permission-mode') + 1]).toBe('plan');
+  });
+
+  it('workers never launch in plan mode: plan becomes manual for a worker, every mode stays for a top-level agent', () => {
+    const modes = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'] as const;
+    const flag = (worker: boolean, mode: (typeof modes)[number]) => {
+      const l = buildLaunch(base, { ...globals, permissionMode: effectivePermissionMode(mode, worker) });
+      return l.args[l.args.indexOf('--permission-mode') + 1];
+    };
+    for (const mode of modes) {
+      expect(flag(false, mode)).toBe(mode);
+      expect(flag(true, mode)).toBe(mode === 'plan' ? 'manual' : mode);
+    }
   });
 
   it('allows the whole console server in every permission mode: a single "mcp__console" rule next to the prompt tool, before the session flag', () => {
