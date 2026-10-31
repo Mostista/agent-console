@@ -4,7 +4,7 @@ import { amountRegex, classifyFields, clockSeconds, hexCodes } from './dom.js';
 import { PhaseTimer, runPhase } from './follow.js';
 import { planJobs } from './plan.js';
 import { aggregate, fmtDuration, fmtTokens, renderSummary, renderTable, shortModel, totalsByOrchestrator } from './report.js';
-import { SCENARIOS } from './scenarios.js';
+import { SCENARIOS } from './registry.js';
 import { assertIsolated } from './server.js';
 import { goodRun, agent } from './testkit.js';
 import { scoreRun } from './score.js';
@@ -115,10 +115,10 @@ describe('scenarios', () => {
   it('every scenario has a prompt and a check', () => {
     for (const s of SCENARIOS) {
       expect(s.prompt.length).toBeGreaterThan(5);
-      expect(s.kind === 'app' ? typeof s.interact : s.answer instanceof RegExp).toBeTruthy();
+      expect(s.kind === 'app' ? typeof s.interact : s.kind === 'answer' ? s.answer instanceof RegExp : s.outcomeCheck === false).toBeTruthy();
       expect(s.minSubagents).toBeLessThanOrEqual(s.maxSubagents);
     }
-    expect(SCENARIOS.filter((s) => s.maxSubagents === 0)).toHaveLength(1);
+    expect(SCENARIOS.filter((s) => s.maxSubagents === 0).map((s) => s.id)).toEqual(['control', 'msg-peer']);
   });
   it('prompts that ask for models carry matching rules', () => {
     const tip = SCENARIOS.find((s) => s.id === 'tip');

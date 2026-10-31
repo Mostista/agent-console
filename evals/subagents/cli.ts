@@ -12,10 +12,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserHost } from './app-check.js';
 import { USAGE, parseEvalArgs } from './args.js';
-import { planJobs } from './plan.js';
+import { groupByMode, planJobs } from './plan.js';
 import { aggregate, renderSummary, renderTable } from './report.js';
 import { runOne, type EvalContext } from './run.js';
-import { SCENARIOS } from './scenarios.js';
+import { SCENARIOS, scenarioCategories } from './registry.js';
 import { REPO_ROOT, startServer, type ServerHandle } from './server.js';
 import type { RunResult } from './types.js';
 
@@ -45,7 +45,7 @@ async function main(): Promise<void> {
     return;
   }
   if (args.list) {
-    for (const s of SCENARIOS) console.log(`${s.id.padEnd(9)} min ${s.minSubagents} max ${s.maxSubagents}  ${s.prompt}`);
+    for (const s of SCENARIOS) console.log(`${s.id.padEnd(16)} [${scenarioCategories(s).join(', ')}]${s.permissionMode ? ` mode ${s.permissionMode}` : ''}  ${s.prompt}`);
     return;
   }
   const jobs = planJobs(args);
@@ -91,6 +91,7 @@ async function main(): Promise<void> {
       variant: variantLabel,
       orchestrators: args.orchestrators,
       scenarios: args.scenarios,
+      categories: args.categories ?? undefined,
       runsPerCell: args.runs,
       fake: args.fake,
     };
@@ -111,21 +112,25 @@ async function main(): Promise<void> {
 
   try {
     await server.client.connect(path.join(runRoot, 'ws-events.jsonl'));
-    await server.client.api('PATCH', '/api/settings', { permissionMode: 'bypassPermissions', maxConcurrentAgents: args.maxAgents });
     const ctx: EvalContext = {
       client: server.client,
       browser,
       runRoot,
-      timeoutMs: args.timeoutMin * 60_000,
+      timeoutOverrideMs: args.timeoutMin === null ? null : args.timeoutMin * 60_000,
       settleMs: args.settleSec * 1000,
       stuckMs: args.stuckSec * 1000,
       effort: args.effort,
       log,
     };
-    await pool(jobs, args.concurrency, async (job) => {
-      results.push(await runOne(ctx, job));
-      writeResults(new Date());
-    });
+    // The permission mode is a global setting: scenarios that need different modes run one mode after the other.
+    for (const phase of groupByMode(jobs)) {
+      log(`permission mode ${phase.mode}: ${phase.jobs.length} run(s)`);
+      await server.client.api('PATCH', '/api/settings', { permissionMode: phase.mode, messagePolicy: 'anyone', maxConcurrentAgents: args.maxAgents });
+      await pool(phase.jobs, args.concurrency, async (job) => {
+        results.push(await runOne(ctx, job));
+        writeResults(new Date());
+      });
+    }
   } finally {
     await shutdown();
   }

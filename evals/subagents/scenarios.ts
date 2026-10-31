@@ -5,16 +5,32 @@
 import type { Page } from 'playwright-core';
 import type { Interaction } from './app-check.js';
 import { amountRegex, bodyText, classifyFields, clockSeconds, findButton, hexCodes, readClock, sleep } from './dom.js';
+import type { PermissionMode } from '@console/shared';
 import type { ScenarioSpec } from './types.js';
+import type { UserScript } from './user.js';
+
+/** A second top-level agent a scenario starts before the prompt (messaging). Its prompt is sent first; the primary agent's prompt follows once it is idle. */
+export interface PeerSpec {
+  model: 'haiku' | 'sonnet';
+  prompt: string;
+}
 
 export interface Scenario extends ScenarioSpec {
   title: string;
-  /** Exactly what is sent to the orchestrator. */
+  /** Exactly what is sent to the orchestrator. {peer} is replaced by the second agent's (run-unique) name. */
   prompt: string;
-  /** 'app': open work/index.html and run `interact`. 'answer': the final answer must match `answer`. */
-  kind: 'app' | 'answer';
+  /** 'app': open work/index.html and run `interact`. 'answer': the final answer must match `answer`. 'files': no outcome check (the interaction criteria judge the files). */
+  kind: 'app' | 'answer' | 'files';
   interact?: Interaction;
   answer?: RegExp;
+  /** The simulated user's script. Without one the user is silent (the subagent scenarios never ask anything). */
+  user?: UserScript;
+  /** The global permission mode for this scenario. Default bypassPermissions. Scenarios with different modes never run at the same time. */
+  permissionMode?: PermissionMode;
+  /** Other top-level agents (messaging). */
+  peers?: PeerSpec[];
+  /** Per-run timeout in minutes when --timeout-min is not given. */
+  timeoutMin?: number;
 }
 
 // ---------- todo list ----------
@@ -66,7 +82,7 @@ async function itemDone(page: Page): Promise<boolean> {
   }, ITEM_ATTR);
 }
 
-const todoInteraction: Interaction = async (page, steps) => {
+export const todoInteraction: Interaction = async (page, steps) => {
   const input = page.locator('input:not([type]), input[type=text], input[type=search], textarea').filter({ visible: true }).first();
   const row = page.locator(`[${ITEM_ATTR}]`);
 
@@ -297,7 +313,7 @@ const paletteInteraction: Interaction = async (page, steps) => {
 
 // ---------- the scenarios ----------
 
-export const SCENARIOS: Scenario[] = [
+export const SPAWN_SCENARIOS: Scenario[] = [
   {
     id: 'todo',
     title: 'Todo list',
@@ -358,8 +374,4 @@ export const SCENARIOS: Scenario[] = [
     prompt: 'What is 17*23?',
   },
 ];
-
-export function scenarioById(id: string): Scenario | undefined {
-  return SCENARIOS.find((s) => s.id === id);
-}
 
