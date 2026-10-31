@@ -69,6 +69,22 @@ export function shelfMeta(info: FinishedInfo, now: Date = new Date()): string {
   return [finishWhen(info.at, now), `${formatTokens(info.tokens)} tok`].filter(Boolean).join(' · ');
 }
 
+/**
+ * Who retired a finished worker: the name of the agent that spawned it (its parent finished and shelved it), "a removed agent" when that parent is gone
+ * (the completion report's first "worked with" entry still carries the name). Null for an agent the user created: it was finished, not retired.
+ */
+export function retiredBy(agent: AgentSummary & { finished: FinishedInfo }, agents: Record<string, AgentSummary>): string | null {
+  const parentId = agent.config.spawnedBy;
+  if (!parentId) return null;
+  const parent = agents[parentId];
+  return parent?.config.name ?? agent.finished.report.workedWith[0]?.name ?? 'a removed agent';
+}
+
+/** Shelf card meta: "retired by <parent>" for a worker (see retiredBy), otherwise the usual finish meta. */
+export function shelfCardMeta(info: FinishedInfo, by: string | null, now: Date = new Date()): string {
+  return by === null ? shelfMeta(info, now) : `retired by ${by}`;
+}
+
 /** Report header meta: "finished 14:32 · 42 min · 180k tok". */
 export function reportMeta(info: FinishedInfo, now?: Date): string {
   const clock = finishClock(info.at, now);

@@ -11,6 +11,8 @@ import {
   formatSpan,
   removeAllText,
   reportMeta,
+  retiredBy,
+  shelfCardMeta,
   shelfMeta,
   shelfTitle,
 } from './shelfLogic';
@@ -113,5 +115,34 @@ describe('finishing', () => {
     expect(clampLeft(500, 300, 12, 700)).toBe(400);
     expect(clampLeft(-20, 300, 12, 700)).toBe(12);
     expect(clampLeft(100, 300, 12, 700)).toBe(100);
+  });
+});
+
+describe('retired workers', () => {
+  const fin = info('2026-10-31T10:00:00Z', { report: { outcome: 'Done', workedWith: [{ agentId: 'p', name: 'Lead' }], decisions: [], source: 'agent' } });
+  const worker = (parent: string | null) => {
+    const a = agent('w', 'stopped', fin);
+    a.config = { ...a.config, spawnedBy: parent } as AgentSummary['config'];
+    return a as AgentSummary & { finished: FinishedInfo };
+  };
+  const lead = agent('p');
+  lead.config = { ...lead.config, name: 'Pat' } as AgentSummary['config'];
+
+  it('names the parent that spawned it', () => {
+    expect(retiredBy(worker('p'), { p: lead })).toBe('Pat');
+  });
+  it('falls back to the worked-with name in the report, then to a placeholder, when the parent is gone', () => {
+    expect(retiredBy(worker('p'), {})).toBe('Lead');
+    const noName = worker('p');
+    noName.finished = { ...fin, report: { ...fin.report, workedWith: [] } };
+    expect(retiredBy(noName, {})).toBe('a removed agent');
+  });
+  it('is null for an agent the user created', () => {
+    expect(retiredBy(worker(null), { p: lead })).toBeNull();
+  });
+  it('the card meta says "retired by <parent>" for a worker and the usual finish meta otherwise', () => {
+    const now = new Date('2026-10-31T10:12:00Z');
+    expect(shelfCardMeta(fin, 'Pat', now)).toBe('retired by Pat');
+    expect(shelfCardMeta(fin, null, now)).toBe(shelfMeta(fin, now));
   });
 });

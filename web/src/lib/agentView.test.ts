@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSummary } from '@console/shared';
-import { present } from './agentView';
+import { present, reportsLabel } from './agentView';
 
 function agent(state: AgentSummary['status']['state'], queued = 0): AgentSummary {
   return {
@@ -23,5 +23,38 @@ describe('present', () => {
 
   it('keeps the queued count next to the waiting label', () => {
     expect(present(agent('working', 2), undefined, true)).toMatchObject({ label: 'Waiting for you', detail: '2 queued' });
+  });
+});
+
+describe('reported workers', () => {
+  const reported = (state: AgentSummary['status']['state'], reports = 1, extra: Partial<AgentSummary> = {}): AgentSummary => ({ ...agent(state), reported: true, reports, ...extra });
+
+  it('an idle worker that delivered a result reads "Reported" in the idle tone', () => {
+    expect(present(reported('waiting'), undefined)).toEqual({ tone: 'idle', label: 'Reported', detail: '', waiting: false });
+    expect(present(reported('idle'), undefined).label).toBe('Reported');
+  });
+  it('is not reported while it works on a follow-up, nor after an error, a pause or finishing', () => {
+    expect(present(reported('working', 1, { reported: false }), 'thinking').label).toBe('Working');
+    expect(present(reported('working'), 'thinking').label).toBe('Working');
+    expect(present(reported('error'), undefined).label).toBe('Error');
+    const paused = reported('waiting');
+    paused.status.paused = true;
+    expect(present(paused, undefined).label).toBe('Paused');
+    expect(present({ ...reported('waiting'), finished: { at: '', durationMs: 0, tokens: 0, report: { outcome: '', workedWith: [], decisions: [], source: 'agent' } } }, undefined).label).toBe('Finished');
+  });
+  it('keeps the queued count and a pending approval wins over the label', () => {
+    expect(present(reported('waiting'), undefined).detail).toBe('');
+    const q = reported('waiting');
+    q.status.queued = 2;
+    expect(present(q, undefined).detail).toBe('2 queued');
+    expect(present(reported('waiting'), undefined, true).label).toBe('Waiting for you');
+  });
+  it('an agent without the new fields behaves as before', () => {
+    expect(present(agent('waiting'), undefined)).toEqual({ tone: 'idle', label: 'Idle', detail: 'ready', waiting: false });
+  });
+  it('reportsLabel counts results', () => {
+    expect(reportsLabel(agent('waiting'))).toBe('');
+    expect(reportsLabel(reported('waiting', 1))).toBe('1 report');
+    expect(reportsLabel(reported('working', 3))).toBe('3 reports');
   });
 });
