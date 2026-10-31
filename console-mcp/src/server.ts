@@ -34,7 +34,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'request',
-    description: 'Ask the user (or your orchestrator); never blocks. One decision per request; options only for real choices.',
+    description: 'Ask the user (or your orchestrator); never blocks. One decision each; options (kind question only) for real choices.',
     inputSchema: {
       type: 'object',
       properties: { title: str, detail: str, kind: { type: 'string', enum: ['approval', 'question', 'suggestion'] }, options: { type: 'array', items: str } },
