@@ -221,6 +221,29 @@ describe('store: inbox', () => {
     }
   });
 
+  it('answering a question sends decision accept with the answer, and shows it at once; a skip sends no answer', async () => {
+    resetSessionSecret();
+    const answered = item('q', { kind: 'question', status: 'accepted', answer: 'warm', resolvedAt: '2026-10-30T10:01:00.000Z' });
+    const fetchMock = serverMock(() => new Response(JSON.stringify({ item: answered }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: item('q', { kind: 'question', options: ['warm', 'cool'] }) });
+      const done = useStore.getState().resolveInbox('q', 'accept', null, 'warm');
+      expect(useStore.getState().answering.q).toEqual({ decision: 'accept', comment: null, answer: 'warm' });
+      await done;
+      const sends = fetchMock.mock.calls.filter((c) => c[0] !== '/api/session') as unknown as Array<[string, RequestInit]>;
+      expect(JSON.parse(String(sends[0]![1].body))).toEqual({ decision: 'accept', answer: 'warm' });
+      expect(useStore.getState().inbox.q).toMatchObject({ status: 'accepted', answer: 'warm' });
+
+      useStore.getState().handleMessage({ type: 'inbox.updated', item: item('s', { kind: 'question' }) });
+      await useStore.getState().resolveInbox('s', 'veto', null);
+      const sends2 = fetchMock.mock.calls.filter((c) => c[0] !== '/api/session') as unknown as Array<[string, RequestInit]>;
+      expect(JSON.parse(String(sends2[1]![1].body))).toEqual({ decision: 'veto' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a failed answer throws the server message and leaves the card pending', async () => {
     resetSessionSecret();
     vi.stubGlobal('fetch', serverMock(() => new Response(JSON.stringify({ error: { code: 'already_resolved', message: 'this item is already accepted' } }), { status: 409 })));

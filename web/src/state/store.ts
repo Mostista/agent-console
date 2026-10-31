@@ -75,7 +75,7 @@ export interface ConsoleState {
   /** Items the user just answered here: shown as a compact "Accepted" card for a moment before they move to History. */
   flash: Record<string, true>;
   /** Answers sent from this page that the server has not confirmed yet. The card shows them at once. */
-  answering: Record<string, { decision: InboxDecision; comment: string | null }>;
+  answering: Record<string, { decision: InboxDecision; comment: string | null; answer: string | null }>;
   /** Where the user left the inbox: the side it snaps to and how far from the top (null = docked full height). Remembered in localStorage. */
   inboxPos: InboxPos;
   /** The inbox shows only its header. Remembered in localStorage. */
@@ -121,7 +121,8 @@ interface Actions {
    * Answers an inbox card. The card shows the answer at once; the websocket update or the HTTP response fills in the item,
    * whichever arrives first. Answering an item twice sends once. Throws the server's error message, and then the card goes back to pending.
    */
-  resolveInbox(id: string, decision: InboxDecision, comment: string | null): Promise<void>;
+  /** `answer`: a question's answer (an option or the user's own words), sent with decision 'accept'. */
+  resolveInbox(id: string, decision: InboxDecision, comment: string | null, answer?: string | null): Promise<void>;
   /** Hands an accepted or vetoed answer to the agent again after a failed delivery. Throws the server's error message. */
   retryDelivery(id: string): Promise<void>;
   /** Renames an agent. Returns the server's error message (for example a name that is taken), or null when it worked. */
@@ -524,7 +525,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       return agent;
     },
 
-    async resolveInbox(id, decision, comment) {
+    async resolveInbox(id, decision, comment, answer = null) {
       const running = inFlight.get(id);
       if (running) return running;
       // Already answered (by this page or another, as the server reported it): nothing new to send.
@@ -532,11 +533,11 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       if (known && known.status !== 'pending') return;
 
       // Synchronous, before the request: the card switches to its compact "Accepted" view now and stays mounted.
-      set((s) => ({ answering: { ...s.answering, [id]: { decision, comment } }, flash: { ...s.flash, [id]: true } }));
+      set((s) => ({ answering: { ...s.answering, [id]: { decision, comment, answer } }, flash: { ...s.flash, [id]: true } }));
 
       const send = async (): Promise<void> => {
         try {
-          const res = await api.resolveInbox(id, decision, comment);
+          const res = await api.resolveInbox(id, decision, comment, answer);
           upsertInbox(res.item);
         } catch (e) {
           set((s) => ({ answering: without(s.answering, id), flash: without(s.flash, id) }));

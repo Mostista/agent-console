@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { useShallow } from 'zustand/react/shallow';
 import type { InboxItem } from '@console/shared';
 import {
+  answerQuote,
   handledItems,
   INBOX_NUDGE,
   needsUser,
@@ -35,12 +36,22 @@ import { Icon } from './Icon';
 import { InboxCard } from './InboxCard';
 import { Sprite } from './Sprite';
 
+/** A quiet one-line quote under a History row (the user's answer or comment); a click shows all of it. */
+function QuoteLine({ text, label, kind }: { text: string; label: string; kind: 'answer' | 'comment' }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <button type="button" className={`h-c h-cbtn${open ? ' open' : ''}`} data-quote={kind} aria-expanded={open} title={open ? `Hide ${label}` : `Show ${label}`} onClick={() => setOpen((o) => !o)}>
+      {text}
+    </button>
+  );
+}
+
 /** One row of History: sprite, title, "agent · time · with comment", the comment as a quiet line that expands, and the outcome tag. */
 export function HistoryRow({ item, withAgent = true }: { item: InboxItem; withAgent?: boolean }) {
   const agent = useStore((s) => s.agents[item.agentId]);
   const now = useNow();
-  const [open, setOpen] = useState(false);
   const tag = statusTag(item);
+  const answer = answerQuote(item);
   const sub = [withAgent ? (agent?.config.name ?? 'agent') : null, relativeTime(item.resolvedAt ?? item.createdAt, now), item.comment ? 'with comment' : null]
     .filter(Boolean)
     .join(' · ');
@@ -52,11 +63,8 @@ export function HistoryRow({ item, withAgent = true }: { item: InboxItem; withAg
           {item.title}
         </div>
         <div className="h-s">{sub}</div>
-        {item.comment && (
-          <button type="button" className={`h-c h-cbtn${open ? ' open' : ''}`} aria-expanded={open} title={open ? 'Hide comment' : 'Show comment'} onClick={() => setOpen((o) => !o)}>
-            {item.comment}
-          </button>
-        )}
+        {answer && <QuoteLine text={answer} label="answer" kind="answer" />}
+        {item.comment && <QuoteLine text={item.comment} label="comment" kind="comment" />}
         {!item.comment && item.kind === 'system' && item.detail && (
           <div className="h-c" title={item.detail}>
             {item.detail}
