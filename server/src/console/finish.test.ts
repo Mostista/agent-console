@@ -187,16 +187,36 @@ describe('the finish guard for unanswered requests', () => {
     svc.milestones(w, { set: ['a', 'b', 'c'] });
     svc.milestones(w, { completed: 2 });
     svc.request(w, { title: 'Which one?', kind: 'question' });
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: your question/);
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open .* your question "Which one\?" is still unanswered/);
     expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0, 1]);
   });
 
-  it('still refuses when an earlier milestone is open, even if the last one is too', () => {
+  it('marks all open milestones done and finishes, however many are open', async () => {
     const { rt, svc, w } = setup();
     svc.milestones(w, { set: ['a', 'b', 'c'] });
     svc.milestones(w, { completed: 1 });
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 milestones still open ("b", "c"): finish them, then set completed: 3.');
-    expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0]);
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
+    const ms = rt.manager.getAgent(w).status.milestones!;
+    expect(ms.done).toEqual([0, 1, 2]);
+    expect(ms.current).toBeNull();
+    expect(rt.manager.timeline(w, 20).some((e) => e.text.includes('Reached milestone 3 of 3: c'))).toBe(true);
+    await until(() => finishedOf(rt, w) !== null);
+  });
+
+  it('closes every milestone for an agent that never ticked any', async () => {
+    const { rt, svc, w } = setup();
+    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open milestones done. ok: you are finished. Reply with one short closing line.');
+    expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0, 1, 2]);
+    await until(() => finishedOf(rt, w) !== null);
+  });
+
+  it('says nothing about milestones when none are open', async () => {
+    const { rt, svc, w } = setup();
+    svc.milestones(w, { set: ['a', 'b'] });
+    svc.milestones(w, { completed: 2 });
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('ok: you are finished. Reply with one short closing line.');
+    await until(() => finishedOf(rt, w) !== null);
   });
 
   it('is combined with the milestone guard in one line', () => {
@@ -228,8 +248,8 @@ describe('/api/console/finish and the protocol', () => {
     expect(bad.statusCode).toBe(401);
   });
 
-  it('the protocol note mentions finish: when the task is fully done, never with a question open', () => {
+  it('the protocol note mentions finish: when fully done, never with a question open', () => {
     expect(PROTOCOL_NOTE).toContain('`finish`');
-    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when your task is fully done, never with a question open\.$/);
+    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when fully done, never with a question open\.$/);
   });
 });

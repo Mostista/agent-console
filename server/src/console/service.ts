@@ -339,12 +339,12 @@ export class ConsoleService {
     }
     if (this.isFinished(agentId)) return 'error: you have already finished';
     // The guard (docs/subagents-spec.md, "Finishing"): not while the agent's own plan or its subagents are still open.
-    // Level 1 fix (docs/mcp-reliability-plan.md): when the ONLY open milestone is the last one, it is the hand-off step
-    // itself ("Verify and finish"), whose completion IS this call: mark it done instead of refusing.
+    // Level 1 fix (docs/mcp-reliability-plan.md; round 4, docs/evals/round4-haiku-sonnet.md): 11 of the 15 refused first `finish`
+    // calls involved only open milestones, and the refusal never changed anything (the agent just set completed: n and finished
+    // again). So open milestones alone no longer block: calling `finish` closes them all. Questions and running subagents still do.
     const m = this.agentById(agentId)?.milestones;
-    const lastOnly = m != null && m.items.length > 0 && m.items.every((_, i) => i === m.items.length - 1 || m.done.includes(i)) && !m.done.includes(m.items.length - 1);
-    const open = this.openWork(agentId, lastOnly);
-    if (open !== null) return `error: you cannot finish yet: ${open}`;
+    const openCount = m ? m.items.filter((_, i) => !m.done.includes(i)).length : 0;
+    if (this.openWork(agentId, true) !== null) return `error: you cannot finish yet: ${this.openWork(agentId)}`; // full wording, milestones left untouched
     try {
       this.agents.requestFinish?.(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions });
     } catch (err) {
@@ -352,8 +352,9 @@ export class ConsoleService {
     }
     this.expireChatCards(agentId);
     // Only after finish was accepted, so a refusal never changes the plan. Goes through `milestones` for the same progress update and journal line.
-    if (lastOnly && m) this.milestones(agentId, { completed: m.items.length });
-    return `${lastOnly ? 'Marked the last milestone done. ' : ''}ok: you are finished. Reply with one short closing line.`;
+    if (m && openCount > 0) this.milestones(agentId, { completed: m.items.length });
+    const marked = openCount === 0 ? '' : openCount === 1 ? 'Marked the last milestone done. ' : `Marked ${openCount} open milestones done. `;
+    return `${marked}ok: you are finished. Reply with one short closing line.`;
   }
 
   // ---- permission prompts (the only blocking case) ----
@@ -669,7 +670,7 @@ export class ConsoleService {
     return this.agentList().some((a) => a.config.id === id && a.config.spawnedBy != null);
   }
 
-  /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. `ignoreMilestones`: the caller is about to close the last one itself. */
+  /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. `ignoreMilestones`: the caller (finish) closes open milestones itself and only wants the other blockers. */
   private openWork(agentId: string, ignoreMilestones = false): string | null {
     const parts: string[] = [];
     const m = ignoreMilestones ? null : this.agentById(agentId)?.milestones;
