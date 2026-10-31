@@ -453,3 +453,184 @@
   background: var(--accent);
   border: 1.5px solid var(--bg);
 }
+
+/* ---------- subagents (docs/subagents-spec.md) ---------- */
+
+/* a `spawn` tool call in the parent's chat: "Started <name>", the first line of the task, the model chip */
+.spawn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  width: 100%;
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) var(--sp-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  text-align: left;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+button.spawn:hover {
+  background: var(--raised);
+  border-color: var(--border-hi);
+}
+.spawn.bad {
+  border-color: rgba(224, 108, 95, 0.4);
+}
+.sp-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  font-size: var(--fs-sm2);
+  line-height: 18px;
+}
+.sp-line > .sw {
+  flex: none;
+}
+.sp-verb {
+  flex: none;
+  color: var(--muted);
+}
+.sp-name {
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-model {
+  flex: none;
+  height: 14px;
+  padding: 0 4px;
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-xs);
+  font-size: var(--fs-2xs);
+  line-height: 12px;
+  color: var(--muted);
+}
+.spawn .sp-go {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  color: var(--muted);
+}
+button.spawn:hover .sp-go {
+  color: var(--text);
+}
+.sp-task,
+.sp-err {
+  display: block;
+  font-size: var(--fs-xs2);
+  line-height: 16px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-err {
+  color: var(--danger);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* a subagent's result in the parent's chat: a note card, the body is markdown clamped like a message from another agent */
+.note-head .res-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-head .res-name:hover {
+  color: var(--accent);
+  opacity: 1;
+  text-decoration: underline;
+}
+.note-head .res-tag {
+  padding: 0 5px;
+  border: 1px solid rgba(224, 108, 95, 0.4);
+  border-radius: var(--r-xs);
+  font: var(--fs-2xs) / 14px var(--mono);
+  color: var(--danger);
+}
+.msg.note.result.bad .note-card {
+  border-color: rgba(224, 108, 95, 0.4);
+}
+.msg.note .note-card .note-text.res-fail {
+  color: var(--danger);
+  opacity: 1;
+}
+.msg.note .note-card .note-text.res-empty {
+  color: var(--muted);
+  font-style: italic;
+}
+.res-body {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-sm2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.res-body .md {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+.res-body > .md > :first-child {
+  margin-top: 0;
+}
+.res-body.is-clamp {
+  overflow: hidden;
+}
+.res-body.is-clamp.folded {
+  max-height: calc(var(--note-lines, 6) * 1.5em);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+}
+
+/* the line above a subagent's composer */
+.sub-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-xs2);
+  line-height: 16px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.sub-note .sn-lead {
+  flex: none;
+}
+.sub-note .sn-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sub-note button.sn-name:hover {
+  color: var(--accent);
+  opacity: 1;
+  text-decoration: underline;
+}
+.sub-note .sn-rest {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
