@@ -18,6 +18,28 @@ export interface CreateAgentRequest {
   systemPrompt?: string;
   /** Agent id of an orchestrator, or null. */
   reportsTo?: string | null;
+  /** An external agent: no process, driven over HTTP with its token (docs/external-agent.md). Create-only. */
+  external?: boolean;
+}
+
+/** The answer to creating an agent. `token` is only set for an external agent (and GET /api/agents/:id/token gives it again). */
+export type CreateAgentResponse = AgentSummary & { token?: string };
+
+/** One message in an external agent's queue: what the console would have written to the agent's stdin. */
+export interface ExternalQueueItem {
+  seq: number;
+  /** ISO timestamp of when it was queued. */
+  ts: string;
+  text: string;
+}
+
+export interface ExternalPendingResponse {
+  items: ExternalQueueItem[];
+}
+
+export interface ExternalTokenResponse {
+  agentId: string;
+  token: string;
 }
 
 /** `role` and `id` are immutable. */

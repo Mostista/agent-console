@@ -92,8 +92,8 @@ function position(value: unknown): AgentPosition | null {
   return { x: v.x as number, y: v.y as number };
 }
 
-const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt', 'reportsTo'] as const;
-const PATCH_FIELDS = [...AGENT_FIELDS.filter((k) => k !== 'role'), 'position'] as const;
+const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt', 'reportsTo', 'external'] as const;
+const PATCH_FIELDS = [...AGENT_FIELDS.filter((k) => k !== 'role' && k !== 'external'), 'position'] as const;
 
 function agentFields(b: Body, sprites: readonly string[], partial: boolean): UpdateAgentRequest & { role?: AgentRole } {
   const out: UpdateAgentRequest & { role?: AgentRole } = {};
@@ -113,6 +113,10 @@ function agentFields(b: Body, sprites: readonly string[], partial: boolean): Upd
   if (has('handoffThreshold')) out.handoffThreshold = integer('handoffThreshold', b.handoffThreshold, 1000, 2_000_000);
   if (b.reportsTo !== undefined) out.reportsTo = b.reportsTo === null ? null : text('reportsTo', b.reportsTo, 1, 100);
   if (has('sprite')) out.sprite = sprite(b.sprite, sprites);
+  if (b.external !== undefined) {
+    if (typeof b.external !== 'boolean') throw badRequest('external must be true or false');
+    out.external = b.external;
+  }
   if (has('systemPrompt')) {
     if (typeof b.systemPrompt !== 'string' || b.systemPrompt.length > 20000) throw badRequest('systemPrompt must be a string of at most 20000 characters');
     out.systemPrompt = b.systemPrompt;

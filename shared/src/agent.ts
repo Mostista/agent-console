@@ -47,6 +47,12 @@ export interface AgentConfig {
   position?: AgentPosition | null;
   /** Set for a subagent: the agent that spawned it (one-shot, auto-finished after its result; see docs/subagents-spec.md). Null or missing: created by the user. */
   spawnedBy?: string | null;
+  /**
+   * An external agent has no CLI process: something outside the console (a Claude Code session, a script) drives it over HTTP with
+   * its agent token, the same endpoints console-mcp calls (docs/external-agent.md). What the console would write to its stdin is
+   * queued instead and fetched with GET /api/console/pending. Missing or false: a normal agent.
+   */
+  external?: boolean;
 }
 
 /**
