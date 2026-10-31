@@ -13,6 +13,14 @@ function agent(state: AgentSummary['status']['state'], queued = 0): AgentSummary
 }
 
 describe('present', () => {
+  it('an idle external agent reads "External" and shows its unfetched messages', () => {
+    const ext = agent('idle');
+    ext.config.external = true;
+    expect(present(ext, undefined)).toEqual({ tone: 'idle', label: 'External', detail: '', waiting: false });
+    ext.status.queued = 2;
+    expect(present(ext, undefined)).toMatchObject({ label: 'External', detail: '2 queued' });
+  });
+
   it('a working agent reads "Working" with what it is doing, and no waiting flag', () => {
     expect(present(agent('working'), 'running Bash')).toEqual({ tone: 'work', label: 'Working', detail: 'running Bash', waiting: false });
   });

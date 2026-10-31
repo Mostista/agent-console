@@ -5,6 +5,7 @@ import {
   formatAgentMessage,
   formatRoutedRequest,
   type AgentSummary,
+  type ExternalQueueItem,
   type InboxDecision,
   type InboxItem,
   type InboxKind,
@@ -51,6 +52,9 @@ export interface ConsoleAgents {
   runningSubagents?(parentId: string): string[];
   /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
   retireWorkers?(parentId: string): Promise<string[]>;
+  /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
+  externalPending?(id: string, waitMs: number, aborted?: () => boolean): Promise<ExternalQueueItem[]>;
+  externalSay?(id: string, text: string): void;
 }
 
 export interface ConsoleServiceOptions {
@@ -75,6 +79,8 @@ const MAX_DETAIL = 2000;
 const MAX_AGENT_SAYS = 400;
 const MAX_NOTE = 20_000;
 const MAX_MESSAGE = 8000;
+/** Longest chat message an external agent writes with `say`. */
+const MAX_SAY = 20_000;
 const MAX_OUTCOME = 1500;
 /** Longest `task` a subagent is started with. */
 const MAX_TASK = 20_000;
@@ -320,6 +326,25 @@ export class ConsoleService {
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  // ---- external agents ----
+
+  /** GET /api/console/pending: what the console would have written to the agent's stdin, waiting up to `waitMs` when nothing is queued. */
+  async pending(agentId: string, waitMs: number, aborted?: () => boolean): Promise<{ items: ExternalQueueItem[] }> {
+    this.mustAgent(agentId);
+    if (!this.agents.externalPending) throw badRequest('external agents are not available');
+    return { items: await this.agents.externalPending(agentId, waitMs, aborted) };
+  }
+
+  /** POST /api/console/say: a chat message from the external agent, shown in its panel. */
+  say(agentId: string, input: { text?: unknown }): string {
+    this.mustAgent(agentId);
+    const text = str(input.text)?.trim();
+    if (!text) throw badRequest('text is required');
+    if (!this.agents.externalSay) throw badRequest('external agents are not available');
+    this.agents.externalSay(agentId, clip(text, MAX_SAY));
+    return 'ok';
   }
 
   // ---- handoff note ----
