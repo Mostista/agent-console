@@ -119,7 +119,7 @@ describe('AgentManager', () => {
     expect(rt.store.listSessions(config.id)).toHaveLength(1);
   });
 
-  it('writes the hook settings and lean env into the launch for lean agents, nothing for off agents', async () => {
+  it('writes the read-guard hook and lean env into the launch for lean agents; off agents get neither (only the finish-stop hook)', async () => {
     const rt = setup();
     const lean = rt.manager.createAgent({ name: 'lean', mode: 'lean' }).config;
     const off = rt.manager.createAgent({ name: 'off', mode: 'off' }).config;
@@ -135,7 +135,9 @@ describe('AgentManager', () => {
     expect(leanLaunch?.cwd).toBe(rt.manager.getSettings().workspaceDir);
 
     const offLaunch = rt.manager.inspect(off.id).launch;
-    expect(offLaunch?.args).not.toContain('--settings');
+    // off mode: no read guard, only the PostToolUse hook that ends the turn after an accepted finish
+    const offSettings = JSON.parse(fs.readFileSync(offLaunch!.args[offLaunch!.args.indexOf('--settings') + 1]!, 'utf8')) as { hooks: Record<string, unknown> };
+    expect(Object.keys(offSettings.hooks)).toEqual(['PostToolUse']);
     expect(offLaunch?.env.FILTER_LOG_DIR).toBeUndefined();
   });
 

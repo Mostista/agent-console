@@ -113,6 +113,11 @@ export interface ManagerOptions {
   /** Arguments placed before the CLI flags (tests run a fake CLI through node). */
   exePrefixArgs?: readonly string[];
   readGuardHook: string;
+  /**
+   * Script of the PostToolUse hook that ends an agent's turn right after an accepted `finish` (see buildFinishStopHookSettings).
+   * Null or omitted: no hook, so the agent writes a closing line after `finish` (the CONSOLE_FINISH_CLOSING_LINE=1 behaviour).
+   */
+  finishStopHook?: string | null;
   /** Valid sprite ids (assets/sprites.json). */
   sprites: readonly string[];
   broadcast: (message: ServerMessage) => void;
@@ -1108,6 +1113,8 @@ export class AgentManager {
       model: rt.config.model,
       fastMode: rt.config.fastMode,
       readGuardHook: this.opts.readGuardHook,
+      // Only agents that have the console's finish tool (no subagents, no plain control agents).
+      finishStopHook: this.opts.plainAgents || rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
     });
     if (agentSettings) {
       fs.mkdirSync(agentDir, { recursive: true });
