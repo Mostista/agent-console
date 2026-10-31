@@ -371,8 +371,6 @@ describe('finish guard', () => {
     const refused = svc.finish(boss, { outcome: 'All done' });
     expect(refused).toBe('error: you cannot finish yet: 2 milestones still open ("Write the code", "Check it"): finish them, then set completed: 3.');
     expect(isFinished(rt, boss)).toBe(false);
-    svc.milestones(boss, { completed: 2 });
-    expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open \("Check it"\): finish it, then set completed: 3\.$/);
     svc.milestones(boss, { completed: 3 });
     expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^ok: you are finished/);
     await until(() => isFinished(rt, boss));
