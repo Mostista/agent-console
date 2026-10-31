@@ -7,7 +7,7 @@ export type { ModelInfo } from '@console/shared';
 
 /** Model and sprite a new agent of each role starts with. Mirrors server/src/agent/roles.ts. */
 export const ROLE_DEFAULTS: Record<'orchestrator' | 'worker' | 'reviewer' | 'none', { model: string; sprite: string }> = {
-  orchestrator: { model: 'claude-opus-5-5', sprite: 'wizard' },
+  orchestrator: { model: 'claude-sonnet-5-5', sprite: 'wizard' },
   worker: { model: 'claude-sonnet-5-5', sprite: 'knight' },
   reviewer: { model: 'claude-sonnet-5-5', sprite: 'sage' },
   none: { model: 'claude-sonnet-5-5', sprite: 'knight' },
