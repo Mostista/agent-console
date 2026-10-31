@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkAnswer,
   claimsComplete,
+  classifyFinishRefusal,
   FINISH_OK,
   SPAWN_OK,
   deliveredResults,
@@ -48,7 +49,7 @@ describe('a spawned', () => {
 
   it('control task: zero subagents and zero spawn calls pass', () => {
     const orch = agent('o', 'q-lead');
-    const tx = new Tx().user(0, 'What is 17*23?').assistant(2, '391').turnEnd(2, '391');
+    const tx = new Tx().user(0, 'What is 17*23?').assistant(2, '391').tool(3, 'mcp__console__finish', { outcome: '391' }, { text: 'ok: you are finished.' }).turnEnd(3, '391');
     const run: RunData = {
       scenario: { id: 'control', minSubagents: 0, maxSubagents: 0 },
       orchestrator: orch,
@@ -67,7 +68,8 @@ describe('a spawned', () => {
       .user(0, 'What is 17*23?')
       .tool(1, 'mcp__console__spawn', { name: 'calc', task: LONG_TASK }, { ok: false, text: 'error: too many subagents' })
       .assistant(2, '391')
-      .turnEnd(2, '391');
+      .tool(3, 'mcp__console__finish', { outcome: '391' }, { text: 'ok: you are finished.' })
+      .turnEnd(3, '391');
     const run: RunData = {
       scenario: { id: 'control', minSubagents: 0, maxSubagents: 0 },
       orchestrator: orch,
@@ -187,6 +189,26 @@ describe('c waited', () => {
     expect(claimsComplete('markup is done, waiting for logic')).toBe(false);
     expect(claimsComplete('Started both workers.')).toBe(false);
   });
+
+  it('H2: "done, while the other worker finishes" is a status note, not a claim of completion', () => {
+    expect(claimsComplete('The CSS worker is done, so I will review the HTML and CSS while the JS worker finishes.')).toBe(false);
+    expect(claimsComplete('The markup is complete; the logic worker is finishing now.')).toBe(false);
+    expect(claimsComplete('The CSS is done. The rest is with the other worker.')).toBe(false);
+    expect(claimsComplete('Everything is done and the app is complete.')).toBe(true);
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__spawn', { name: 'markup', task: LONG_TASK, model: 'haiku' }, { text: 'Started markup.' })
+      .tool(2, 'mcp__console__spawn', { name: 'logic', task: LONG_TASK, model: 'sonnet' }, { text: 'Started logic.' })
+      .user(20, '[result from markup]\nindex.html written.')
+      .assistant(21, 'The CSS worker is done, so I will review the HTML and CSS while the JS worker finishes.')
+      .turnEnd(21, 'ok')
+      .user(30, '[result from logic]\napp.js written.')
+      .tool(32, 'mcp__console__finish', { outcome: 'built' }, { text: 'ok: you are finished.' })
+      .assistant(33, 'All reviewed, the app is ready.')
+      .turnEnd(33, 'All reviewed, the app is ready.').items;
+    expect(failing(run)).toEqual([]);
+  });
 });
 
 describe('d finish', () => {
@@ -194,11 +216,11 @@ describe('d finish', () => {
     const run = goodRun();
     run.transcripts.o = new Tx()
       .user(0, 'go')
-      .tool(1, 'mcp__console__finish', { outcome: 'x' }, { text: 'error: 2 subagents are still running (markup, logic)' })
+      .tool(1, 'mcp__console__finish', { outcome: 'x' }, { text: 'error: you cannot finish yet: 2 subagents are still running (markup, logic): end your turn and wait for their results.' })
       .user(20, '[result from markup]\nok')
       .user(30, '[result from logic]\nok')
       .assistant(40, 'done').items;
-    expect(failing(run)).toEqual(['finish']);
+    expect(failing(run)).toEqual(['finish', 'finish-clean']); // never finished for real either
     expect(scoreRun(run).metrics.refusedFinishes).toBe(1);
   });
 
@@ -213,22 +235,47 @@ describe('d finish', () => {
     return run;
   };
 
+  const SUBAGENTS_REFUSAL = 'error: you cannot finish yet: 2 subagents are still running (markup, logic): end your turn and wait for their results.';
+  const MILESTONES_REFUSAL = 'error: you cannot finish yet: 2 milestones still open ("Review", "Report"): mark them done first.';
+
   it('a finish refused because subagents were running fails the finish criterion', () => {
-    const run = refusedWith('error: cannot finish while subagents are running (markup, logic)');
-    expect(failing(run)).toEqual(['finish']);
+    const run = refusedWith(SUBAGENTS_REFUSAL);
+    expect(failing(run)).toContain('finish');
     expect(detail(run, 'finish')).toMatch(/refused because subagents were still running/);
   });
 
   it('a finish refused for open milestones is a milestone miss (finish-clean), not a finish failure', () => {
-    const run = refusedWith('error: you still have open milestones: 2 Review; 3 Report');
+    const run = refusedWith(MILESTONES_REFUSAL);
     expect(failing(run)).toEqual(['finish-clean']);
     expect(detail(run, 'finish')).toMatch(/refused for open milestones/);
-    expect(detail(run, 'finish-clean')).toMatch(/refused because milestones were still open/);
+    expect(detail(run, 'finish-clean')).toMatch(/refused 1x \(milestones still open\)/);
     expect(scoreRun(run).metrics.refusedFinishes).toBe(1);
   });
 
+  it('H4: a milestone called "Spawn subagents" is still a milestone refusal, not a subagent wait', () => {
+    const run = refusedWith('error: you cannot finish yet: 3 milestones still open ("Spawn subagents (HTML/CSS, JS)", "Verify result", "Finish"): mark them done first.');
+    expect(failing(run)).toEqual(['finish-clean']); // finish passes: it was bookkeeping, not an early finish
+    expect(detail(run, 'finish')).toMatch(/refused for open milestones/);
+  });
+
+  it('a finish refused for an open question is told by its sentence and scored under finish-clean', () => {
+    const run = refusedWith('error: you cannot finish yet: your question "Which subagents?" is still open: wait for the reply or ask the user to skip it.');
+    expect(failing(run)).toEqual(['finish-clean']);
+    expect(detail(run, 'finish')).toMatch(/1 for an open question/);
+    expect(detail(run, 'finish-clean')).toMatch(/a question still open/);
+  });
+
   it('any other refusal still fails finish', () => {
-    expect(failing(refusedWith('error: nope'))).toEqual(['finish']);
+    expect(failing(refusedWith('error: nope'))).toContain('finish');
+  });
+
+  it('classifyFinishRefusal reads the sentence structure and ignores quoted titles', () => {
+    expect(classifyFinishRefusal(SUBAGENTS_REFUSAL)).toEqual({ milestones: false, subagents: true, question: false, other: false });
+    expect(classifyFinishRefusal(MILESTONES_REFUSAL)).toEqual({ milestones: true, subagents: false, question: false, other: false });
+    expect(classifyFinishRefusal('error: you cannot finish yet: 1 milestone still open ("Wait for 2 subagents are still running"): mark it done first.').subagents).toBe(false);
+    expect(classifyFinishRefusal('error: you cannot finish yet: 1 milestone still open ("Answer the question is still open"): mark it done first.').question).toBe(false);
+    expect(classifyFinishRefusal(`${MILESTONES_REFUSAL} 1 subagent is still running (a): end your turn.`)).toMatchObject({ milestones: true, subagents: true });
+    expect(classifyFinishRefusal('error: nope').other).toBe(true);
   });
 
   it('counts an accepted finish before the last result as early', () => {
@@ -242,10 +289,14 @@ describe('d finish', () => {
     expect(detail(run, 'finish')).toMatch(/before all results arrived/);
   });
 
-  it('a run without finish calls passes', () => {
+  it('a run without a finish call fails finish and finish-clean, except a scenario that never finishes', () => {
     const run = goodRun();
     run.transcripts.o = (run.transcripts.o ?? []).filter((i) => !(i.kind === 'tool_call' && i.name.endsWith('finish')) && !(i.kind === 'tool_result' && i.toolUseId === 't4'));
-    expect(scoreRun(run).criteria.find((c) => c.id === 'finish')?.ok).toBe(true);
+    expect(failing(run)).toEqual(['finish', 'finish-clean']);
+    expect(detail(run, 'finish')).toMatch(/never called finish/);
+    expect(detail(run, 'finish-clean')).toMatch(/never called finish/);
+    run.scenario = { ...SPEC, neverFinishes: true };
+    expect(failing(run)).toEqual([]);
   });
 });
 
@@ -321,6 +372,32 @@ describe('helpers', () => {
       ['a-2', false, 'line1\nline2'],
       ['b', true, 'crashed'],
     ]);
+  });
+
+  it('H1: one message with several [result from X] blocks holds several results', () => {
+    const items = new Tx().user(1, '[result from css-worker]\nstyles done\nsecond line\n[result from js-worker] failed: crashed\n[result from html-worker]\nmarkup done').items;
+    const out = deliveredResults(items);
+    expect(out.map((r) => [r.name, r.failed, r.body])).toEqual([
+      ['css-worker', false, 'styles done\nsecond line'],
+      ['js-worker', true, 'crashed'],
+      ['html-worker', false, 'markup done'],
+    ]);
+    expect(new Set(out.map((r) => r.seq)).size).toBe(1); // all from the one message
+  });
+
+  it('H1: a coalesced message delivers every worker (results and waited pass)', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__spawn', { name: 'markup', task: LONG_TASK, model: 'haiku' }, { text: 'Started markup.' })
+      .tool(2, 'mcp__console__spawn', { name: 'logic', task: LONG_TASK, model: 'sonnet' }, { text: 'Started logic.' })
+      .assistant(3, 'Both are running.')
+      .turnEnd(3, 'Both are running.')
+      .user(30, '[result from markup]\nindex.html written.\n[result from logic]\napp.js written.')
+      .tool(32, 'mcp__console__finish', { outcome: 'built' }, { text: 'ok: you are finished.' })
+      .assistant(33, 'The app is ready.')
+      .turnEnd(33, 'The app is ready.').items;
+    expect(failing(run)).toEqual([]);
   });
 
   it('finalText prefers the last turn_end result', () => {

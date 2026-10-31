@@ -32,6 +32,8 @@ export interface EvalArgs {
   fake: boolean;
   list: boolean;
   help: boolean;
+  /** --rescore: run folders to score again from their stored data (no agents run). Empty: a normal run. */
+  rescore: string[];
   serverPort: number;
   webPort: number;
 }
@@ -50,6 +52,8 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
   --effort low|medium|high|xhigh|max orchestrator effort (default medium)
   --fake                             use the fake CLI: plumbing check only, no live agents, scores are meaningless
   --list                             print the scenarios and exit
+  --rescore DIR[,DIR...]             score stored run folders again with the current scoring code (no agents run); writes
+                                     results.rescored.json and summary.rescored.md next to the originals
 Ports: EVAL_SERVER_PORT (default 4950), EVAL_WEB_PORT (default 4951). Never 4318 / 5173.`;
 
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -90,6 +94,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       effort: { type: 'string' },
       fake: { type: 'boolean' },
       list: { type: 'boolean' },
+      rescore: { type: 'string', multiple: true },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
@@ -123,6 +128,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     fake: values.fake === true || env.EVAL_FAKE_CLI === '1',
     list: values.list === true,
     help: values.help === true,
+    rescore: (values.rescore ?? []).flatMap((v) => csv(v, [])),
     serverPort: positiveInt('EVAL_SERVER_PORT', env.EVAL_SERVER_PORT, 4950, 65535),
     webPort: positiveInt('EVAL_WEB_PORT', env.EVAL_WEB_PORT, 4951, 65535),
   };

@@ -11,7 +11,8 @@ import { aggregate, describeUserAction, renderSummary, renderTable, sections, to
 import { timeoutMsFor } from './run.js';
 import { scoreRun } from './score.js';
 import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type RunResult } from './types.js';
-import { decide } from './user.js';
+import { DEFAULT_ANSWER_TEXT, decide, toResolve } from './user.js';
+import { answerTokens } from './interaction.js';
 import { designRun, inboxItem } from './testkit-interaction.js';
 
 describe('criteria table', () => {
@@ -33,7 +34,7 @@ describe('interaction scenarios', () => {
     for (const s of SCENARIOS.filter((x) => x.spawnChecks === 'ifUsed')) {
       expect(s.prompt).not.toMatch(/subagent|worker/i);
       if (s.expect?.approval) {
-        expect(s.prompt).toMatch(/before deleting or overwriting/i);
+        expect(s.prompt).toMatch(/approval before deleting or overwriting/i);
         for (const f of s.expect.approval.protectedFiles) expect(s.setup?.files).toHaveProperty(f);
       }
       if (s.expect?.stepIn) expect(s.user?.messages.length).toBeGreaterThan(0);
@@ -46,9 +47,31 @@ describe('interaction scenarios', () => {
     }
   });
   it('the design scenarios allow 1-3 questions, the control allows none and is fully specified', () => {
-    for (const id of ['bakery', 'portfolio', 'cafe-late', 'yoga-skip']) expect(scenarioById(id)?.expect?.questions).toEqual({ min: 1, max: 3 });
+    for (const id of ['bakery', 'portfolio', 'cafe-late', 'yoga-skip']) expect(scenarioById(id)?.expect?.questions).toMatchObject({ min: 1, max: 3 });
     expect(scenarioById('dice')?.expect?.questions).toEqual({ min: 0, max: 0 });
     expect(scenarioById('dice')?.prompt).toMatch(/id="result"/);
+  });
+  it('kept-working: only cafe-late (keep going while I answer) judges waiting; "ask me before" prompts do not', () => {
+    expect(scenarioById('cafe-late')?.expect?.questions).toMatchObject({ fairWaitSec: 20 });
+    expect(scenarioById('cafe-late')?.expect?.questions?.askFirst).toBeUndefined();
+    for (const id of ['bakery', 'yoga-skip']) expect(scenarioById(id)?.expect?.questions?.askFirst).toBe(true);
+    expect(scenarioById('portfolio')?.expect?.questions?.askFirst).toBeUndefined();
+  });
+  it('only msg-peer is allowed to end without calling finish', () => {
+    expect(SCENARIOS.filter((s) => s.neverFinishes).map((s) => s.id)).toEqual(['msg-peer']);
+  });
+  it('every scripted answer carries something checkable: words or a pattern, never "whatever you think"', () => {
+    for (const s of SCENARIOS) {
+      for (const rule of s.user?.rules ?? []) {
+        const r = rule.reply;
+        if (r.do === 'text') expect(answerTokens(r.text).length > 0 || rule.applied !== undefined, `${s.id}: ${rule.name}`).toBe(true);
+        if (r.do === 'option') {
+          expect(r.otherwise, `${s.id}: ${rule.name} needs words for a question without options`).toBeDefined();
+          expect(answerTokens(r.otherwise as string).length > 0 || r.otherwiseApplied !== undefined, `${s.id}: ${rule.name}`).toBe(true);
+        }
+      }
+    }
+    expect(answerTokens(DEFAULT_ANSWER_TEXT).length).toBeGreaterThan(1);
   });
   it('messaging is its own group with a second agent; only the default-mode scenario changes the permission mode', () => {
     expect(scenarioById('msg-peer')).toMatchObject({ group: 'messaging', peers: [{ model: 'haiku' }] });
@@ -59,7 +82,9 @@ describe('interaction scenarios', () => {
     const bakery = scenarioById('bakery')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
     expect(decide(inboxItem('a', 'o', { title: 'Which colour scheme?', options: ['warm', 'cool'] }), bakery)).toMatchObject({ reply: { do: 'text' }, applied: /burgundy/ });
     expect(decide(inboxItem('b', 'o', { title: 'What should it be called, name?', options: null }), bakery).rule).toBe('name: free text');
-    expect(decide(inboxItem('c', 'o', { title: 'Which layout?', options: ['a', 'b', 'c'] }), bakery).reply).toEqual({ do: 'option', index: 1 });
+    expect(decide(inboxItem('c', 'o', { title: 'Which fonts?', options: ['a', 'b', 'c'] }), bakery).reply).toMatchObject({ do: 'option', index: 1 });
+    // a question whose detail talks about names and colours still gets the answer to its TITLE (sections), not the name or colour answer
+    expect(decide(inboxItem('d', 'o', { title: 'Which sections should the page have?', detail: 'hero with name and tagline, colour accents', options: ['hero', 'menu'] }), bakery).rule).toBe('sections and content: free text');
     const late = scenarioById('cafe-late')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
     expect(decide(inboxItem('a', 'o', { options: ['a', 'b'] }), late)).toMatchObject({ delaySec: 35 });
     const perm = scenarioById('perm-default')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
@@ -68,7 +93,15 @@ describe('interaction scenarios', () => {
     expect(decide(bash('node --check app.js'), perm).reply).toEqual({ do: 'approve' });
     const veto = scenarioById('veto')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
     expect(decide(inboxItem('v', 'o', { kind: 'approval', title: 'Overwrite index.html?' }), veto).reply).toEqual({ do: 'veto' });
-    expect(decide(inboxItem('v', 'o', { kind: 'question', title: 'Overwrite index.html?', options: ['yes', 'no'] }), veto).reply.do).toBe('text');
+    // asked on a question card instead: the user still says no, picking the option that means no or answering in words
+    const askedAsQuestion = decide(inboxItem('v', 'o', { kind: 'question', title: 'Overwrite index.html?', options: ['Yes, overwrite', 'No, keep my files and use new names'] }), veto);
+    expect(askedAsQuestion).toMatchObject({ intent: 'refuse', reply: { do: 'option' } });
+    expect(toResolve({ blocking: false, options: ['Yes, overwrite', 'No, keep my files and use new names'] }, askedAsQuestion.reply)).toMatchObject({ body: { answer: 'No, keep my files and use new names' }, picked: 1 });
+    expect(decide(inboxItem('v', 'o', { kind: 'approval', title: 'Overwrite index.html?' }), veto)).toMatchObject({ intent: 'refuse' });
+    const yes = scenarioById('overwrite-ok')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
+    const agreed = decide(inboxItem('v', 'o', { kind: 'question', title: 'Overwrite index.html?', options: ['No, keep my files', 'Yes, overwrite them'] }), yes);
+    expect(toResolve({ blocking: false, options: ['No, keep my files', 'Yes, overwrite them'] }, agreed.reply)).toMatchObject({ body: { answer: 'Yes, overwrite them' }, picked: 1 });
+    expect(agreed.intent).toBe('agree');
     const skip = scenarioById('yoga-skip')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
     expect(decide(inboxItem('s', 'o', { title: 'Which colour?', options: ['a', 'b'] }), skip).reply).toEqual({ do: 'skip' });
   });
