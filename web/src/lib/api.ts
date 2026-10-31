@@ -15,7 +15,6 @@ import type {
   ResolveInboxResponse,
   ResumeResponse,
   SendMessageResponse,
-  SessionResponse,
   SetWorkspaceAllResponse,
   Settings,
   StatusRequestResponse,
@@ -27,48 +26,9 @@ import type {
   UsageSummary,
 } from '@console/shared';
 import { USER_SECRET_HEADER } from '@console/shared';
+import { ApiRequestError, isStaleSecret, sessionSecret } from './session';
 
-export class ApiRequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly code: string,
-  ) {
-    super(message);
-    this.name = 'ApiRequestError';
-  }
-}
-
-// The server only accepts changes that carry this per-run secret, and only gives it to this page (same origin, through the
-// Vite proxy). It is fetched once, kept in memory only, and fetched again if the server restarted and rejects it.
-let secret: Promise<string> | null = null;
-
-async function fetchSecret(): Promise<string> {
-  let res: Response;
-  try {
-    res = await fetch('/api/session');
-  } catch {
-    throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
-  }
-  if (!res.ok) throw new ApiRequestError('The server did not give this page a session. Reload the page.', res.status, 'no_session');
-  return ((await res.json()) as SessionResponse).secret;
-}
-
-function sessionSecret(refresh = false): Promise<string> {
-  if (refresh || secret === null) {
-    const p = fetchSecret();
-    secret = p;
-    p.catch(() => {
-      if (secret === p) secret = null; // try again on the next change
-    });
-  }
-  return secret;
-}
-
-/** For tests: forget the cached secret. */
-export function resetSessionSecret(): void {
-  secret = null;
-}
+export { ApiRequestError, resetSessionSecret } from './session';
 
 async function request<T>(method: string, url: string, body?: unknown, retried = false): Promise<T> {
   const changes = method !== 'GET';
@@ -85,16 +45,8 @@ async function request<T>(method: string, url: string, body?: unknown, retried =
   } catch {
     throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
   }
-  if (res.status === 401 && changes && !retried) {
-    // The server restarted and issued a new secret: fetch it and send the change once more.
-    let code = '';
-    try {
-      code = ((await res.clone().json()) as ApiErrorBody).error.code;
-    } catch {
-      /* not our error shape */
-    }
-    if (code === 'bad_secret') return request<T>(method, url, body, true);
-  }
+  // The server restarted and issued a new secret: fetch it and send the change once more.
+  if (isStaleSecret(res.status) && changes && !retried) return request<T>(method, url, body, true);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     let code = 'http';
@@ -122,15 +74,7 @@ async function secretFetch(url: string, init: RequestInit, retried = false): Pro
   } catch {
     throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
   }
-  if (res.status === 401 && !retried) {
-    let code = '';
-    try {
-      code = ((await res.clone().json()) as ApiErrorBody).error.code;
-    } catch {
-      /* not our error shape */
-    }
-    if (code === 'bad_secret') return secretFetch(url, init, true);
-  }
+  if (isStaleSecret(res.status) && !retried) return secretFetch(url, init, true);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     let code = 'http';
