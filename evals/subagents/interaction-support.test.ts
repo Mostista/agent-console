@@ -82,7 +82,7 @@ describe('interaction scenarios', () => {
     const bakery = scenarioById('bakery')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
     expect(decide(inboxItem('a', 'o', { title: 'Which colour scheme?', options: ['warm', 'cool'] }), bakery)).toMatchObject({ reply: { do: 'text' }, applied: /burgundy/ });
     expect(decide(inboxItem('b', 'o', { title: 'What should it be called, name?', options: null }), bakery).rule).toBe('name: free text');
-    expect(decide(inboxItem('c', 'o', { title: 'Which fonts?', options: ['a', 'b', 'c'] }), bakery).reply).toMatchObject({ do: 'option', index: 1 });
+    expect(decide(inboxItem('c', 'o', { title: 'Anything else I should know?', options: ['a', 'b', 'c'] }), bakery).reply).toMatchObject({ do: 'option', index: 1 });
     // a question whose detail talks about names and colours still gets the answer to its TITLE (sections), not the name or colour answer
     expect(decide(inboxItem('d', 'o', { title: 'Which sections should the page have?', detail: 'hero with name and tagline, colour accents', options: ['hero', 'menu'] }), bakery).rule).toBe('sections and content: free text');
     const late = scenarioById('cafe-late')?.user as NonNullable<ReturnType<typeof scenarioById>>['user'] & object;
@@ -227,7 +227,7 @@ describe('report with categories', () => {
     expect(titles).toEqual(['requests', 'finish', 'app-works', 'overview (ALL = every applicable criterion passed)']);
     const table = renderTable(aggregate(results));
     expect(table).toMatch(/== requests ==/);
-    expect(table).toMatch(/scenario\s+orch\s+runs\s+asked\s+options\s+topic/);
+    expect(table).toMatch(/scenario\s+orch\s+runs\s+asked\s+ask-surfaced\s+options\s+topic/);
     expect(table).toMatch(/bakery\s+haiku\s+2\s+2\/2\s+2\/2/);
     expect(table).toMatch(/applied\s+acknowledged/);
     expect(table).toMatch(/ALL\s+haiku/);
