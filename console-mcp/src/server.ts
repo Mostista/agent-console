@@ -26,10 +26,10 @@ const str = { type: 'string' } as const;
 export const TOOLS: Tool[] = [
   {
     name: 'milestones',
-    description: 'Set your 3-7 progress milestones (set), then update completed: how many are finished, counting from the first.',
+    description: 'Set your 3-7 progress milestones (set), then update completed: how many are finished, counting from the first, or done: [i] for out-of-order ones.',
     inputSchema: {
       type: 'object',
-      properties: { set: { type: 'array', items: str }, completed: { type: 'integer' } },
+      properties: { set: { type: 'array', items: str }, completed: { type: 'integer' }, done: { type: 'array', items: { type: 'integer' } } },
     },
   },
   {
@@ -63,6 +63,7 @@ export const TOOLS: Tool[] = [
       required: ['name', 'task'],
     },
   },
+  { name: 'team', description: 'Your workers: state, tokens, time.', inputSchema: { type: 'object', properties: {} } },
   {
     name: 'handoff_note',
     description: 'Save your handoff note when asked.',
@@ -137,6 +138,7 @@ export function createServer(options: ConsoleMcpOptions): Server {
         case 'request':
         case 'message':
         case 'spawn':
+        case 'team':
         case 'finish':
           if (options.subagent) return text(`error: unknown tool ${name}`, true);
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
