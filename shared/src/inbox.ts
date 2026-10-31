@@ -40,7 +40,16 @@ export interface InboxItem {
   options?: string[] | null;
   /** Questions: the user's answer (one of `options`, or their own text). Null until answered. */
   answer?: string | null;
+  /**
+   * 'chat': the console made this question card from an agent's plain chat message (its turn ended asking the user something),
+   * not from the `request` tool. Answering it sends the answer as a plain user message; the user typing in the agent's chat resolves
+   * it (answer "(replied in chat)"). Null or missing: a normal request or permission prompt.
+   */
+  source?: 'chat' | null;
 }
+
+/** The answer recorded on a chat-made question card when the user replied in the agent's chat instead of on the card. */
+export const REPLIED_IN_CHAT = '(replied in chat)';
 
 /** Most choices a question may offer. */
 export const MAX_REQUEST_OPTIONS = 6;

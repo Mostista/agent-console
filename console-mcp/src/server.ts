@@ -26,15 +26,15 @@ const str = { type: 'string' } as const;
 export const TOOLS: Tool[] = [
   {
     name: 'milestones',
-    description: 'Set your 3-7 progress milestones, then advance them: done:N marks 0..N finished (indexes start at 0).',
+    description: 'Set your 3-7 progress milestones (set), then update completed: how many are finished, counting from the first.',
     inputSchema: {
       type: 'object',
-      properties: { set: { type: 'array', items: str }, done: { type: 'integer' }, current: { type: 'integer' } },
+      properties: { set: { type: 'array', items: str }, completed: { type: 'integer' } },
     },
   },
   {
     name: 'request',
-    description: 'Ask the user (or your orchestrator); never blocks, the answer arrives later as a message. A question may give options.',
+    description: 'Ask the user (or your orchestrator); never blocks. One decision per request; a question may give options.',
     inputSchema: {
       type: 'object',
       properties: { title: str, detail: str, kind: { type: 'string', enum: ['approval', 'question', 'suggestion'] }, options: { type: 'array', items: str } },

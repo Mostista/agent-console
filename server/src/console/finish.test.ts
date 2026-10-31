@@ -127,7 +127,8 @@ describe('the finish tool (console service)', () => {
   it('drops held messages with a clear status and expires its pending requests', async () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });
-    const id = svc.request(w, { title: 'Question for the user', kind: 'question' }).split(' ')[1]!;
+    // (a suggestion does not hold up `finish`; an unanswered question or approval does, see the guard test below)
+    const id = svc.request(w, { title: 'Idea for the user', kind: 'suggestion' }).split(' ')[1]!;
     rt.manager.pause(w);
     rt.manager.sendMessage(w, 'held message', { automated: true });
     expect(rt.manager.getAgent(w).status.queued).toBe(1);
@@ -138,6 +139,41 @@ describe('the finish tool (console service)', () => {
     expect(rt.store.getInboxItem(id)!.status).toBe('expired');
     const status = rt.manager.transcript(w, 0, 100).items.find((i) => i.kind === 'status' && i.status === 'finished');
     expect(status).toMatchObject({ detail: 'messages waiting for it were dropped' });
+  });
+});
+
+describe('the finish guard for unanswered requests', () => {
+  it('refuses while the agent has its own question or approval open, then allows once it is answered', async () => {
+    const { rt, svc, w } = setup();
+    rt.manager.updateAgent(w, { reportsTo: null });
+    const q = svc.request(w, { title: 'Which colour scheme?', kind: 'question', options: ['warm', 'cool'] }).split(' ')[1]!;
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: your question "Which colour scheme?" is still unanswered: end your turn and wait for the reply.');
+    expect(finishedOf(rt, w)).toBeNull();
+    const a = svc.request(w, { title: 'Delete the old files?', kind: 'approval' }).split(' ')[1]!;
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply.');
+    svc.resolve(q, 'accept', null, 'warm');
+    svc.resolve(a, 'veto', null);
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
+    await until(() => finishedOf(rt, w) !== null);
+  });
+
+  it('a skipped question no longer holds it up, and neither does a suggestion', async () => {
+    const { rt, svc, w } = setup();
+    rt.manager.updateAgent(w, { reportsTo: null });
+    const q = svc.request(w, { title: 'Name for the page?', kind: 'question' }).split(' ')[1]!;
+    svc.request(w, { title: 'Maybe add a footer', kind: 'suggestion' });
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: your question/);
+    svc.resolve(q, 'veto', null);
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
+    await until(() => finishedOf(rt, w) !== null);
+  });
+
+  it('is combined with the milestone guard in one line', () => {
+    const { rt, svc, w } = setup();
+    rt.manager.updateAgent(w, { reportsTo: null });
+    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    svc.request(w, { title: 'Which one?', kind: 'question' });
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/3 milestones still open .* your question "Which one\?" is still unanswered/);
   });
 });
 
@@ -161,8 +197,9 @@ describe('/api/console/finish and the protocol', () => {
     expect(bad.statusCode).toBe(401);
   });
 
-  it('the protocol note mentions finish in one short sentence', () => {
+  it('the protocol note mentions finish: not with a question open, and once subagent results are in', () => {
     expect(PROTOCOL_NOTE).toContain('`finish`');
-    expect(PROTOCOL_NOTE).toMatch(/Call `finish` with a short outcome once your assigned task is fully done\.$/);
+    expect(PROTOCOL_NOTE).toMatch(/Never `finish` with a question open/);
+    expect(PROTOCOL_NOTE).toMatch(/then `finish`\.$/);
   });
 });
