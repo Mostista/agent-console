@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentSummary, FinishedInfo } from '@console/shared';
 import { menuActions, reviveAgent } from '../lib/agentActions';
+import { closedAtFinishTitles } from '../lib/milestones';
 import { clampLeft, reportMeta } from '../lib/shelfLogic';
 import { useShelf } from '../state/shelfStore';
 import { useStore } from '../state/store';
@@ -29,6 +30,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
   const report = agent.finished.report;
   const workedWith = report.workedWith ?? [];
   const decisions = report.decisions ?? [];
+  const closedAtFinish = closedAtFinishTitles(agent.status.milestones);
   const close = useShelf((s) => s.closeReport);
   const reviving = useShelf((s) => id in s.busy);
   const ref = useRef<HTMLDivElement>(null);
@@ -169,6 +171,17 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
             <ul className="rp-list">
               {decisions.map((d, i) => (
                 <li key={i}>{d}</li>
+              ))}
+            </ul>
+          </>
+        )}
+
+        {closedAtFinish.length > 0 && (
+          <>
+            <h3>Closed at finish</h3>
+            <ul className="rp-list" title="Closed by the console when the agent finished; the agent did not tick them">
+              {closedAtFinish.map((t, i) => (
+                <li key={i}>{t}</li>
               ))}
             </ul>
           </>

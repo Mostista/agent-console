@@ -95,4 +95,21 @@ describe('applyMilestones', () => {
     m = ok(applyMilestones(m, { completed: 1 }));
     expect(ok(applyMilestones(m, { set: ['x', 'y', 'z'] }))).toEqual({ items: ['x', 'y', 'z'], done: [], current: 0 });
   });
+
+  it('closeAtFinish records only the items it newly marks done', () => {
+    let m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
+    m = ok(applyMilestones(m, { completed: 1 }));
+    expect(m.closedAtFinish).toBeUndefined(); // an agent's own ticks never count
+    const closed = ok(applyMilestones(m, { completed: 3 }, { closeAtFinish: true }));
+    expect(closed).toEqual({ items: ['a', 'b', 'c'], done: [0, 1, 2], current: null, closedAtFinish: [1, 2] });
+  });
+
+  it('closeAtFinish with nothing open adds nothing, and a later update or a new set drops the marks', () => {
+    const all = ok(applyMilestones(ok(applyMilestones(null, { set: ['a', 'b', 'c'] })), { completed: 3 }));
+    expect(ok(applyMilestones(all, { completed: 3 }, { closeAtFinish: true })).closedAtFinish).toBeUndefined();
+    const closed = ok(applyMilestones(ok(applyMilestones(null, { set: ['a', 'b', 'c'] })), { completed: 3 }, { closeAtFinish: true }));
+    expect(closed.closedAtFinish).toEqual([0, 1, 2]);
+    expect(ok(applyMilestones(closed, { completed: 1 })).closedAtFinish).toEqual([0]);
+    expect(ok(applyMilestones(closed, { set: ['x', 'y', 'z'] })).closedAtFinish).toBeUndefined();
+  });
 });
