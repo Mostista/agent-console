@@ -366,7 +366,7 @@ describe('timeline', () => {
     const res = await app.inject({ method: 'GET', url: `/api/agents/${w1}/timeline` });
     expect(res.statusCode).toBe(200);
     const { events } = res.json() as { events: TimelineEvent[] };
-    expect(events.map((e) => e.kind)).toEqual(['revived', 'finished', 'request', 'handoff', 'request', 'message_sent', 'milestone', 'started']);
+    expect(events.map((e) => e.kind)).toEqual(['revived', 'finished', 'request', 'handoff', 'request', 'message_sent', 'milestone', 'milestone', 'started']);
     const byKind = (k: string) => events.filter((e) => e.kind === k);
     expect(byKind('milestone')[0]!.text).toBe('Reached milestone 2 of 3: Write body');
     expect(byKind('message_sent')[0]).toMatchObject({ text: 'Messaged boss', otherAgentId: boss });

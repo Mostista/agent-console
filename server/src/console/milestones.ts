@@ -25,7 +25,8 @@ function nextOpen(count: number, done: ReadonlySet<number>, from: number): numbe
  * The `milestones` tool as a pure function.
  * - `set` replaces the list (3 to 7 labels), clears `done`, and makes item 0 current unless `current` says otherwise.
  * - indexes start at 0
- * - `done` marks one item finished (a `done` equal to the item count, a 1-based slip, is clamped to the last item with a warning); when it was the current item, the next open item becomes current.
+ * - `done: N` marks items 0..N finished: agents read it as "I'm through step N" (measured in docs/evals/baseline-subagents.md), so it is cumulative.
+ *   A `done` equal to the item count (a 1-based slip) is clamped to the last item with a warning. The next open item becomes current.
  * - `current` moves the marker.
  * Several fields in one call apply in that order. Returns an error text instead of throwing, because the text goes back to the agent.
  */
@@ -62,8 +63,8 @@ export function applyMilestones(prev: Milestones | null, input: MilestoneInput):
       warning = `indexes start at 0, so done ${items.length} is out of range; marked ${index} (the last one) instead`;
     }
     if (!isIndex(index) || index >= items.length) return { ok: false, error: `done must be an index 0-${items.length - 1} (indexes start at 0)` };
-    done.add(index);
-    if (current === null || current === index || done.has(current)) current = nextOpen(items.length, done, index + 1);
+    for (let i = 0; i <= index; i++) done.add(i);
+    current = nextOpen(items.length, done, index + 1);
   }
   if (input.current !== undefined) {
     if (!isIndex(input.current) || input.current >= items.length) return { ok: false, error: `current must be an index 0-${items.length - 1} (indexes start at 0)` };
@@ -74,7 +75,9 @@ export function applyMilestones(prev: Milestones | null, input: MilestoneInput):
   return { ok: true, milestones: { items, done: [...done].sort((a, b) => a - b), current }, ...(warning ? { warning } : {}) };
 }
 
-/** "2/5" style progress for a tool reply. */
+/** "2/5" style progress for a tool reply, naming what is still open so the agent never has to guess. */
 export function milestoneProgress(m: Milestones): string {
-  return `${m.done.length}/${m.items.length}`;
+  const open = m.items.map((label, i) => ({ label, i })).filter(({ i }) => !m.done.includes(i));
+  const tail = open.length === 0 ? 'all done' : `open: ${open.map(({ label, i }) => `${i} ${label}`).join('; ')}`;
+  return `${m.done.length}/${m.items.length}, ${tail}`;
 }

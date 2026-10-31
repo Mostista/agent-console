@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Milestones } from '@console/shared';
-import { applyMilestones } from './milestones.js';
+import { applyMilestones, milestoneProgress } from './milestones.js';
 
 const ok = (r: ReturnType<typeof applyMilestones>): Milestones => {
   if (!r.ok) throw new Error(r.error);
@@ -34,13 +34,21 @@ describe('applyMilestones', () => {
     expect(m).toEqual({ items: ['a', 'b', 'c'], done: [0, 1, 2], current: null });
   });
 
-  it('done out of order keeps the marker on the open item; marking the same item twice changes nothing', () => {
+  it('done is cumulative: done N marks 0..N, the next open item becomes current; repeating or going back changes nothing', () => {
     let m = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
     m = ok(applyMilestones(m, { done: 2 }));
-    expect(m).toMatchObject({ done: [2], current: 0 });
-    m = ok(applyMilestones(m, { done: 0 }));
-    expect(m).toMatchObject({ done: [0, 2], current: 1 });
+    expect(m).toMatchObject({ done: [0, 1, 2], current: 3 });
     expect(ok(applyMilestones(m, { done: 0 }))).toEqual(m);
+    expect(ok(applyMilestones(m, { done: 2 }))).toEqual(m);
+  });
+
+  it('the progress line names the open items', () => {
+    let m = ok(applyMilestones(null, { set: ['plan', 'build', 'test'] }));
+    expect(milestoneProgress(m)).toBe('0/3, open: 0 plan; 1 build; 2 test');
+    m = ok(applyMilestones(m, { done: 1 }));
+    expect(milestoneProgress(m)).toBe('2/3, open: 2 test');
+    m = ok(applyMilestones(m, { done: 2 }));
+    expect(milestoneProgress(m)).toBe('3/3, all done');
   });
 
   it('current moves the marker; set + done + current work in one call', () => {
@@ -61,7 +69,7 @@ describe('applyMilestones', () => {
     let m = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
     m = ok(applyMilestones(m, { done: 0 }));
     const res = applyMilestones(m, { done: 3 });
-    expect(res.ok && res.milestones).toEqual({ items: ['a', 'b', 'c'], done: [0, 2], current: 1 });
+    expect(res.ok && res.milestones).toEqual({ items: ['a', 'b', 'c'], done: [0, 1, 2], current: null });
     expect(res.ok && res.warning).toMatch(/indexes start at 0.*marked 2/);
     // a normal call has no warning
     const fine = applyMilestones(m, { done: 1 });
