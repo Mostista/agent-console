@@ -168,6 +168,37 @@ describe('the finish guard for unanswered requests', () => {
     await until(() => finishedOf(rt, w) !== null);
   });
 
+  it('marks the last milestone done and finishes when it is the only one open', async () => {
+    const { rt, svc, w } = setup();
+    svc.milestones(w, { set: ['Plan', 'Write', 'Verify and finish'] });
+    svc.milestones(w, { completed: 2 });
+    const reply = svc.finish(w, { outcome: 'Done' });
+    expect(reply).toBe('Marked the last milestone done. ok: you are finished. Reply with one short closing line.');
+    const ms = rt.manager.getAgent(w).status.milestones!;
+    expect(ms.done).toEqual([0, 1, 2]);
+    expect(ms.current).toBeNull();
+    expect(rt.manager.timeline(w, 20).some((e) => e.text.includes('Reached milestone 3 of 3: Verify and finish'))).toBe(true);
+    await until(() => finishedOf(rt, w) !== null);
+  });
+
+  it('leaves the milestones alone when finish is refused for another reason', () => {
+    const { rt, svc, w } = setup();
+    rt.manager.updateAgent(w, { reportsTo: null });
+    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    svc.milestones(w, { completed: 2 });
+    svc.request(w, { title: 'Which one?', kind: 'question' });
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: your question/);
+    expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0, 1]);
+  });
+
+  it('still refuses when an earlier milestone is open, even if the last one is too', () => {
+    const { rt, svc, w } = setup();
+    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    svc.milestones(w, { completed: 1 });
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 milestones still open ("b", "c"): finish them, then set completed: 3.');
+    expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0]);
+  });
+
   it('is combined with the milestone guard in one line', () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });

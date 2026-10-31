@@ -75,7 +75,7 @@ describe('console-mcp tools', () => {
     const request = TOOLS.find((t) => t.name === 'request')!;
     expect(request.inputSchema.required).toEqual(['title', 'kind']);
     expect((request.inputSchema.properties as Record<string, unknown>).options).toEqual({ type: 'array', items: { type: 'string' } });
-    expect(request.description).toMatch(/options only for real choices\.$/i);
+    expect(request.description).toMatch(/options \(kind question only\) for real choices\.$/i);
   });
 
   it('spawn takes a flat schema with a model enum, and posts to its endpoint', async () => {
