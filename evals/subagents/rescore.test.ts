@@ -173,6 +173,30 @@ describe('--rescore', () => {
     expect(run.rescored?.flips.map((f) => [f.criterion, f.was, f.now])).toEqual([['finish-clean', true, false]]); // soft stays passing
   });
 
+  it('H5: a stored run whose "refused" finish was really unparseable tool JSON rescores to finish / finish-clean passing', () => {
+    const real = scoreRun({ ...designRun(), scenario: scenarioById('bakery') as RunData['scenario'] });
+    const flip = (id: string, detail: string): CriterionResult[] => [...real.criteria.filter((c) => c.id !== id), { id, ok: false, detail } as CriterionResult];
+    const stale: RunScore = { ...real, pass: false, criteria: flip('finish-clean', 'did not finish cleanly: 1 finish call(s) refused') };
+    const { root, data } = storedBatch({ score: stale });
+    const slip = '<tool_use_error>InputValidationError: mcp__console__finish was called with input that could not be parsed as JSON</tool_use_error>';
+    const items = (data.transcripts.o ?? []).flatMap((i) =>
+      i.kind === 'tool_call' && /finish$/.test(i.name)
+        ? [
+            { ...i, toolUseId: 'slip-1', seq: i.seq - 0.5 },
+            { kind: 'tool_result' as const, seq: i.seq - 0.4, ts: i.ts, toolUseId: 'slip-1', ok: false, preview: slip, fullLength: slip.length, durationMs: 5 },
+            i,
+          ]
+        : [i],
+    );
+    writeJson(path.join(root, 'bakery', 'haiku-1', 'transcripts', 'bakery-haiku-1.json'), { agent: data.orchestrator, items });
+    const run = rescoreBatch(root).results[0] as RunResult;
+    const finish = run.score?.criteria.find((c) => c.id === 'finish-clean');
+    expect(finish?.ok).toBe(true);
+    expect(finish?.detail).toMatch(/failed as unparseable tool input/);
+    expect(run.score?.criteria.find((c) => c.id === 'finish-soft')?.ok).toBe(true);
+    expect(run.rescored?.flips.map((f) => [f.criterion, f.was, f.now])).toEqual([['finish-clean', false, true]]);
+  });
+
   it('flipsOf lists changed, added and dropped criteria only', () => {
     const mk = (...c: [string, boolean][]): RunScore => ({ pass: c.every(([, ok]) => ok), criteria: c.map(([id, ok]) => ({ id, ok, detail: `${id} detail` }) as CriterionResult), metrics: {} as never });
     const flips = flipsOf(mk(['asked', true], ['options', false], ['kept-working', false]), mk(['asked', true], ['options', true], ['finish', false]));

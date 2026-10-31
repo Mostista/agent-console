@@ -265,17 +265,55 @@ describe('d finish', () => {
     expect(detail(run, 'finish-clean')).toMatch(/a question still open/);
   });
 
+  const SLIP = '<tool_use_error>InputValidationError: mcp__console__finish was called with input that could not be parsed as JSON</tool_use_error>';
+
+  it('H5: unparseable tool JSON on finish is a slip: not a refused finish, reported in the detail, and a clean retry passes every finish criterion', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__finish', { outcome: 'x' }, { ok: false, text: SLIP })
+      .user(20, '[result from markup]\nok')
+      .user(30, '[result from logic]\nok')
+      .tool(32, 'mcp__console__finish', { outcome: 'built' }, { text: 'ok: you are finished.' })
+      .assistant(33, 'All reviewed, the app is ready.')
+      .turnEnd(33, 'All reviewed, the app is ready.').items;
+    expect(failing(run)).toEqual([]);
+    expect(detail(run, 'finish')).toMatch(/1 finish call\(s\), none early or refused.*1 finish call\(s\) failed as unparseable tool input/);
+    expect(scoreRun(run).metrics.refusedFinishes).toBe(0);
+    expect(scoreRun(run).metrics.finishCalls).toBe(1);
+  });
+
+  it('H5: a run whose only finish call was a slip never finished', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__finish', { outcome: 'x' }, { ok: false, text: SLIP })
+      .user(20, '[result from markup]\nok')
+      .user(30, '[result from logic]\nok')
+      .assistant(40, 'done').items;
+    expect(failing(run)).toEqual(['finish', 'finish-clean', 'finish-soft']);
+    expect(detail(run, 'finish')).toMatch(/never called finish.*failed as unparseable tool input/);
+  });
+
   it('any other refusal still fails finish', () => {
     expect(failing(refusedWith('error: nope'))).toContain('finish');
   });
 
   it('classifyFinishRefusal reads the sentence structure and ignores quoted titles', () => {
-    expect(classifyFinishRefusal(SUBAGENTS_REFUSAL)).toEqual({ milestones: false, subagents: true, question: false, other: false });
-    expect(classifyFinishRefusal(MILESTONES_REFUSAL)).toEqual({ milestones: true, subagents: false, question: false, other: false });
+    expect(classifyFinishRefusal(SUBAGENTS_REFUSAL)).toEqual({ milestones: false, subagents: true, question: false, slip: false, other: false });
+    expect(classifyFinishRefusal(MILESTONES_REFUSAL)).toEqual({ milestones: true, subagents: false, question: false, slip: false, other: false });
     expect(classifyFinishRefusal('error: you cannot finish yet: 1 milestone still open ("Wait for 2 subagents are still running"): mark it done first.').subagents).toBe(false);
     expect(classifyFinishRefusal('error: you cannot finish yet: 1 milestone still open ("Answer the question is still open"): mark it done first.').question).toBe(false);
     expect(classifyFinishRefusal(`${MILESTONES_REFUSAL} 1 subagent is still running (a): end your turn.`)).toMatchObject({ milestones: true, subagents: true });
     expect(classifyFinishRefusal('error: nope').other).toBe(true);
+  });
+
+  it('H5: classifyFinishRefusal reads a <tool_use_error> as a slip, never a refusal of any kind', () => {
+    const slip = classifyFinishRefusal('<tool_use_error>InputValidationError: mcp__console__finish was called with input that could not be parsed as JSON</tool_use_error>');
+    expect(slip).toEqual({ milestones: false, subagents: false, question: false, slip: true, other: false });
+    // even if the error text happens to contain refusal-like words
+    expect(classifyFinishRefusal('<tool_use_error>InputValidationError: 2 milestones still open').slip).toBe(true);
+    expect(classifyFinishRefusal(SUBAGENTS_REFUSAL).slip).toBe(false);
   });
 
   it('counts an accepted finish before the last result as early', () => {

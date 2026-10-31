@@ -45,19 +45,46 @@ export interface FinishRefusal {
   subagents: boolean;
   /** "your question ... is still open" / an unanswered question. */
   question: boolean;
-  /** Refused, but for none of the three. */
+  /** The model's own slip, not a refusal: the call never reached the console (`<tool_use_error>`, e.g. input that could not be parsed as JSON). */
+  slip: boolean;
+  /** Refused, but for none of the above. */
   other: boolean;
 }
+
+/** A tool result the CLI produced because the call itself was malformed (unparseable JSON, schema violation): the console never saw it. */
+export const isToolUseError = (preview: string): boolean => preview.trimStart().startsWith('<tool_use_error>');
 
 /**
  * Classifies a refused `finish` by the refusal's sentence structure, not by loose words: the quoted titles inside the sentence
  * (milestone titles, question titles) are removed first, so a milestone called "Spawn subagents" is not read as a subagent wait.
  */
 export function classifyFinishRefusal(preview: string): FinishRefusal {
+  if (isToolUseError(preview)) return { milestones: false, subagents: false, question: false, slip: true, other: false };
   const text = preview.replace(/"[^"]*"?/g, '""');
   const milestones = /\b\d+\s+milestones?\s+still\s+open\b/i.test(text);
   const subagents = /\b\d+\s+subagents?\s+(is|are)\s+still\s+running\b/i.test(text);
   const question =
     /\bquestions?\b[^.:]{0,40}\b(is|are|still|remains?)\b[^.:]{0,15}\b(open|unanswered|pending|waiting)\b/i.test(text) || /\b(unanswered|open|pending)\s+questions?\b/i.test(text);
-  return { milestones, subagents, question, other: !milestones && !subagents && !question };
+  return { milestones, subagents, question, slip: false, other: !milestones && !subagents && !question };
 }
+
+/** A tool call that failed as the model's own slip (`<tool_use_error>`): not a refusal by the console. */
+export function isSlipResult(result: ToolResultItem | undefined): boolean {
+  return result !== undefined && isToolUseError(result.preview);
+}
+
+/**
+ * The `finish` calls of an orchestrator split by outcome. Slips (malformed tool input that never reached the console) are set apart:
+ * they are neither `accepted` nor `refused`, and `attempts` (accepted + refused) leaves them out.
+ */
+export function finishOutcomes(items: readonly TranscriptItem[]): { attempts: ToolCallItem[]; accepted: ToolCallItem[]; refused: ToolCallItem[]; slips: ToolCallItem[] } {
+  const all = toolCalls(items).filter((c) => isTool(c, 'finish'));
+  const slips = all.filter((c) => isSlipResult(resultOf(items, c.toolUseId)));
+  const attempts = all.filter((c) => !slips.includes(c));
+  const refused = attempts.filter((c) => isRefused(resultOf(items, c.toolUseId), /^ok\b/i));
+  return { attempts, accepted: attempts.filter((c) => !refused.includes(c)), refused, slips };
+}
+
+/** Appended to a finish criterion's detail when some `finish` calls were slips. */
+export const slipNote = (slips: readonly unknown[]): string =>
+  slips.length > 0 ? ` (${slips.length} finish call(s) failed as unparseable tool input, a model slip the console never saw: ignored)` : '';
