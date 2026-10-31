@@ -71,7 +71,21 @@ function RenameField({ id, name }: { id: string; name: string }) {
 export function InlineName({ id, className }: { id: string; className?: string }) {
   const name = useStore((s) => s.agents[id]?.config.name ?? '');
   const renaming = useMenu((s) => s.renaming === id);
+  const sub = useStore((s) => Boolean(s.agents[id]?.config.spawnedBy));
   if (renaming) return <RenameField id={id} name={name} />;
+  // A subagent's card (className given: the graph node, not the tab) carries a small "sub" tag after the name.
+  if (sub && className) {
+    return (
+      <span className={`${className} has-sub`}>
+        <span className="n-nm" title={name}>
+          {name}
+        </span>
+        <span className="n-sub" title="Subagent: started by another agent for one task">
+          sub
+        </span>
+      </span>
+    );
+  }
   // The full name is the tooltip: a long one is cut with an ellipsis inside the card.
   return (
     <span className={className} title={name}>

@@ -34,6 +34,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
   const ref = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<Place | null>(null);
   const agents = useStore((s) => s.agents);
+  const parent = agent.config.spawnedBy ? agents[agent.config.spawnedBy] : undefined;
 
   // Position above the clicked item (and the zoom controls), inside the shelf's width, and no taller than the room left above.
   useLayoutEffect(() => {
@@ -120,6 +121,11 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
               {agent.config.name}
             </div>
             <div className="rp-meta">{reportMeta(agent.finished)}</div>
+            {agent.config.spawnedBy && (
+              <div className="rp-meta" title={parent ? undefined : 'The agent that started it is gone'}>
+                Subagent of {parent ? parent.config.name : 'a removed agent'}
+              </div>
+            )}
           </div>
         </div>
 
