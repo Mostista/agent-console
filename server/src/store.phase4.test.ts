@@ -28,7 +28,7 @@ describe('migration 7 (phase 4)', () => {
       db.close();
 
       const store = new Store(file);
-      expect(store.appliedMigrations().at(-1)).toEqual({ id: 7, name: 'graph-finish-messages-timeline' });
+      expect(store.appliedMigrations()).toContainEqual({ id: 7, name: 'graph-finish-messages-timeline' });
       const row = store.listAgents()[0]!;
       expect(row).toMatchObject({ config: { id: 'a1', systemPrompt: 'keep me', position: null }, finished: null });
       expect(store.listAgentMessages('a1', null, 10)).toEqual([]);

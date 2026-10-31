@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import {
   displayLongInput,
   formatAgentMessage,
-  formatRequestAnswer,
   formatRoutedRequest,
   type AgentSummary,
   type InboxDecision,
@@ -13,7 +12,11 @@ import {
   type MessagePolicy,
   type PermissionMode,
   type ServerMessage,
+  type SpawnModel,
+  SPAWN_MODELS,
 } from '@console/shared';
+import { neutralizeResultText } from '../agent/subagent.js';
+import { cleanAnswer, formatRequestOutcome, parseOptions } from './question.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
@@ -39,6 +42,10 @@ export interface ConsoleAgents {
   messagePolicy?(): MessagePolicy;
   /** The agent called `finish`: its turn ends, then it is stopped and moved to the shelf. Throws when it already finished. */
   requestFinish?(id: string, input: { outcome: string; decisions: string[] }): void;
+  /** Creates a subagent of `parentId` and sends it its task (docs/subagents-spec.md). Throws an ApiError with a short message when it cannot. */
+  spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel }): AgentSummary;
+  /** Names of the agent's subagents that have not reported yet (still working, or queued for a slot). */
+  runningSubagents?(parentId: string): string[];
 }
 
 export interface ConsoleServiceOptions {
@@ -64,6 +71,10 @@ const MAX_AGENT_SAYS = 400;
 const MAX_NOTE = 20_000;
 const MAX_MESSAGE = 8000;
 const MAX_OUTCOME = 1500;
+/** Longest `task` a subagent is started with. */
+const MAX_TASK = 20_000;
+/** Reply to a subagent that somehow calls a console tool: it has none. */
+const SUBAGENT_DENIED = 'error: subagents have no console tools';
 const MAX_DECISION = 300;
 const MAX_DECISIONS = 8;
 /** Open (unanswered) `request`s one agent may have in the user's inbox. */
@@ -176,6 +187,7 @@ export class ConsoleService {
   // ---- milestones ----
 
   milestones(agentId: string, input: MilestoneInput): string {
+    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
     const current = this.agentById(agentId)?.milestones ?? null;
     const res = applyMilestones(current, input);
     if (!res.ok) return `error: ${res.error}`;
@@ -190,13 +202,21 @@ export class ConsoleService {
 
   // ---- request ----
 
-  request(agentId: string, input: { title?: unknown; detail?: unknown; kind?: unknown }): string {
+  request(agentId: string, input: { title?: unknown; detail?: unknown; kind?: unknown; options?: unknown }): string {
+    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
     const sender = this.mustAgent(agentId);
     const title = str(input.title)?.trim();
     if (!title) return 'error: title is required';
     const kind = REQUEST_KINDS.find((k) => k === input.kind);
     if (!kind) return `error: kind must be one of ${REQUEST_KINDS.join(', ')}`;
-    const detail = str(input.detail)?.trim() ?? null;
+    let options: string[] | null = null;
+    if (input.options !== undefined && input.options !== null) {
+      if (kind !== 'question') return 'error: options are only for kind question';
+      const parsed = parseOptions(input.options);
+      if (!parsed.ok) return `error: ${parsed.error}`;
+      options = parsed.options;
+    }
+    let detail = str(input.detail)?.trim() ?? null;
 
     // An orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
     const route = routeRequest(sender, this.routingAgents().filter((a) => !this.isFinished(a.id)));
@@ -204,6 +224,8 @@ export class ConsoleService {
       const boss = route.orchestrator;
       const verdict = this.guard.attempt(sender.id, boss.id);
       if (!verdict.ok) return this.refuse(sender, boss, verdict.reason);
+      // The orchestrator reads the choices as part of the request text.
+      if (options) detail = `${detail ? `${detail}\n` : ''}Options: ${options.join(' / ')}`;
       this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
       this.journal.message(sender.id, boss.id, `Request (${kind}): ${clip(title, MAX_TITLE)}${detail ? ` - ${detail}` : ''}`);
       this.journal.event(sender.id, 'request', `Asked ${boss.name}: ${title}`, boss.id);
@@ -227,6 +249,8 @@ export class ConsoleService {
       agentSays: null,
       longInput: false,
       deliveryFailed: false,
+      options,
+      answer: null,
     };
     this.store.insertInboxItem(item);
     this.emit(item);
@@ -237,6 +261,7 @@ export class ConsoleService {
   // ---- message ----
 
   message(agentId: string, input: { to?: unknown; text?: unknown }): string {
+    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
     const sender = this.mustAgent(agentId);
     const text = str(input.text);
     if (!text) return 'error: text is required';
@@ -250,7 +275,7 @@ export class ConsoleService {
     const verdict = this.guard.attempt(sender.id, recipient.id);
     if (!verdict.ok) return this.refuse(sender, recipient, verdict.reason);
     try {
-      this.agents.sendMessage(recipient.id, formatAgentMessage(sender.name, clip(text, MAX_MESSAGE)), { automated: true });
+      this.agents.sendMessage(recipient.id, formatAgentMessage(sender.name, neutralizeResultText(clip(text, MAX_MESSAGE))), { automated: true });
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -260,9 +285,32 @@ export class ConsoleService {
     return 'ok';
   }
 
+  // ---- spawn ----
+
+  /**
+   * The `spawn` tool: a top-level agent starts a subagent and goes on (or ends its turn). Returns the one line the agent sees.
+   * The manager does the work (name, config, first message); its short refusals ("6 subagents are already running") come back as text.
+   */
+  spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown }): string {
+    this.mustAgent(agentId);
+    if (this.isSubagent(agentId)) return 'error: subagents cannot spawn';
+    const task = str(input.task)?.trim();
+    if (!task) return 'error: task is required';
+    const model = input.model === undefined || input.model === null || input.model === '' ? 'haiku' : input.model;
+    if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(SPAWN_MODELS, model)) return `error: model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`;
+    if (!this.agents.spawnSubagent) return 'error: subagents are not available';
+    try {
+      const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel });
+      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".`;
+    } catch (err) {
+      return `error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
   // ---- handoff note ----
 
   handoffNote(agentId: string, text: unknown): string {
+    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
     this.mustAgent(agentId);
     const note = str(text);
     if (!note) return 'error: text is required';
@@ -279,6 +327,7 @@ export class ConsoleService {
    */
   finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string {
     this.mustAgent(agentId);
+    if (this.isSubagent(agentId)) return 'error: subagents finish on their own once their reply is delivered';
     const outcome = str(input.outcome)?.trim();
     if (!outcome) return 'error: outcome is required';
     let decisions: string[] = [];
@@ -287,6 +336,9 @@ export class ConsoleService {
       decisions = (input.decisions as string[]).map((d) => d.trim()).filter((d) => d !== '').slice(0, MAX_DECISIONS).map((d) => clip(d, MAX_DECISION));
     }
     if (this.isFinished(agentId)) return 'error: you have already finished';
+    // The guard (docs/subagents-spec.md, "Finishing"): not while the agent's own plan or its subagents are still open.
+    const open = this.openWork(agentId);
+    if (open !== null) return `error: you cannot finish yet: ${open}`;
     try {
       this.agents.requestFinish?.(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions });
     } catch (err) {
@@ -385,17 +437,20 @@ export class ConsoleService {
    * the agent as a normal message (accept/veto). Answering a request resets the loop guard for that agent, because the
    * user spoke to it. Answering a permission prompt does not: that is not a message to the agent.
    */
-  resolve(id: string, decision: InboxDecision, comment: string | null): InboxItem {
+  resolve(id: string, decision: InboxDecision, comment: string | null, answerText?: string | null): InboxItem {
     const item = this.store.getInboxItem(id);
     if (!item) throw notFound(`inbox item ${id}`);
     if (item.kind === 'system') throw badRequest('notes cannot be answered');
     const allowed: InboxDecision[] = item.blocking ? ['approve', 'deny'] : ['accept', 'veto'];
     if (!allowed.includes(decision)) throw badRequest(`this item needs ${allowed.join(' or ')}, not ${decision}`);
     if (item.status !== 'pending') throw new ApiError(409, 'already_resolved', `this item is already ${item.status}`);
+    // A question is answered with accept + the answer (an option or the user's own words); veto skips it.
+    const answer = cleanAnswer(answerText);
+    if (answer !== null && (item.kind !== 'question' || item.blocking || decision !== 'accept')) throw badRequest('an answer only goes with accepting a question');
 
     const note = comment?.trim() ? comment.trim().slice(0, MAX_DETAIL) : null;
     const status: InboxStatus = { accept: 'accepted', veto: 'vetoed', approve: 'approved', deny: 'denied' }[decision] as InboxStatus;
-    if (!this.store.resolveInboxItem(id, status, note, this.iso())) throw new ApiError(409, 'already_resolved', 'this item was just answered');
+    if (!this.store.resolveInboxItem(id, status, note, this.iso(), answer)) throw new ApiError(409, 'already_resolved', 'this item was just answered');
 
     if (item.blocking) {
       const waiter = this.waiters.get(id);
@@ -413,7 +468,7 @@ export class ConsoleService {
 
     this.guard.noteUserMessage(item.agentId);
     this.forgetNotes(item.agentId);
-    const delivered = this.deliver(item.agentId, formatRequestAnswer(item.title, decision === 'accept', note));
+    const delivered = this.deliver(item.agentId, formatRequestOutcome(item, decision === 'accept', answer, note));
     if (!delivered) this.store.setDeliveryFailed(id, true);
     const updated = this.store.getInboxItem(id)!;
     this.emit(updated);
@@ -426,7 +481,7 @@ export class ConsoleService {
     if (!item) throw notFound(`inbox item ${id}`);
     if (item.blocking || (item.status !== 'accepted' && item.status !== 'vetoed')) throw badRequest('only an answered request can be delivered again');
     if (!item.deliveryFailed) throw new ApiError(409, 'not_failed', 'this answer was already delivered');
-    if (this.deliver(item.agentId, formatRequestAnswer(item.title, item.status === 'accepted', item.comment))) {
+    if (this.deliver(item.agentId, formatRequestOutcome(item, item.status === 'accepted', item.answer ?? null, item.comment))) {
       this.store.setDeliveryFailed(id, false);
     }
     const updated = this.store.getInboxItem(id)!;
@@ -455,6 +510,29 @@ export class ConsoleService {
     }
     if (done.length > 0) this.log(`Bypass switched on: auto-approved ${done.length} waiting permission prompt(s)`);
     return done;
+  }
+
+  /** A quiet, already-handled note in the inbox history (kind "system"): something the user may want to know, nothing to answer. */
+  systemNote(agentId: string, title: string, detail: string): InboxItem {
+    const item: InboxItem = {
+      id: shortId(),
+      agentId,
+      kind: 'system',
+      title: clip(title, MAX_TITLE),
+      detail: clip(detail, MAX_DETAIL),
+      tool: null,
+      status: 'expired',
+      comment: null,
+      createdAt: this.iso(),
+      resolvedAt: this.iso(),
+      blocking: false,
+      agentSays: null,
+      longInput: false,
+      deliveryFailed: false,
+    };
+    this.store.insertInboxItem(item);
+    this.emit(item);
+    return item;
   }
 
   /** The agent's process ended: whatever it was waiting for will never be read, and neither will answers already given. */
@@ -507,24 +585,7 @@ export class ConsoleService {
           detail: `${recipient.name} got 10 messages from other agents in 5 minutes (the last one from ${sender.name}), which can mean a ring of agents answering each other. Further messages to ${recipient.name} are refused until the 5 minutes have passed.`,
         },
       };
-      const item: InboxItem = {
-        id: shortId(),
-        agentId: sender.id,
-        kind: 'system',
-        title: text[reason].title,
-        detail: text[reason].detail,
-        tool: null,
-        status: 'expired',
-        comment: null,
-        createdAt: this.iso(),
-        resolvedAt: this.iso(),
-        blocking: false,
-        agentSays: null,
-        longInput: false,
-        deliveryFailed: false,
-      };
-      this.store.insertInboxItem(item);
-      this.emit(item);
+      this.systemNote(sender.id, text[reason].title, text[reason].detail);
       this.log(`loop guard (${reason}): ${sender.name} -> ${recipient.name}`);
     }
     if (reason === 'loop') return 'blocked: you and that agent have been going back and forth. Stop messaging each other and carry on with your work; this lifts when the user writes to either of you.';
@@ -553,6 +614,28 @@ export class ConsoleService {
 
   private agentList(): AgentSummary[] {
     return this.agents.listAgents();
+  }
+
+  private isSubagent(id: string): boolean {
+    return this.agentList().some((a) => a.config.id === id && a.config.spawnedBy != null);
+  }
+
+  /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. */
+  private openWork(agentId: string): string | null {
+    const parts: string[] = [];
+    const m = this.agentById(agentId)?.milestones;
+    if (m) {
+      const open = m.items.filter((_, i) => !m.done.includes(i));
+      if (open.length > 0) {
+        const shown = open.slice(0, 3).map((s) => `"${clip(s, 40)}"`).join(', ');
+        parts.push(`${open.length} milestone${open.length === 1 ? '' : 's'} still open (${shown}${open.length > 3 ? ', ...' : ''}): mark ${open.length === 1 ? 'it' : 'them'} done first.`);
+      }
+    }
+    const running = this.agents.runningSubagents?.(agentId) ?? [];
+    if (running.length > 0) {
+      parts.push(`${running.length} subagent${running.length === 1 ? ' is' : 's are'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}): end your turn and wait for ${running.length === 1 ? 'its result' : 'their results'}.`);
+    }
+    return parts.length > 0 ? parts.join(' ') : null;
   }
 
   private isFinished(id: string): boolean {

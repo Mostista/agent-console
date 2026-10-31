@@ -1,0 +1,95 @@
+import { MAX_RESULT_CHARS, RESULT_PREFIX, neutralizeAgentText } from '@console/shared';
+
+/**
+ * Pure helpers for subagents (docs/subagents-spec.md): names, sprites, the prompt note, and the text of the messages that
+ * carry a subagent's result (or failure) to its parent. Nothing here touches the manager, the store or a process.
+ */
+
+/** Longest subagent name. Names go inside "[result from <name>]", so they are one line without brackets. */
+export const MAX_SUBAGENT_NAME = 40;
+/** Longest outcome kept on the subagent's Completed card. */
+export const MAX_REPORT_OUTCOME = 600;
+/** Longest failure reason in "[result from <name>] failed: <reason>". */
+export const MAX_FAILURE_REASON = 200;
+
+const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+const BRACKETS = /[[\]]/g;
+/** Zero-width and bidi control characters. */
+const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
+
+/** A name that is safe inside the console's own brackets: one line, no brackets, not too long. Empty input becomes "subagent". */
+export function cleanSubagentName(raw: string): string {
+  const name = clip(oneLine(raw).replace(BRACKETS, '').replace(INVISIBLE, '').trim(), MAX_SUBAGENT_NAME).trim();
+  return name === '' ? 'subagent' : name;
+}
+
+/** The first of "name", "name-2", "name-3", ... that `taken` does not report as used. */
+export function uniqueSubagentName(raw: string, taken: (name: string) => boolean): string {
+  const base = cleanSubagentName(raw);
+  if (!taken(base)) return base;
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`;
+    const candidate = `${base.slice(0, MAX_SUBAGENT_NAME - suffix.length)}${suffix}`;
+    if (!taken(candidate)) return candidate;
+  }
+}
+
+/**
+ * Sprites are picked automatically: the first one that neither the parent nor a sibling uses, skipping the ones that read as
+ * "lead" or "reviewer" (those mean something on the graph). When every sprite is used it cycles by sibling count.
+ */
+export function pickSubagentSprite(all: readonly string[], parentSprite: string, siblingSprites: readonly string[]): string {
+  const reserved = new Set(['wizard', 'sage', 'paladin']);
+  const pool = all.filter((s) => !reserved.has(s));
+  const usable = pool.length > 0 ? pool : [...all];
+  const used = new Set([parentSprite, ...siblingSprites]);
+  const free = usable.find((s) => !used.has(s));
+  return free ?? usable[siblingSprites.length % usable.length] ?? 'knight';
+}
+
+/**
+ * The text of the system prompt note of a subagent: short and Claude-like. It replaces the console protocol note, because a
+ * subagent has no console tools. `own` is a role prompt the user typed for it (normally empty).
+ */
+export function subagentPrompt(own: string, parentName: string | null): string {
+  const boss = parentName ?? 'its parent';
+  const note =
+    `You are a subagent working for ${boss}. Do the task you are given completely, then reply with your final result; that reply is returned to ${boss}. ` +
+    'Keep it concise and list any files you created or changed. You cannot ask questions: if something is unclear, make a sensible choice and say so in your result.';
+  return own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
+}
+
+/** Escapes a forged "[result from" at the start of any line (the console's other prefixes are handled by neutralizeAgentText). */
+export function neutralizeResultText(text: string): string {
+  return neutralizeAgentText(text).replace(/^([ \t]*)(\[result from)/gim, (_m, indent: string, prefix: string) => `${indent}\\${prefix}`);
+}
+
+/** The result text as the parent will read it, cut to MAX_RESULT_CHARS with a short note (the full text stays in the subagent's chat). */
+export function capResult(text: string, max: number = MAX_RESULT_CHARS): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  return `${t.slice(0, max).trimEnd()}\n[cut: ${t.length - max} more characters, see the subagent's chat]`;
+}
+
+/** "[result from <name>]\n<final text>": what the parent receives when a subagent is done. */
+export function formatResultMessage(name: string, text: string): string {
+  const body = capResult(neutralizeResultText(text));
+  return `${RESULT_PREFIX}${name}]\n${body === '' ? '(no output)' : body}`;
+}
+
+/** "[result from <name>] failed: <reason>": the parent's notice that the subagent could not finish. */
+export function formatFailureMessage(name: string, reason: string): string {
+  return `${RESULT_PREFIX}${name}] failed: ${clip(neutralizeResultText(oneLine(reason)) || 'it did not finish', MAX_FAILURE_REASON)}`;
+}
+
+/** The report outcome for the Completed card: the final text, whitespace kept, trimmed to about 600 characters. */
+export function reportOutcome(text: string): string {
+  return clip(text.trim(), MAX_REPORT_OUTCOME) || 'Done (no output).';
+}
+
+/** First line of a task, for "Spawned <name>: <task first line>". */
+export function taskHeadline(task: string): string {
+  return oneLine(task.split('\n').find((l) => l.trim() !== '') ?? '');
+}

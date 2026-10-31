@@ -52,6 +52,8 @@ export interface TurnSummary {
   usage: TurnUsage;
   durationMs: number | null;
   isError: boolean;
+  /** The result event's `result` string: the turn's final assistant text, or the error message when `isError`. Empty when absent. */
+  resultText: string;
   /** Cumulative figures as reported by this process. */
   cumulative: Cumulative;
   /** Spend attributable to this turn (and any compaction it triggered). */
@@ -524,6 +526,7 @@ export class EventParser {
       usage,
       durationMs: typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
       isError,
+      resultText,
       cumulative,
       costDeltaUsd: delta.costDeltaUsd,
       tokensDelta: delta.tokensDelta,
