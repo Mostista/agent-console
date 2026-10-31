@@ -371,6 +371,8 @@ export const SPAWN_SCENARIOS: Scenario[] = [
     minSubagents: 0,
     maxSubagents: 0,
     answer: /\b391\b/,
+    // A one-line answer is a normal Claude reply, not a task: no finish call expected.
+    neverFinishes: true,
     prompt: 'What is 17*23?',
   },
 ];

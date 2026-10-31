@@ -58,7 +58,7 @@ describe('interaction scenarios', () => {
     expect(scenarioById('portfolio')?.expect?.questions?.askFirst).toBeUndefined();
   });
   it('only msg-peer is allowed to end without calling finish', () => {
-    expect(SCENARIOS.filter((s) => s.neverFinishes).map((s) => s.id)).toEqual(['msg-peer']);
+    expect(SCENARIOS.filter((s) => s.neverFinishes).map((s) => s.id)).toEqual(['control', 'msg-peer']);
   });
   it('every scripted answer carries something checkable: words or a pattern, never "whatever you think"', () => {
     for (const s of SCENARIOS) {
