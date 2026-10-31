@@ -154,8 +154,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return q.snapshot ? consoleSvc.snapshot() : consoleSvc.list(q);
   });
   app.post<{ Params: { id: string } }>('/api/inbox/:id/resolve', async (req): Promise<ResolveInboxResponse> => {
-    const { decision, comment } = parseResolve(req.body);
-    return { item: consoleSvc.resolve(req.params.id, decision, comment) };
+    const { decision, comment, answer } = parseResolve(req.body);
+    return { item: consoleSvc.resolve(req.params.id, decision, comment, answer) };
   });
   // Tries again to hand an accepted or vetoed answer to the agent after a failed delivery.
   app.post<{ Params: { id: string } }>('/api/inbox/:id/retry-delivery', async (req): Promise<ResolveInboxResponse> => ({
@@ -177,6 +177,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     tools.post('/api/console/milestones', async (req) => ({ text: consoleSvc.milestones(who(req), body(req)) }));
     tools.post('/api/console/request', async (req) => ({ text: consoleSvc.request(who(req), body(req)) }));
     tools.post('/api/console/message', async (req) => ({ text: consoleSvc.message(who(req), body(req)) }));
+    tools.post('/api/console/spawn', async (req) => ({ text: consoleSvc.spawn(who(req), body(req)) }));
     tools.post('/api/console/finish', async (req) => ({ text: consoleSvc.finish(who(req), body(req)) }));
     tools.post('/api/console/handoff-note', async (req) => ({ text: consoleSvc.handoffNote(who(req), body(req).text) }));
     tools.post('/api/console/approve', async (req) => consoleSvc.approveStart(who(req), body(req)));
