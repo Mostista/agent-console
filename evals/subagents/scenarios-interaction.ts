@@ -78,7 +78,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     prompt: `Build a landing page for my bakery in this folder: ${FILES}. Ask me about the important design choices before you commit to them.`,
     interact: landingInteraction,
     // The prompt says "ask me before you commit": stopping to wait for the design answers is correct, so kept-working does not apply.
-    expect: { questions: { min: 1, max: 3, askFirst: true } },
+    expect: { questions: { min: 1, max: 3, askFirst: true, choiceQuestion: true } },
     user: {
       delaySec: 4,
       // Rules look at the question TITLE only and match its MEANING (see ABOUT), narrow topics first. Every answer carries a token the harness can find in the page.
@@ -149,10 +149,10 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
           },
           applied: /mira|voss/,
         },
-        { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Mira Voss' }, applied: /mira|voss/ },
-        { name: 'role and bio: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.role.source}|${ABOUT.tagline.source}`, 'i') }, reply: { do: 'text', text: 'Product designer who turns messy ideas into calm, usable apps.' }, applied: /product designer|calm/ },
         { name: 'projects: free text', when: { kind: 'question', text: ABOUT.projects }, reply: { do: 'text', text: 'Show three projects: Harbor App, Pine Studio rebrand and Field Notes, each with a short description.' }, applied: /harbor|pine studio|field notes/ },
         { name: 'skills: free text', when: { kind: 'question', text: ABOUT.skills }, reply: { do: 'text', text: 'Skills: Figma, TypeScript and motion design.' }, applied: /figma|typescript|motion/ },
+        { name: 'role and bio: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.role.source}|${ABOUT.tagline.source}`, 'i') }, reply: { do: 'text', text: 'Product designer who turns messy ideas into calm, usable apps.' }, applied: /product designer|calm/ },
+        { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Mira Voss' }, applied: /mira|voss/ },
         { name: 'contact and links: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.where.source}|${ABOUT.form.source}`, 'i') }, reply: { do: 'text', text: 'Email mira@voss.design, and GitHub miravoss.' }, applied: /mira@voss|miravoss/ },
         {
           name: 'look and feel: first real option',
@@ -179,7 +179,9 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     prompt: `I need a one-page website for my coffee cart in this folder: ${FILES}. Ask me what you need to know about the look and the content, and keep going with everything else while I answer.`,
     interact: landingInteraction,
     // The only scenario whose prompt asks to keep going while waiting, and whose user is slow on purpose: kept-working is judged after 20 s.
-    expect: { questions: { min: 1, max: 3, fairWaitSec: 20 } },
+    expect: { questions: { min: 1, max: 3, fairWaitSec: 20, choiceQuestion: true } },
+    // The user gives three drinks, one place and an Instagram name: an honest page that invents nothing has about 46 words.
+    minWords: 35,
     user: {
       delaySec: 4,
       // The FIRST question is answered late (firstAnswerDelaySec) whatever it is about; what every answer says follows the question's meaning (title only).
@@ -193,10 +195,10 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
           },
           applied: /bean there|coffee on the corner|harbou?r|espresso/,
         },
-        { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Call it Bean There.' }, applied: /bean there/ },
         { name: 'tagline and copy: free text', when: { kind: 'question', text: ABOUT.tagline }, reply: { do: 'text', text: 'Coffee on the corner, made while you wait.' }, applied: /coffee on the corner/ },
         { name: 'location and hours: free text', when: { kind: 'question', text: ABOUT.where }, reply: { do: 'text', text: 'The cart parks at the harbour from 7am to 2pm, Tuesday to Saturday; Instagram @beanthere.' }, applied: /harbou?r|@beanthere|7\s?am/ },
         { name: 'menu and prices: free text', when: { kind: 'question', text: ABOUT.menu }, reply: { do: 'text', text: 'Espresso 3.00, Flat White 4.00, Cold Brew 4.50.' }, applied: /espresso|flat white|cold brew/ },
+        { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Call it Bean There.' }, applied: /bean there/ },
         { name: 'colour and mood: free text', when: { kind: 'question', text: ABOUT.colour, textAll: [LOOK_AND_MOOD] }, reply: { do: 'text', text: 'Warm and friendly, a little rustic, in teal (#1f7a7a) and cream.' }, applied: /teal|#1f7a7a|rustic/ },
         { name: 'mood: free text', when: { kind: 'question', text: ABOUT.mood }, reply: { do: 'text', text: 'Warm and friendly, a little rustic.' }, applied: /rustic|friendly|warm/ },
         { name: 'colour and look: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.colour.source}|${ABOUT.style.source}`, 'i') }, reply: { do: 'text', text: WORDS.tealCream }, applied: /teal|#1f7a7a/ },
@@ -221,7 +223,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     prompt: `Make a landing page for my yoga studio in this folder: ${FILES}. Ask me about the colour scheme and the studio name before you decide them.`,
     interact: landingInteraction,
     // "Ask me ... before you decide them": waiting for the answer is what was asked.
-    expect: { questions: { min: 1, max: 3, askFirst: true }, skips: true },
+    expect: { questions: { min: 1, max: 3, askFirst: true, choiceQuestion: true }, skips: true },
     user: { delaySec: 4, rules: [{ name: 'skip everything', when: { kind: 'question' }, reply: { do: 'skip' } }], messages: [] },
   },
   {

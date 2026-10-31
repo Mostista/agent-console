@@ -220,7 +220,7 @@ describe('d finish', () => {
       .user(20, '[result from markup]\nok')
       .user(30, '[result from logic]\nok')
       .assistant(40, 'done').items;
-    expect(failing(run)).toEqual(['finish', 'finish-clean']); // never finished for real either
+    expect(failing(run)).toEqual(['finish', 'finish-clean', 'finish-soft']); // never finished for real either
     expect(scoreRun(run).metrics.refusedFinishes).toBe(1);
   });
 
@@ -246,7 +246,7 @@ describe('d finish', () => {
 
   it('a finish refused for open milestones is a milestone miss (finish-clean), not a finish failure', () => {
     const run = refusedWith(MILESTONES_REFUSAL);
-    expect(failing(run)).toEqual(['finish-clean']);
+    expect(failing(run)).toEqual(['finish-clean', 'finish-soft']);
     expect(detail(run, 'finish')).toMatch(/refused for open milestones/);
     expect(detail(run, 'finish-clean')).toMatch(/refused 1x \(milestones still open\)/);
     expect(scoreRun(run).metrics.refusedFinishes).toBe(1);
@@ -254,13 +254,13 @@ describe('d finish', () => {
 
   it('H4: a milestone called "Spawn subagents" is still a milestone refusal, not a subagent wait', () => {
     const run = refusedWith('error: you cannot finish yet: 3 milestones still open ("Spawn subagents (HTML/CSS, JS)", "Verify result", "Finish"): mark them done first.');
-    expect(failing(run)).toEqual(['finish-clean']); // finish passes: it was bookkeeping, not an early finish
+    expect(failing(run)).toEqual(['finish-clean', 'finish-soft']); // finish passes: it was bookkeeping, not an early finish
     expect(detail(run, 'finish')).toMatch(/refused for open milestones/);
   });
 
   it('a finish refused for an open question is told by its sentence and scored under finish-clean', () => {
     const run = refusedWith('error: you cannot finish yet: your question "Which subagents?" is still open: wait for the reply or ask the user to skip it.');
-    expect(failing(run)).toEqual(['finish-clean']);
+    expect(failing(run)).toEqual(['finish-clean', 'finish-soft']);
     expect(detail(run, 'finish')).toMatch(/1 for an open question/);
     expect(detail(run, 'finish-clean')).toMatch(/a question still open/);
   });
@@ -292,7 +292,7 @@ describe('d finish', () => {
   it('a run without a finish call fails finish and finish-clean, except a scenario that never finishes', () => {
     const run = goodRun();
     run.transcripts.o = (run.transcripts.o ?? []).filter((i) => !(i.kind === 'tool_call' && i.name.endsWith('finish')) && !(i.kind === 'tool_result' && i.toolUseId === 't4'));
-    expect(failing(run)).toEqual(['finish', 'finish-clean']);
+    expect(failing(run)).toEqual(['finish', 'finish-clean', 'finish-soft']);
     expect(detail(run, 'finish')).toMatch(/never called finish/);
     expect(detail(run, 'finish-clean')).toMatch(/never called finish/);
     run.scenario = { ...SPEC, neverFinishes: true };

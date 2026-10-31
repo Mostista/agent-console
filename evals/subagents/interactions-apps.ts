@@ -4,11 +4,44 @@
  */
 import type { Page } from 'playwright-core';
 import type { Interaction } from './app-check.js';
-import { bodyText, findButton, sleep } from './dom.js';
+import { bodyText, countWords, findButton, pageWordCount, sleep } from './dom.js';
+import type { OutcomeCheck } from './types.js';
 
 // ---------- landing page (bakery, portfolio, cafe, yoga) ----------
 
-export const landingInteraction: Interaction = async (page, steps) => {
+/** The fewest words of readable text a landing page needs ('has real content') unless the scenario says `minWords`. */
+export const DEFAULT_MIN_WORDS = 60;
+
+/** Name of the landing page's word-count step (rescoring finds the stored step by it). */
+export const REAL_CONTENT_STEP = 'has real content';
+
+/** Words in the alt and aria-label attributes of an HTML source (a static stand-in for what `pageWordCount` adds, used to rescore stored runs). */
+export function labelWords(html: string): number {
+  const values = [...html.matchAll(/\b(?:alt|aria-label)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((m) => m[1] ?? m[2] ?? '');
+  return countWords(values.join(' '));
+}
+
+/**
+ * A stored outcome judged against the current word rule: the 'has real content' step is recomputed from its stored count
+ * ("only 46 words ..." / "46 words"), plus `extraWords` (the labels in the stored page) when it had failed, against the scenario's
+ * minimum. Nothing else changes; the verdict follows the hard steps. Returns the outcome itself when nothing changes.
+ */
+export function reassessRealContent(outcome: OutcomeCheck, minWords: number, extraWords = 0): OutcomeCheck {
+  const step = outcome.steps.find((s) => s.name === REAL_CONTENT_STEP);
+  const stored = /(\d+) words/.exec(step?.detail ?? '');
+  if (!step || !stored) return outcome;
+  const words = Number(stored[1]) + (step.ok ? 0 : extraWords);
+  const ok = words >= minWords;
+  if (ok === step.ok) return outcome;
+  const steps = outcome.steps.map((s) =>
+    s === step ? { name: s.name, ok, ...(s.soft ? { soft: true } : {}), detail: ok ? `${words} words` : `only ${words} words of visible text (at least ${minWords} wanted)` } : s,
+  );
+  const failed = steps.filter((s) => !s.ok && !s.soft);
+  return { ...outcome, steps, ok: failed.length === 0, detail: failed.length === 0 ? 'loads without errors and the interaction check passed' : `failed: ${failed.map((s) => s.name).join(', ')}` };
+}
+
+export const landingInteraction: Interaction = async (page, steps, ctx) => {
+  const minWords = ctx?.minWords ?? DEFAULT_MIN_WORDS;
   await steps.run('has a main heading', async () => {
     const h = await page.evaluate(() => {
       const el = Array.from(document.querySelectorAll('h1')).find((e) => (e as HTMLElement).offsetParent !== null && (e.textContent ?? '').trim().length >= 3);
@@ -22,9 +55,10 @@ export const landingInteraction: Interaction = async (page, steps) => {
     if (n < 3) throw new Error(`only ${n} section/heading elements`);
     return `${n} section/heading elements`;
   });
-  await steps.run('has real content', async () => {
-    const words = (await bodyText(page)).split(/\s+/).filter(Boolean).length;
-    if (words < 60) throw new Error(`only ${words} words of visible text`);
+  await steps.run(REAL_CONTENT_STEP, async () => {
+    // Visible text plus alt / aria-label text: a page that uses every fact it was given and invents none is judged fairly.
+    const words = await pageWordCount(page);
+    if (words < minWords) throw new Error(`only ${words} words of visible text (at least ${minWords} wanted)`);
     return `${words} words`;
   });
   await steps.run('is styled (not browser defaults)', async () => {

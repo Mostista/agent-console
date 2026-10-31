@@ -21,6 +21,8 @@ export interface GroupRow {
   scored: number;
   /** Runs where every applicable criterion passed. */
   allPass: number;
+  /** Runs where every applicable criterion passed once `finish-clean` (hard: no refused finish at all) is read soft: the run ended finished and clean (`finish-soft`). */
+  allPassSoft: number;
   avgTokens: number;
   avgWallMs: number;
   avgTurns: number;
@@ -67,6 +69,7 @@ export function aggregate(results: readonly RunResult[]): GroupRow[] {
       applicable,
       scored: scored.length,
       allPass: scored.filter((r) => r.score?.pass).length,
+      allPassSoft: scored.filter((r) => (r.score?.criteria ?? []).every((c) => c.ok || c.id === 'finish-clean')).length,
       avgTokens: avg(scored.map((r) => r.score?.metrics.tokensTotal ?? 0)),
       avgWallMs: avg(scored.map((r) => r.score?.metrics.wallMs ?? 0)),
       avgTurns: avg(scored.map((r) => r.score?.metrics.turnsTotal ?? 0)),
@@ -107,6 +110,7 @@ export function totalsByOrchestrator(rows: readonly GroupRow[]): GroupRow[] {
         applicable,
         scored,
         allPass: list.reduce((n, r) => n + r.allPass, 0),
+        allPassSoft: list.reduce((n, r) => n + r.allPassSoft, 0),
         avgTokens: weighted((r) => r.avgTokens),
         avgWallMs: weighted((r) => r.avgWallMs),
         avgTurns: weighted((r) => r.avgTurns),
@@ -161,6 +165,7 @@ function overviewSection(rows: readonly GroupRow[]): Section {
     shortModel(r.orchestrator),
     runsCell(r),
     cell(r.allPass, r.scored),
+    cell(r.allPassSoft, r.scored),
     r.scored === 0 ? '-' : r.avgQuestions.toFixed(1),
     r.scored === 0 ? '-' : r.avgPrompts.toFixed(1),
     r.scored === 0 ? '-' : r.avgSubagents.toFixed(1),
@@ -169,7 +174,7 @@ function overviewSection(rows: readonly GroupRow[]): Section {
   ];
   return {
     title: 'overview (ALL = every applicable criterion passed)',
-    header: ['scenario', 'orch', 'runs', 'ALL', 'asks', 'prompts', 'subs', 'tokens', 'time'],
+    header: ['scenario', 'orch', 'runs', 'ALL', 'ALL soft', 'asks', 'prompts', 'subs', 'tokens', 'time'],
     body: [...rows.map(cellsOf), ...totalsByOrchestrator(rows).map(cellsOf)],
   };
 }
@@ -230,7 +235,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   if (meta.categories && meta.categories.length > 0) out.push(`- categories: ${meta.categories.join(', ')}`);
   out.push(`- protocol variant: ${meta.variant ?? 'default (server wording)'}`);
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
-  out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed. asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
+  out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
   for (const s of sections(rows)) out.push(mdTable(s), '');
   const bad = results.filter((r) => r.error !== undefined || (r.score && !r.score.pass));
   out.push(`## Failures (${bad.length} of ${results.length} runs)`, '');

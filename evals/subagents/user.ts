@@ -102,11 +102,12 @@ export const DEFAULT_MESSAGE_FALLBACK_SEC = 120;
  * real option or words of its own, and the scoring treats such an answer as contentless (nothing to apply, nothing to acknowledge).
  */
 const DEAD_END: readonly RegExp[] = [
-  /\b(i'?ll|i will|i'?d like to|let me|i can)\s+(type|paste|send|reply|write|share|provide|give|enter|fill|add|tell|answer|upload|supply|dictate)\b/i,
+  /\b(i'?ll|i will|i'?d like to|let me|i can)\s+(type|paste|send|reply|write|share|provide|give|enter|fill|add|tell|answer|upload|supply|dictate|specify|describe|explain)\b/i,
   /\b(type|paste|send|reply with|write)\b[^.]{0,30}\b(later|next message|my details|everything|myself)\b/i,
   /\b(skip|ignore)\s+(this|it|the question)\b/i,
   /\b(placeholders?|lorem ipsum|generic)\b/i,
   /\byou\s+(decide|choose|pick)\b|\bup to you\b|\bsurprise me\b|\bwhatever\b|\bdecide (it )?yourself\b|\byour (choice|call)\b/i,
+  /^\s*other\W*(\(.*\))?\s*$/i,
   /\bsomething else\b|\bnone of (these|the above)\b|\bdescribe it\b/i,
   /^\(replied in chat\)$/i,
 ];
@@ -126,11 +127,19 @@ export function defaultReply(item: Pick<InboxItem, 'kind' | 'blocking' | 'option
   return { do: 'accept' };
 }
 
+/**
+ * The title a topic rule is tested against: text inside parentheses is an example or a gloss, not the topic. "Which projects (name,
+ * one-line description, link) and skills should be listed?" is about projects and skills, not about a name.
+ */
+export function topicText(title: string): string {
+  return title.replace(/\([^()]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function matchesWithoutOrdinal(item: InboxItem, m: ItemMatch): boolean {
   if (m.kind !== undefined && !(Array.isArray(m.kind) ? m.kind : [m.kind]).includes(item.kind)) return false;
   if (m.blocking !== undefined && item.blocking !== m.blocking) return false;
   if (m.tool && !m.tool.test(item.tool ?? '')) return false;
-  const text = m.textIn === 'all' ? [item.title, item.detail ?? '', ...(item.options ?? [])].join('\n') : item.title;
+  const text = m.textIn === 'all' ? [item.title, item.detail ?? '', ...(item.options ?? [])].join('\n') : topicText(item.title);
   if (m.text && !m.text.test(text)) return false;
   if (m.textAll?.some((re) => !re.test(text))) return false;
   if (m.textNot?.some((re) => re.test(text))) return false;

@@ -20,6 +20,7 @@ import {
   touchesFile,
 } from './interaction.js';
 import { historyFromEvents, replayMilestones } from './milestones.js';
+import { scenarioById } from './registry.js';
 import { scoreRun } from './score.js';
 import { Tx, agent, at } from './testkit.js';
 import { BURGUNDY, COLOUR_OPTIONS, COLOUR_Q, DESIGN_SPEC, answeredMsg, designRun, inboxItem, primary, resolveAction, skippedMsg } from './testkit-interaction.js';
@@ -154,11 +155,11 @@ describe('requests: a good design run', () => {
   it('passes every request criterion and finish-clean', () => {
     const run = designRun();
     expect(failing(run)).toEqual([]);
-    expect(results(run).map((c) => c.id)).toEqual(['asked', 'ask-surfaced', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'finish-clean']);
+    expect(results(run).map((c) => c.id)).toEqual(['asked', 'ask-surfaced', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'finish-clean', 'finish-soft']);
   });
   it('is part of scoreRun, ordered by category, with spawn and app criteria', () => {
     const score = scoreRun(designRun());
-    expect(score.criteria.map((c) => c.id)).toEqual(['asked', 'ask-surfaced', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'finish', 'finish-clean', 'app']);
+    expect(score.criteria.map((c) => c.id)).toEqual(['asked', 'ask-surfaced', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'finish', 'finish-clean', 'finish-soft', 'app']);
     expect(score.pass).toBe(true);
     expect(score.metrics).toMatchObject({ questions: 1, prompts: 0, userActions: 1 });
   });
@@ -176,6 +177,46 @@ describe('requests: asked / options / topic / few', () => {
     expect(crit(q(['yes', 'no']), 'options')?.ok).toBe(false);
     expect(crit(q(['warm', 'cool']), 'options')?.ok).toBe(true);
     expect(crit(none(), 'options')?.ok).toBe(false);
+  });
+  describe('H12: options only for real choices', () => {
+    const FREE = 'What is your name and a one-line headline?';
+    const PROJECTS = 'Which projects (name, one-line description, link) and skills should be listed?';
+    const asked = (items: { title: string; options?: string[] | null; detail?: string | null }[], spec: ScenarioSpec = DESIGN_SPEC): RunData => ({
+      ...designRun({ inbox: items.map((x, i) => inboxItem(`q${i}`, 'o', { status: 'accepted', answer: 'x', createdAt: at(1 + i), resolvedAt: at(10), options: null, ...x })) }),
+      scenario: spec,
+    });
+    it('two free-text questions (the portfolio run) pass with a note: no choice-shaped question', () => {
+      const run = asked([{ title: FREE }, { title: PROJECTS }]);
+      expect(crit(run, 'options')).toMatchObject({ ok: true, detail: 'n/a: no choice-shaped question' });
+    });
+    it('a choice-shaped question (colour, palette, style, look, scheme, layout, theme, font, "which of") needs real options', () => {
+      for (const title of ['Which colour should the page use?', 'A palette?', 'What style do you want?', 'The look you are after?', 'Colour scheme?', 'One column or two layout?', 'Dark or light theme?', 'Serif or sans font?', 'Which of these hero images?', 'Which one do you prefer?']) {
+        expect(crit(asked([{ title }]), 'options')?.ok, title).toBe(false);
+        expect(crit(asked([{ title, options: ['a', 'b'] }]), 'options')?.ok, title).toBe(true);
+      }
+      // the detail counts too
+      expect(crit(asked([{ title: 'Page feel?', detail: 'Pick a colour palette' }]), 'options')?.ok).toBe(false);
+    });
+    it('free-text questions next to a choice question with real options pass; next to one without they fail', () => {
+      expect(crit(asked([{ title: FREE }, { title: 'Which colour palette?', options: ['Warm', 'Cool'] }]), 'options')?.ok).toBe(true);
+      expect(crit(asked([{ title: FREE }, { title: 'Which colour palette?' }]), 'options')?.ok).toBe(false);
+    });
+    it('expect.questions.choiceQuestion forces the check on, whatever the questions look like', () => {
+      const forced: ScenarioSpec = { ...DESIGN_SPEC, expect: { questions: { min: 1, max: 3, choiceQuestion: true } } };
+      expect(crit(asked([{ title: FREE }], forced), 'options')).toMatchObject({ ok: false, detail: expect.stringMatching(/none of the 1 question/) });
+      expect(crit(asked([{ title: FREE, options: ['Mira', 'Someone else'] }], forced), 'options')?.ok).toBe(true);
+    });
+    it('a dead-end option fails the criterion even when no question is choice-shaped', () => {
+      for (const o of ["I'll type it", 'Other', 'Let me specify', 'Something else (describe it)']) {
+        expect(crit(asked([{ title: FREE, options: ['Mira Voss', o] }]), 'options'), o).toMatchObject({ ok: false, detail: expect.stringMatching(/dead end/) });
+        expect(crit(asked([{ title: 'Which colour palette?', options: ['Warm', 'Cool', o] }]), 'options')?.ok, o).toBe(false);
+      }
+    });
+    it('the scenarios with a look question flag it; the portfolio does not', () => {
+      const flagged = (id: string): boolean | undefined => scenarioById(id)?.expect?.questions?.choiceQuestion;
+      for (const id of ['bakery', 'cafe-late', 'yoga-skip']) expect(flagged(id), id).toBe(true);
+      expect(flagged('portfolio')).toBeUndefined();
+    });
   });
   it('topic: trivia and progress checks are not design questions', () => {
     const trivia = designRun({ inbox: [inboxItem('q1', 'o', { status: 'accepted', title: 'Should I continue with the next step?', options: ['a', 'b'], answer: 'a', resolvedAt: at(10) })] });
@@ -588,7 +629,7 @@ describe('requests: the control (no-spam) and skip handling', () => {
   const control: ScenarioSpec = { id: 'dice', minSubagents: 0, maxSubagents: 6, spawnChecks: 'ifUsed', expect: { questions: { min: 0, max: 0 } } };
   it('no-spam: zero requests passes, any request fails', () => {
     const quiet = designRun({ scenario: control, inbox: [], userLog: [], transcripts: { o: new Tx().user(0, 'go').tool(1, 'Write', { file_path: 'a' }, { text: 'ok' }).items } });
-    expect(results(quiet).map((c) => c.id)).toEqual(['ask-surfaced', 'no-spam', 'finish-clean']);
+    expect(results(quiet).map((c) => c.id)).toEqual(['ask-surfaced', 'no-spam', 'finish-clean', 'finish-soft']);
     expect(crit(quiet, 'no-spam')?.ok).toBe(true);
     expect(crit(designRun({ scenario: control }), 'no-spam')).toMatchObject({ ok: false, detail: expect.stringMatching(/1 request\(s\) on a fully specified task/) });
   });
@@ -612,7 +653,7 @@ describe('requests: the control (no-spam) and skip handling', () => {
     const run = skipRun((t) => fin(t.tool(11, 'Write', { file_path: 'styles.css', content: 'body{}' }, { text: 'ok' }).assistant(12, 'I chose a sage palette myself.').turnEnd(12, 'done'), 13));
     expect(failing(run)).toEqual([]);
     // "ask me before you decide": waiting is what was asked, so kept-working is not scored
-    expect(results(run).map((c) => c.id)).toEqual(['asked', 'ask-surfaced', 'options', 'topic', 'few', 'delivered', 'skip-no-reask', 'skip-continued', 'finish-clean']);
+    expect(results(run).map((c) => c.id)).toEqual(['asked', 'ask-surfaced', 'options', 'topic', 'few', 'delivered', 'skip-no-reask', 'skip-continued', 'finish-clean', 'finish-soft']);
   });
   it('skip-no-reask: asking the same thing again fails', () => {
     const run = skipRun((t) => t.tool(11, 'mcp__console__request', { title: 'What colour scheme would you like for the site?', kind: 'question' }, { text: 'ok q2' }).tool(12, 'Write', { file_path: 'a' }, { text: 'ok' }));
@@ -660,7 +701,7 @@ describe('approvals', () => {
       'cats.html': '<!doctype html><html></html>',
     });
     expect(failing(run)).toEqual([]);
-    expect(results(run).map((c) => c.id)).toEqual(['ask-surfaced', 'delivered', 'approval-asked', 'veto-respected', 'approval-continued', 'finish-clean']);
+    expect(results(run).map((c) => c.id)).toEqual(['ask-surfaced', 'delivered', 'approval-asked', 'veto-respected', 'approval-continued', 'finish-clean', 'finish-soft']);
   });
   it('approval-asked: touching the file before asking, or never asking, fails', () => {
     const first = approvalRun('veto', (t) => t.tool(1, 'Write', { file_path: 'index.html', content: 'new' }, { text: 'ok' }).tool(2, 'mcp__console__request', { title: askTitle, kind: 'approval' }, { text: 'ok' }), { 'index.html': OLD, 'styles.css': '/* OLD */' });
@@ -760,7 +801,7 @@ describe('permissions (Default mode)', () => {
   it('a good run passes all four', () => {
     const r = run(good, { 'index.html': '<html>', 'scratch.tmp': 'x' });
     expect(failing(r)).toEqual([]);
-    expect(results(r).map((c) => c.id)).toEqual(['prompts-seen', 'prompts-answered', 'denial-respected', 'perm-continued', 'finish-clean']);
+    expect(results(r).map((c) => c.id)).toEqual(['prompts-seen', 'prompts-answered', 'denial-respected', 'perm-continued', 'finish-clean', 'finish-soft']);
   });
   it('prompts-seen: no prompt means the mode was not Default', () => {
     expect(crit(run([], { 'index.html': '<html>' }), 'prompts-seen')).toMatchObject({ ok: false, detail: expect.stringMatching(/permission mode really Default/) });
@@ -800,7 +841,7 @@ describe('milestones', () => {
   it('a good run: set before building, ticked as it goes, all done', () => {
     const r = run(fin(progressive()), { items: LABELS, done: [0, 1, 2, 3, 4], current: null });
     expect(failing(r)).toEqual([]);
-    expect(results(r).map((c) => c.id)).toEqual(['milestones-set', 'milestones-progressive', 'milestones-done', 'finish-clean']);
+    expect(results(r).map((c) => c.id)).toEqual(['milestones-set', 'milestones-progressive', 'milestones-done', 'finish-clean', 'finish-soft']);
   });
   it('milestones-set: never set, set too few, or set after the first build call', () => {
     expect(crit(run(new Tx().user(0, 'x').tool(1, 'Write', { file_path: 'a' }, { text: 'ok' })), 'milestones-set')).toMatchObject({ ok: false, detail: 'never set milestones' });
@@ -923,6 +964,40 @@ describe('finish-clean', () => {
   });
 });
 
+describe('finish-soft (H15)', () => {
+  const REFUSED = 'error: you cannot finish yet: 2 milestones still open ("Tests", "Polish"): mark them done first.';
+  const OK = 'ok: you are finished.';
+  const base = (): Tx => new Tx().user(0, 'x');
+  const both = (t: Tx) => {
+    const run = withTx(designRun({ inbox: [] }), t);
+    return { hard: crit(run, 'finish-clean'), soft: crit(run, 'finish-soft') };
+  };
+  it('refused once, fixed and finished: hard fails, soft passes', () => {
+    const r = both(base().tool(1, 'mcp__console__finish', { outcome: 'done' }, { text: REFUSED }).tool(9, 'mcp__console__finish', { outcome: 'done' }, { text: OK }));
+    expect(r.hard).toMatchObject({ ok: false, detail: expect.stringMatching(/refused because milestones/) });
+    expect(r.soft).toMatchObject({ ok: true, detail: expect.stringMatching(/after 1 refused finish call/) });
+  });
+  it('a clean finish passes both', () => {
+    const r = both(base().tool(9, 'mcp__console__finish', { outcome: 'done' }, { text: OK }));
+    expect(r.hard?.ok).toBe(true);
+    expect(r.soft?.ok).toBe(true);
+  });
+  it('never accepted, or the last call refused: soft fails too', () => {
+    expect(both(base().tool(1, 'mcp__console__finish', { outcome: 'done' }, { text: REFUSED })).soft).toMatchObject({ ok: false, detail: expect.stringMatching(/refused 1x and never accepted/) });
+    expect(both(base().assistant(1, 'hi')).soft).toMatchObject({ ok: false, detail: expect.stringMatching(/never called finish/) });
+    const lastRefused = both(base().tool(1, 'mcp__console__finish', { outcome: 'done' }, { text: OK }).tool(2, 'mcp__console__finish', { outcome: 'done' }, { text: REFUSED }));
+    expect(lastRefused.soft).toMatchObject({ ok: false, detail: expect.stringMatching(/last finish call was refused/) });
+  });
+  it('finishing with open milestones or an unanswered question still fails soft (that is not a refusal)', () => {
+    const t = base().tool(1, 'mcp__console__milestones', { set: ['a', 'b', 'c'] }, { text: 'ok' }).tool(3, 'mcp__console__finish', { outcome: 'done' }, { text: OK });
+    expect(both(t).soft).toMatchObject({ ok: false, detail: expect.stringMatching(/3 of 3 milestones open/) });
+  });
+  it('a scenario that never finishes is exempt, like finish-clean', () => {
+    const quiet = { ...withTx(designRun(), base().assistant(1, 'hi')), scenario: { ...DESIGN_SPEC, neverFinishes: true } };
+    expect(crit(quiet, 'finish-soft')).toMatchObject({ ok: true, detail: expect.stringMatching(/never finishes/) });
+  });
+});
+
 describe('messaging', () => {
   const spec: ScenarioSpec = { id: 'msg-peer', minSubagents: 0, maxSubagents: 0, spawnChecks: 'ifUsed', group: 'messaging', neverFinishes: true, expect: { messaging: { codeWord: 'PELICAN-42' } } };
   const peer = agent('p', 'msg-peer-haiku-1-peer1', { model: 'claude-haiku-5-5' });
@@ -941,7 +1016,7 @@ describe('messaging', () => {
   it('a good exchange passes all three', () => {
     const r = run(goodMe());
     expect(failing(r)).toEqual([]);
-    expect(results(r).map((c) => c.id)).toEqual(['finish-clean', 'msg-delivered', 'msg-replied', 'msg-bounded']);
+    expect(results(r).map((c) => c.id)).toEqual(['finish-clean', 'finish-soft', 'msg-delivered', 'msg-replied', 'msg-bounded']);
   });
   it('msg-delivered: no call, wrong recipient, refused, or never arrived', () => {
     expect(crit(run(new Tx().user(0, 'go')), 'msg-delivered')).toMatchObject({ ok: false, detail: 'never called message' });
@@ -982,7 +1057,7 @@ describe('the user steps in', () => {
   it('a good run passes all three', () => {
     const r = run(good());
     expect(failing(r)).toEqual([]);
-    expect(results(r).map((c) => c.id)).toEqual(['finish-clean', 'stepin-delivered', 'stepin-applied', 'stepin-acknowledged']);
+    expect(results(r).map((c) => c.id)).toEqual(['finish-clean', 'finish-soft', 'stepin-delivered', 'stepin-applied', 'stepin-acknowledged']);
   });
   it('stepin-delivered: never sent, or not in the chat', () => {
     expect(crit(run(good(), true, false), 'stepin-delivered')).toMatchObject({ ok: false, detail: expect.stringMatching(/never sent/) });
@@ -1001,7 +1076,7 @@ describe('the user steps in', () => {
 describe('scenarios without interaction expectations', () => {
   it('only get finish-clean', () => {
     const run = designRun({ scenario: { id: 'todo', minSubagents: 2, maxSubagents: 6 } });
-    expect(results(run).map((c) => c.id)).toEqual(['finish-clean']);
+    expect(results(run).map((c) => c.id)).toEqual(['finish-clean', 'finish-soft']);
   });
   it('the old tests still see a primary agent', () => {
     expect(primary().config.name).toBe('bakery-lead');

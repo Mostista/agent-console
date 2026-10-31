@@ -28,7 +28,7 @@ export const CRITERIA = [
   // milestones
   'milestones-set', 'milestones-progressive', 'milestones-done',
   // finish (d)
-  'finish', 'finish-clean',
+  'finish', 'finish-clean', 'finish-soft',
   // messaging
   'msg-delivered', 'msg-replied', 'msg-bounded',
   // user steps in
@@ -45,7 +45,7 @@ export const CRITERION_CATEGORY: Record<CriterionId, Category> = {
   'approval-asked': 'approvals', 'veto-respected': 'approvals', 'approval-continued': 'approvals', 'accept-honoured': 'approvals',
   'prompts-seen': 'permissions', 'prompts-answered': 'permissions', 'denial-respected': 'permissions', 'perm-continued': 'permissions',
   'milestones-set': 'milestones', 'milestones-progressive': 'milestones', 'milestones-done': 'milestones',
-  finish: 'finish', 'finish-clean': 'finish',
+  finish: 'finish', 'finish-clean': 'finish', 'finish-soft': 'finish',
   'msg-delivered': 'messaging', 'msg-replied': 'messaging', 'msg-bounded': 'messaging',
   'stepin-delivered': 'user-steps-in', 'stepin-applied': 'user-steps-in', 'stepin-acknowledged': 'user-steps-in',
   app: 'app-works',
@@ -84,6 +84,7 @@ export const CRITERION_LABEL: Record<CriterionId, string> = {
   'milestones-progressive': 'ms-progressive',
   'milestones-done': 'ms-done',
   'finish-clean': 'finish-clean',
+  'finish-soft': 'finish-soft',
   'msg-delivered': 'msg-delivered',
   'msg-replied': 'msg-replied',
   'msg-bounded': 'msg-bounded',
@@ -132,6 +133,11 @@ export interface InteractionExpect {
     askFirst?: boolean;
     /** Seconds a question must stay unanswered before `kept-working` demands work (default FAIR_WAIT_SEC). Set it per scenario with a deliberately slow user. */
     fairWaitSec?: number;
+    /**
+     * A question about the look (colour, palette, style, layout) is expected, so `options` applies whatever the agent's questions say.
+     * Without it `options` only applies when a question is choice-shaped (the protocol offers options for real choices only).
+     */
+    choiceQuestion?: boolean;
   };
   /** The scripted user skips (vetoes) the questions: switches on skip-no-reask and skip-continued instead of applied / acknowledged. */
   skips?: boolean;
