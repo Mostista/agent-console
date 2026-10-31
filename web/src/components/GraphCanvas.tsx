@@ -16,7 +16,7 @@ import {
 import '@xyflow/react/dist/base.css';
 import '../styles/graph-edges.css';
 import { useShallow } from 'zustand/react/shallow';
-import { isBusy, present } from '../lib/agentView';
+import { isBusy, present, reportsLabel } from '../lib/agentView';
 import { formatTokens, shortModel } from '../lib/format';
 import { resetPositions, savePosition } from '../lib/graphApi';
 import { hasBlockingPending } from '../lib/inbox';
@@ -144,7 +144,7 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
           used {formatTokens(agent.status.tokensUsedTotal)} tok
         </div>
       </div>
-      <div className="n-status">
+      <div className="n-status" title={reportsLabel(agent) || undefined}>
         {paused ? <Icon name="pause" className="pause-glyph" /> : <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />}
         <span className={`st${p.tone === 'error' ? ' bad' : ''}`}>{p.label}</span>
         {p.detail && <span className="n-detail">· {p.detail}</span>}
