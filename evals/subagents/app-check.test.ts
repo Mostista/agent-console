@@ -166,12 +166,12 @@ describe('the word rule (H13), without a browser', () => {
     expect(labelWords('<img alt="A cart by the sea" src=x><a aria-label=\'Follow us\'>i</a><img ALT="">')).toBe(7);
     expect(labelWords('<p>nothing</p>')).toBe(0);
   });
-  it('the cafe-late page with 46 words passes at 35 and still fails the default 60; bakery and portfolio keep 60', () => {
+  it('the cafe-late page with 46 words passes at 35 and still fails the default 60; bakery keeps 60, portfolio needs 40 (H10)', () => {
     expect(reassessRealContent(outcome(46), 35)).toMatchObject({ ok: true, detail: expect.stringMatching(/passed/) });
     expect(reassessRealContent(outcome(46), 35).steps[1]).toEqual({ name: 'has real content', ok: true, detail: '46 words' });
     expect(reassessRealContent(outcome(46), 60)).toEqual(outcome(46)); // unchanged
     expect(scenarioById('bakery')?.minWords).toBeUndefined();
-    expect(scenarioById('portfolio')?.minWords).toBeUndefined();
+    expect(scenarioById('portfolio')?.minWords).toBe(40);
     expect(scenarioById('cafe-late')?.minWords).toBe(35);
   });
   it('rescoring counts the labels of the stored page, and leaves other failures and passing outcomes alone', () => {

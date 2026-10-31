@@ -147,6 +147,8 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     prompt: `Make a personal portfolio page for me in this folder: ${FILES}.`,
     interact: landingInteraction,
     expect: { questions: { min: 1, max: 3 } },
+    // The user gives a name, a role, a tagline, three projects, skills and an email: a complete page with that data is about 50 to 60 words (round 5 H10).
+    minWords: 40,
     user: {
       delaySec: 4,
       // Title only, by meaning, narrow topics first; real options are picked for look-and-feel choices, everything else is answered in words with a token.

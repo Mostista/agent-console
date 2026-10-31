@@ -13,6 +13,7 @@ import {
   scoreRun,
 } from './score.js';
 import { LONG_TASK, SPEC, Tx, agent, goodRun } from './testkit.js';
+import { FINISH_ACCEPTED, closedMilestonesOf } from './tx.js';
 import type { CriterionId, RunData } from './types.js';
 
 const failing = (run: RunData): CriterionId[] => scoreRun(run).criteria.filter((c) => !c.ok).map((c) => c.id);
@@ -452,6 +453,55 @@ describe('helpers', () => {
     expect(isRefused(mk(true, 'error: at most 6 subagents'), SPAWN_OK)).toBe(true);
     expect(isRefused(mk(false, 'ok'), FINISH_OK)).toBe(true);
     expect(isRefused(undefined, FINISH_OK)).toBe(false);
+  });
+
+  it('H7: FINISH_ACCEPTED takes the "Marked ... done." prefix, the finish metric counts what it closed', () => {
+    const mk = (preview: string) => ({ kind: 'tool_result' as const, seq: 1, ts: '', toolUseId: 'x', ok: true, preview, fullLength: 1, durationMs: 1 });
+    // the replies quoted in docs/evals/round5.md
+    for (const reply of [
+      'Marked the last milestone done. ok: you are finished. Reply with one short closing line.',
+      'Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.',
+      'ok: you are finished.',
+    ]) {
+      expect(FINISH_ACCEPTED.test(reply)).toBe(true);
+      expect(isRefused(mk(reply), FINISH_ACCEPTED)).toBe(false);
+      expect(isRefused(mk(reply), FINISH_OK)).toBe(false);
+    }
+    expect(FINISH_OK).toBe(FINISH_ACCEPTED);
+    for (const reply of ['error: you cannot finish yet: 2 milestones still open ("a", "b"): mark them done first.', 'Marked the last milestone done. error: you cannot finish yet: 1 subagent is still running.', 'okay then']) {
+      expect(isRefused(mk(reply), FINISH_ACCEPTED)).toBe(true);
+    }
+    expect(closedMilestonesOf('Marked the last milestone done. ok: you are finished.')).toBe(1);
+    expect(closedMilestonesOf('Marked 2 open milestones done. ok: you are finished.')).toBe(2);
+    expect(closedMilestonesOf('Marked 3 open milestones done. ok: you are finished.')).toBe(3);
+    expect(closedMilestonesOf('ok: you are finished.')).toBe(0);
+    expect(closedMilestonesOf('Marked 2 open milestones done. error: x')).toBe(0);
+  });
+
+  it('H7: the tip-1 transcript (finish at 39.1 s closing the last milestone) is an accepted finish: finish passes, 0 refusals, 1 milestone closed', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'Build a todo app')
+      .tool(1, 'mcp__console__spawn', { name: 'markup', task: LONG_TASK, model: 'haiku' }, { text: 'Started markup. Its result will arrive as a message "[result from markup]".' })
+      .tool(2, 'mcp__console__spawn', { name: 'logic', task: LONG_TASK, model: 'sonnet' }, { text: 'Started logic. Its result will arrive as a message "[result from logic]".' })
+      .user(20, '[result from markup]\nindex.html and styles.css written.')
+      .user(30, '[result from logic]\napp.js written and checked.')
+      .tool(39.1, 'mcp__console__finish', { outcome: 'Todo app built' }, { text: 'Marked the last milestone done. ok: you are finished. Reply with one short closing line.' })
+      .assistant(40, 'The todo app is ready in index.html.')
+      .turnEnd(40, 'The todo app is ready in index.html.').items;
+    expect(failing(run)).toEqual([]);
+    const m = scoreRun(run).metrics;
+    expect(m).toMatchObject({ finishCalls: 1, refusedFinishes: 0, finishClosedMilestones: 1 });
+  });
+
+  it('H6: refusedFinishesQuestion counts finishes refused for an open question, whatever else the refusal names', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__finish', { outcome: 'x' }, { text: 'error: you cannot finish yet: your question "Cart name and what you sell?" is still unanswered: end your turn and wait for the reply.' })
+      .tool(2, 'mcp__console__finish', { outcome: 'x' }, { text: 'error: you cannot finish yet: 2 milestones still open ("Review", "Report"): mark them done first.' })
+      .tool(3, 'mcp__console__finish', { outcome: 'x' }, { text: 'ok: you are finished.' }).items;
+    expect(scoreRun(run).metrics).toMatchObject({ refusedFinishes: 2, refusedFinishesQuestion: 1, finishClosedMilestones: 0 });
   });
 
   it('detects questions but not long reports', () => {
