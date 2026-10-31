@@ -380,3 +380,10 @@ The lead resolves entries and updates the mockup.
 - What I did meanwhile (closest mockup pattern): in the Milestones tab the box is the mockup's round box but hollow with a dashed --muted ring and a muted check, the row text and the right-hand label ("closed at finish") are --muted, and the row's hover title reads "closed at finish, not ticked by the agent". On a node's bar the segment is a 1px --success outline instead of a fill (the look the reduced-motion "current" segment already uses). The count still reads n/n. The completion report popover adds a "Closed at finish" list of those titles when there are any.
 - Options I see: a different glyph (a dash or a clock) instead of the muted check; a warning tint instead of muted; showing the list on the node's tooltip too.
 - Status: open
+
+### Reported and retired workers
+- Phase / file: phase 5 part 1 (docs/workers-spec.md) / lib/agentView.ts, lib/shelfLogic.ts, CompletedShelf.tsx, GraphCanvas.tsx, AgentPanel.tsx
+- What the mockup doesn't cover: how a persistent worker that delivered a report and sits idle looks, where its report count shows, and how a worker retired by its parent differs from a finished agent on the shelf.
+- What I did meanwhile (closest mockup pattern): the status reads "Reported" with the idle (grey) dot, same as "Idle", nothing new on the card face. The count ("1 report", "3 reports") is the hover title of the node's status row and sits in the panel header's status line ("Reported - 2 reports"), also while a follow-up is running. A shelf card of a worker shows "retired by <parent>" where finished agents show "12 min ago - 180k tok"; its hover title keeps the date ("Retired 31 Oct 2026, 01:47"). The popover is unchanged (it already says "Subagent of <parent>").
+- Options I see: a small count chip on the node instead of a tooltip; "retired by <parent> - 12 min ago" on the card; a distinct icon instead of the check on retired cards.
+- Status: open

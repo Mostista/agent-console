@@ -94,4 +94,8 @@ export interface AgentSummary {
   status: AgentStatus;
   /** Set when the agent finished: it sits on the Completed shelf instead of the graph. Null or missing: active (phase 4). */
   finished?: FinishedInfo | null;
+  /** A worker (spawnedBy set) that has delivered at least one result and is idle awaiting follow-ups (docs/workers-spec.md). Missing: false. */
+  reported?: boolean;
+  /** Results a worker has delivered to its parent so far. Missing: 0. */
+  reports?: number;
 }
