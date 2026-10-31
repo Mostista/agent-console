@@ -101,7 +101,9 @@ describe('console-mcp tools', () => {
     expect(JSON.stringify(TOOLS).length).toBeLessThan(1700);
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
-    expect(JSON.stringify(finish).length).toBeLessThan(230);
+    // (was 230; the outcome's "1-2 short sentences" hint adds about 37 characters, round 5: 3 Sonnet runs sent unparseable JSON for a long outcome.)
+    expect(JSON.stringify(finish).length).toBeLessThan(265);
+    expect((finish.inputSchema.properties as Record<string, { description?: string }>).outcome!.description).toBe('1-2 short sentences');
   });
 
   it('sends each call to its endpoint with the agent id and token, and returns the short reply', async () => {

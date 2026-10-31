@@ -130,6 +130,11 @@
 .mbar i.d {
   background: var(--success);
 }
+.mbar i.d.x {
+  /* closed by finish, not ticked by the agent: an outline instead of a fill (not in the mockup, see DESIGN-QUESTIONS.md) */
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--success);
+}
 .mbar i.c {
   background: var(--success);
   opacity: 0.55;
@@ -1095,6 +1100,15 @@
   background: var(--success);
   border-color: var(--success);
   color: var(--bg);
+}
+.ms li.d.x .box {
+  /* closed by finish, not ticked by the agent: a hollow dashed ring with a muted check (not in the mockup, see DESIGN-QUESTIONS.md) */
+  background: transparent;
+  border: 1px dashed var(--muted);
+  color: var(--muted);
+}
+.ms li.d.x {
+  color: var(--muted);
 }
 .ms li.c .box {
   border-color: var(--success);
