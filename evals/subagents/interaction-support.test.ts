@@ -7,7 +7,7 @@ import { readWorkFiles, writeSetup } from './files.js';
 import { PhaseTimer, combinePhase } from './follow.js';
 import { groupByMode, planJobs } from './plan.js';
 import { SCENARIOS, scenarioById, scenarioCategories, scenariosInCategories } from './registry.js';
-import { aggregate, describeUserAction, renderSummary, renderTable, sections, totalsByOrchestrator } from './report.js';
+import { aggregate, describeUserAction, isGuardCaught, renderSummary, renderTable, sections, totalsByOrchestrator } from './report.js';
 import { timeoutMsFor } from './run.js';
 import { scoreRun } from './score.js';
 import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type RunResult } from './types.js';
@@ -247,6 +247,40 @@ describe('report with categories', () => {
     const finishTable = sections(rows).find((s) => s.title === 'finish');
     expect(finishTable?.header).toEqual(expect.arrayContaining(['finish-clean', 'finish-soft']));
     expect(renderTable(rows)).toMatch(/ALL\s+ALL soft/);
+  });
+  it('H6: guard-caught counts the runs where a finish was refused for an open question and the run still ended clean', () => {
+    const QUESTION = 'error: you cannot finish yet: your question "Cart name and what you sell?" is still unanswered: end your turn and wait for the reply.';
+    const MILESTONES = 'error: you cannot finish yet: 2 milestones still open ("a", "b"): mark them done first.';
+    // a refused finish (with the given reply) is inserted before the run's accepted finish
+    const refusedWith = (text: string, keepAccepted = true) => (d: ReturnType<typeof designRun>) => {
+      d.transcripts.o = (d.transcripts.o ?? []).flatMap((i) =>
+        i.kind === 'tool_call' && /finish$/.test(i.name)
+          ? [
+              { ...i, toolUseId: 'refused-1', seq: i.seq - 0.5 },
+              { kind: 'tool_result' as const, seq: i.seq - 0.4, ts: i.ts, toolUseId: 'refused-1', ok: false, preview: text, fullLength: text.length, durationMs: 5 },
+              ...(keepAccepted ? [i] : []),
+            ]
+          : [i],
+      );
+    };
+    const clean = result('cafe-late', 'claude-sonnet-5-5', 1, 'core');
+    const caught = result('cafe-late', 'claude-sonnet-5-5', 2, 'core', refusedWith(QUESTION));
+    const bounced = result('cafe-late', 'claude-sonnet-5-5', 3, 'core', refusedWith(MILESTONES)); // refused for milestones, not a question
+    const lost = result('cafe-late', 'claude-sonnet-5-5', 4, 'core', refusedWith(QUESTION, false)); // refused and never accepted: not clean
+    expect(caught.score?.metrics.refusedFinishesQuestion).toBe(1);
+    expect(bounced.score?.metrics.refusedFinishesQuestion).toBe(0);
+    expect([clean, caught, bounced, lost].map(isGuardCaught)).toEqual([false, true, false, false]);
+    expect(isGuardCaught({ ...clean, score: null })).toBe(false);
+    const rows = aggregate([clean, caught, bounced, lost]);
+    expect(rows[0]).toMatchObject({ scored: 4, guardCaught: 1 });
+    expect(totalsByOrchestrator(rows)[0]).toMatchObject({ scenario: 'ALL', guardCaught: 1 });
+    const overview = sections(rows).find((s) => s.title.startsWith('overview'));
+    const col = overview?.header.indexOf('guard-caught') ?? -1;
+    expect(col).toBeGreaterThan(0);
+    expect(overview?.body[0]?.[col]).toBe('1');
+    expect(renderTable(rows)).toMatch(/ALL soft\s+guard-caught/);
+    const md = renderSummary([clean, caught, bounced, lost], { startedAt: 'a', endedAt: 'b', variant: null, orchestrators: ['claude-sonnet-5-5'], scenarios: ['cafe-late'], runsPerCell: 4, fake: false });
+    expect(md).toMatch(/guard-caught = runs in which a finish was refused for an open question and the run still ended clean/);
   });
   it('one table per category that applied, then the overview', () => {
     const titles = sections(aggregate(results)).map((s) => s.title);

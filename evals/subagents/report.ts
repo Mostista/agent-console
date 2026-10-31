@@ -25,6 +25,8 @@ export interface GroupRow {
   allPass: number;
   /** Runs where every applicable criterion passed once `finish-clean` (hard: no refused finish at all) is read soft: the run ended finished and clean (`finish-soft`). */
   allPassSoft: number;
+  /** Runs in which a `finish` was refused for an open question and the run still ended clean (`finish-soft`): the guard caught a premature finish (round 5 H6). */
+  guardCaught: number;
   avgTokens: number;
   avgWallMs: number;
   avgTurns: number;
@@ -41,6 +43,13 @@ export function shortModel(id: string): string {
 
 /** The orchestrator column: the short model, "(plain)" appended for a no-console run. */
 export const orchLabel = (id: string, plain: boolean | undefined): string => `${shortModel(id)}${plain ? ' (plain)' : ''}`;
+
+/** Whether the guard caught this run: a `finish` was refused for an open question, and the run still ended finished and clean (`finish-soft` passed). */
+export function isGuardCaught(r: RunResult): boolean {
+  const score = r.score;
+  if (!score || (score.metrics.refusedFinishesQuestion ?? 0) === 0) return false;
+  return score.criteria.some((c) => c.id === 'finish-soft' && c.ok);
+}
 
 const avg = (xs: number[]): number => (xs.length === 0 ? 0 : xs.reduce((a, b) => a + b, 0) / xs.length);
 
@@ -76,6 +85,7 @@ export function aggregate(results: readonly RunResult[]): GroupRow[] {
       scored: scored.length,
       allPass: scored.filter((r) => r.score?.pass).length,
       allPassSoft: scored.filter((r) => (r.score?.criteria ?? []).every((c) => c.ok || c.id === 'finish-clean')).length,
+      guardCaught: scored.filter(isGuardCaught).length,
       avgTokens: avg(scored.map((r) => r.score?.metrics.tokensTotal ?? 0)),
       avgWallMs: avg(scored.map((r) => r.score?.metrics.wallMs ?? 0)),
       avgTurns: avg(scored.map((r) => r.score?.metrics.turnsTotal ?? 0)),
@@ -120,6 +130,7 @@ export function totalsByOrchestrator(rows: readonly GroupRow[]): GroupRow[] {
         scored,
         allPass: list.reduce((n, r) => n + r.allPass, 0),
         allPassSoft: list.reduce((n, r) => n + r.allPassSoft, 0),
+        guardCaught: list.reduce((n, r) => n + r.guardCaught, 0),
         avgTokens: weighted((r) => r.avgTokens),
         avgWallMs: weighted((r) => r.avgWallMs),
         avgTurns: weighted((r) => r.avgTurns),
@@ -175,6 +186,7 @@ function overviewSection(rows: readonly GroupRow[]): Section {
     runsCell(r),
     cell(r.allPass, r.scored),
     cell(r.allPassSoft, r.scored),
+    String(r.guardCaught),
     r.scored === 0 ? '-' : r.avgQuestions.toFixed(1),
     r.scored === 0 ? '-' : r.avgPrompts.toFixed(1),
     r.scored === 0 ? '-' : r.avgSubagents.toFixed(1),
@@ -183,7 +195,7 @@ function overviewSection(rows: readonly GroupRow[]): Section {
   ];
   return {
     title: 'overview (ALL = every applicable criterion passed)',
-    header: ['scenario', 'orch', 'runs', 'ALL', 'ALL soft', 'asks', 'prompts', 'subs', 'tokens', 'time'],
+    header: ['scenario', 'orch', 'runs', 'ALL', 'ALL soft', 'guard-caught', 'asks', 'prompts', 'subs', 'tokens', 'time'],
     body: [...rows.map(cellsOf), ...totalsByOrchestrator(rows).map(cellsOf)],
   };
 }
@@ -247,7 +259,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   out.push(`- protocol variant: ${meta.variant ?? 'default (server wording)'}`);
   if (meta.plain) out.push('- PLAIN: the orchestrator is a bare claude process (no console MCP, no protocol note, no chat-question cards); the simulated user answers questions in chat. Only app-works, finish-soft (the last turn ended with the task done), tokens, time and questions are scored; every console criterion is n/a.');
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
-  out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
+  out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). guard-caught = runs in which a finish was refused for an open question and the run still ended clean (the guard doing its job; these are the runs finish-clean fails and ALL soft forgives). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
   for (const s of sections(rows)) out.push(mdTable(s), '');
   const bad = results.filter((r) => r.error !== undefined || (r.score && !r.score.pass));
   out.push(`## Failures (${bad.length} of ${results.length} runs)`, '');

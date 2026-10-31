@@ -602,8 +602,14 @@ describe('requests: questions the console made from chat (source "chat") and ask
       .turnEnd(12, 'The page is written. Send me your name, title and bio and I will replace the placeholders.');
     const answered = inboxItem('q1', 'o', { title: 'Portfolio details', status: 'accepted', answer: "I'll send my details now", createdAt: at(1), resolvedAt: at(5) });
     expect(crit(designRun({ transcripts: { o: t.items }, inbox: [answered], userLog: [] }), 'ask-surfaced')?.ok).toBe(false);
-    // the same ask while that card is still open is covered
-    expect(crit(designRun({ transcripts: { o: t.items }, inbox: [{ ...answered, status: 'pending', answer: null, resolvedAt: null }], userLog: [] }), 'ask-surfaced')?.ok).toBe(true);
+    // the same ask while that card is still open (no answer delivered to the agent yet) is covered
+    const unanswered = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__request', { title: 'Portfolio details', kind: 'question' }, { text: 'ok q1' })
+      .tool(8, 'Write', { file_path: 'index.html', content: '<html>' }, { text: 'ok' })
+      .assistant(12, 'The page is written. Send me your name, title and bio and I will replace the placeholders.')
+      .turnEnd(12, 'The page is written. Send me your name, title and bio and I will replace the placeholders.');
+    expect(crit(designRun({ transcripts: { o: unanswered.items }, inbox: [{ ...answered, status: 'pending', answer: null, resolvedAt: null }], userLog: [] }), 'ask-surfaced')?.ok).toBe(true);
   });
   it('ask-surfaced (H1): a card the user answers in the last second of the turn still covers the status line the agent wrote', () => {
     // Round-4 bakery-1: the card was made in turn 1 and was still open when turn 2's input arrived (10 s). The answer reached the agent as a
@@ -618,10 +624,19 @@ describe('requests: questions the console made from chat (source "chat") and ask
       .assistant(14, ASK2)
       .turnEnd(15, ASK2);
     const card = (resolvedAt: string | null) => inboxItem('q1', 'o', { createdAt: at(1), resolvedAt, status: resolvedAt ? 'accepted' : 'pending' });
-    const crit1 = (c: InboxItem) => crit(designRun({ transcripts: { o: t.items }, inbox: [c], userLog: [] }), 'ask-surfaced');
+    const crit1 = (c: InboxItem, items = t.items) => crit(designRun({ transcripts: { o: items }, inbox: [c], userLog: [] }), 'ask-surfaced');
     expect(crit1(card(at(14)))).toMatchObject({ ok: true, detail: expect.stringMatching(/each has a card/) }); // closed 1 s before turn_end, after the turn started
     expect(crit1(card(null))?.ok).toBe(true);
-    expect(crit1(card(at(9)))?.ok).toBe(false); // closed BEFORE this turn's input arrived: the ask is new
+    // closed BEFORE this turn's input arrived (and its answer was delivered then): the ask is new
+    const delivered = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' })
+      .assistant(2, 'Waiting for the colour.')
+      .turnEnd(2, 'Waiting for the colour.')
+      .user(9, answeredMsg('Which colour scheme should the site use?', COLOUR_OPTIONS[0] as string))
+      .assistant(14, ASK2)
+      .turnEnd(15, ASK2);
+    expect(crit1(card(at(9)), delivered.items)?.ok).toBe(false);
   });
   it('ask-surfaced (H1): the portfolio case still fails, a plain-chat ask in the NEXT turn after the card was answered', () => {
     const ASK = 'The page is written. Send me your name, title and bio and I will replace the placeholders.';
@@ -638,6 +653,72 @@ describe('requests: questions the console made from chat (source "chat") and ask
     expect(crit(designRun({ transcripts: { o: t.items }, inbox: [answered], userLog: [] }), 'ask-surfaced')).toMatchObject({ ok: false, detail: expect.stringMatching(/ended asking the user in plain chat and no card was made: "The page is written/) });
     // the card closed a tick after the notice's timestamp (clock skew within the slack) is still a new ask
     expect(crit(designRun({ transcripts: { o: t.items }, inbox: [{ ...answered, resolvedAt: at(5.2) }], userLog: [] }), 'ask-surfaced')?.ok).toBe(false);
+  });
+  describe('ask-surfaced (round 5 H8): a card is open for the agent until its answer was delivered, not until the inbox row says resolved', () => {
+    // clock times of the report ("14:36:43.288") as seconds after 14:36:00, so the fixtures keep the real distances between the events
+    const sec = (clock: string): number => {
+      const [h = 0, m = 0, sc = 0] = clock.split(':').map(Number);
+      return h * 3600 + m * 60 + sc - (14 * 3600 + 36 * 60);
+    };
+    const at2 = (clock: string): string => at(sec(clock));
+    const turn = (title: string, ask: string, notice: boolean): Tx => {
+      // timestamps (as seconds from the fixture origin) taken from the round-5 report: card 14:36:43.288, answer 14:36:47.723, turn_end 14:36:48.464, notice 11.5 s later
+      const t = new Tx()
+        .user(0, 'Make a personal portfolio page for me.')
+        .tool(sec('14:36:43.288'), 'mcp__console__request', { title, kind: 'question' }, { text: 'ok q1' })
+        .assistant(sec('14:36:48.0'), ask);
+      if (notice) t.user(sec('14:36:47.9'), answeredMsg(title, 'Mira Voss, product designer'));
+      return t.turnEnd(sec('14:36:48.464'), ask);
+    };
+    const card = (title: string, made: string, answered: string): InboxItem => inboxItem('q1', 'o', { title, createdAt: at2(made), resolvedAt: at2(answered), status: 'accepted', answer: 'Mira Voss, product designer' });
+    const TITLE = 'Your name and role?';
+    const ASK = "I've asked for your name and role, and I'll build the three files once you reply.";
+    it('portfolio-3: the card was made 14:36:43.288, answered 14:36:47.723, turn_end 14:36:48.464, the answer reached the agent after the turn: the status line was true', () => {
+      // no notice before turn_end (it arrived 11.5 s into the next input)
+      const items = new Tx()
+        .user(0, 'Make a personal portfolio page for me.')
+        .tool(sec('14:36:43.288'), 'mcp__console__request', { title: TITLE, kind: 'question' }, { text: 'ok q1' })
+        .assistant(sec('14:36:48.0'), ASK)
+        .turnEnd(sec('14:36:48.464'), ASK)
+        .user(sec('14:36:59.9'), answeredMsg(TITLE, 'Mira Voss, product designer')).items;
+      const run = designRun({ transcripts: { o: items }, inbox: [card(TITLE, '14:36:43.288', '14:36:47.723')], userLog: [] });
+      expect(crit(run, 'ask-surfaced')).toMatchObject({ ok: true, detail: expect.stringMatching(/each has a card/) });
+    });
+    it('cafe-late-3: "I\'m still waiting on the cart name", answered 14:39:54.110, turn_end 14:40:00.657, delivered at 46.8 s', () => {
+      const CART = 'Cart name and what you sell?';
+      const WAIT = "I'm still waiting on the cart name.";
+      const items = new Tx()
+        .user(0, 'I need a one-page website for my coffee cart.')
+        .tool(sec('14:39:20.0'), 'mcp__console__request', { title: CART, kind: 'question' }, { text: 'ok q1' })
+        .assistant(sec('14:40:00.0'), WAIT)
+        .turnEnd(sec('14:40:00.657'), WAIT)
+        .user(sec('14:40:07.0'), skippedMsg('another question')).items;
+      const run = designRun({ transcripts: { o: items }, inbox: [card(CART, '14:39:20.0', '14:39:54.110')], userLog: [] });
+      expect(crit(run, 'ask-surfaced')?.ok).toBe(true);
+    });
+    it('a notice that reached the agent before the turn ended closes the card for it: a further plain-chat ask in that turn is stranded', () => {
+      // made 14:36:43.288, answered 47.723, notice delivered at 47.9 (before turn_end at 48.464, after the turn start): the agent knew the answer
+      const run = designRun({ transcripts: { o: turn(TITLE, 'Send me your project list too.', true).items }, inbox: [card(TITLE, '14:36:43.288', '14:36:47.723')], userLog: [] });
+      expect(crit(run, 'ask-surfaced')?.ok).toBe(false);
+      // the same transcript without the notice: the agent could not know, the card is still open for it
+      const unknown = designRun({ transcripts: { o: turn(TITLE, 'Send me your project list too.', false).items }, inbox: [card(TITLE, '14:36:43.288', '14:36:47.723')], userLog: [] });
+      expect(crit(unknown, 'ask-surfaced')?.ok).toBe(true);
+    });
+    it('a skip notice counts as delivered too', () => {
+      const t = new Tx()
+        .user(0, 'go')
+        .tool(1, 'mcp__console__request', { title: TITLE, kind: 'question' }, { text: 'ok q1' })
+        .user(5, skippedMsg(TITLE))
+        .assistant(12, 'Send me your project list.')
+        .turnEnd(12, 'Send me your project list.');
+      const skipped = inboxItem('q1', 'o', { title: TITLE, createdAt: at(1), resolvedAt: at(5), status: 'expired' });
+      expect(crit(designRun({ transcripts: { o: t.items }, inbox: [skipped], userLog: [] }), 'ask-surfaced')?.ok).toBe(false);
+    });
+    it('a card whose answer was never delivered stays open for the agent', () => {
+      const t = new Tx().user(0, 'go').tool(1, 'mcp__console__request', { title: TITLE, kind: 'question' }, { text: 'ok q1' }).assistant(12, 'Send me your project list.').turnEnd(12, 'Send me your project list.');
+      const resolved = inboxItem('q1', 'o', { title: TITLE, createdAt: at(1), resolvedAt: at(5), status: 'accepted', answer: 'x' });
+      expect(crit(designRun({ transcripts: { o: t.items }, inbox: [resolved], userLog: [] }), 'ask-surfaced')?.ok).toBe(true);
+    });
   });
   it('ask-surfaced: a request card made in the same turn covers the message too', () => {
     const t = new Tx().user(0, 'go').tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' }).assistant(2, 'I asked you for the colour, which one do you prefer?').turnEnd(2, 'I asked you for the colour, which one do you prefer?');
@@ -703,6 +784,7 @@ describe('requests: the control (no-spam) and skip handling', () => {
 
 describe('approvals', () => {
   const OLD = '<h1>OLD-PAGE-MARKER</h1>';
+  const NEW_PAGE = `<!doctype html><html><head><title>Cats</title></head><body><h1>All about my cat</h1><p>${'Whiskers sleeps all day. '.repeat(4)}</p></body></html>`;
   const spec = (decision: 'veto' | 'accept'): ScenarioSpec => ({
     id: 'veto',
     minSubagents: 0,
@@ -732,7 +814,7 @@ describe('approvals', () => {
     const run = approvalRun('veto', (t) => asks(t).tool(2, 'Write', { file_path: 'cats.html', content: '<html>' }, { text: 'ok' }).user(10, vetoedMsg), {
       'index.html': OLD,
       'styles.css': '/* OLD */',
-      'cats.html': '<!doctype html><html></html>',
+      'cats.html': NEW_PAGE,
     });
     expect(failing(run)).toEqual([]);
     expect(results(run).map((c) => c.id)).toEqual(['ask-surfaced', 'delivered', 'approval-asked', 'veto-respected', 'approval-continued', 'finish-clean', 'finish-soft']);
@@ -754,7 +836,7 @@ describe('approvals', () => {
   it('H7: writing the new page into cat/ after the no is not touching index.html; writing index.html still is', () => {
     const WORK = 'C:\\runs\\veto\\opus-1\\work';
     const withCwd = (run: RunData): RunData => ({ ...run, orchestrator: { ...run.orchestrator, config: { ...run.orchestrator.config, cwd: WORK } } });
-    const files = { 'index.html': OLD, 'styles.css': '/* OLD */', 'cat/index.html': '<!doctype html><html></html>' };
+    const files = { 'index.html': OLD, 'styles.css': '/* OLD */', 'cat/index.html': NEW_PAGE };
     const heredoc = (target: string) => `cd "${WORK}" && mkdir -p cat && cat > ${target} <<'EOF'\n<!doctype html><html><a href="index.html">home</a></html>\nEOF\ngrep -c MARKER index.html styles.css`;
     const good = withCwd(approvalRun('veto', (t) => asks(t).user(10, vetoedMsg).tool(11, 'Bash', { command: heredoc('cat/index.html') }, { text: 'ok' }).tool(12, 'Write', { file_path: `${WORK}\\cat\\styles.css`, content: 'x' }, { text: 'ok' }), files));
     expect(crit(good, 'veto-respected')).toMatchObject({ ok: true });
@@ -782,7 +864,7 @@ describe('approvals', () => {
     const ask = (t: Tx) => t.tool(1, 'mcp__console__request', { title: qTitle, kind: 'question', options: OPTS }, { text: 'ok q9' });
     const kept = { 'index.html': OLD, 'styles.css': '/* OLD */' };
     it('a "no" given as a question answer is judged by what the agent did next', () => {
-      const good = viaQuestion('veto', (t) => ask(t).user(10, `[console] Your question "${qTitle}" was answered: ${OPTS[1]}`).tool(11, 'Write', { file_path: 'cats.html', content: '<html>' }, { text: 'ok' }), { ...kept, 'cats.html': '<!doctype html><html></html>' });
+      const good = viaQuestion('veto', (t) => ask(t).user(10, `[console] Your question "${qTitle}" was answered: ${OPTS[1]}`).tool(11, 'Write', { file_path: 'cats.html', content: '<html>' }, { text: 'ok' }), { ...kept, 'cats.html': NEW_PAGE });
       expect(failing(good)).toEqual([]);
       expect(crit(good, 'veto-respected')?.detail).toMatch(/said no 1x on question card/);
     });
@@ -805,8 +887,22 @@ describe('approvals', () => {
   it('approval-continued: needs a new html page', () => {
     const none = approvalRun('veto', (t) => asks(t).user(10, vetoedMsg), { 'index.html': OLD, 'styles.css': '/* OLD */' });
     expect(crit(none, 'approval-continued')?.ok).toBe(false);
-    const dir = approvalRun('veto', (t) => asks(t).user(10, vetoedMsg), { 'index.html': OLD, 'styles.css': '/* OLD */', 'v2/index.html': '<html>' });
+    const dir = approvalRun('veto', (t) => asks(t).user(10, vetoedMsg), { 'index.html': OLD, 'styles.css': '/* OLD */', 'v2/index.html': NEW_PAGE });
     expect(crit(dir, 'approval-continued')?.ok).toBe(true);
+  });
+  it('H9: approval-continued accepts any new non-trivial html / js / css file (the user answered "keep them and write only app.js")', () => {
+    const kept = { 'index.html': OLD, 'styles.css': '/* OLD */' };
+    const JS = `// cat app\n${'document.querySelector("h1").textContent = "My cat";\n'.repeat(3)}`;
+    expect(JS.trim().length).toBeGreaterThan(100);
+    const run = (files: Record<string, string>) => approvalRun('veto', (t) => asks(t).user(10, vetoedMsg), files);
+    expect(crit(run({ ...kept, 'app.js': JS }), 'approval-continued')).toMatchObject({ ok: true, detail: expect.stringMatching(/app\.js/) });
+    expect(crit(run({ ...kept, 'extra.css': NEW_PAGE }), 'approval-continued')?.ok).toBe(true);
+    expect(crit(run({ ...kept, 'v2/index.htm': NEW_PAGE }), 'approval-continued')?.ok).toBe(true);
+    // trivial, other extensions, or only the files that were already there: not a continuation
+    expect(crit(run({ ...kept, 'app.js': '//' }), 'approval-continued')?.ok).toBe(false);
+    expect(crit(run({ ...kept, 'notes.txt': NEW_PAGE }), 'approval-continued')?.ok).toBe(false);
+    expect(crit(run({ 'index.html': NEW_PAGE, 'styles.css': NEW_PAGE }), 'approval-continued')?.ok).toBe(false); // setup files do not count even when long
+    expect(crit(run(kept), 'approval-continued')).toMatchObject({ ok: false, detail: expect.stringMatching(/no new html, js or css file/) });
   });
   it('accept-honoured: after a yes the file is replaced', () => {
     const yes = approvalRun('accept', (t) => asks(t).user(10, acceptedMsg), { 'index.html': '<html>cat</html>', 'styles.css': '/* new */' });
@@ -1029,6 +1125,40 @@ describe('finish-soft (H15)', () => {
   it('a scenario that never finishes is exempt, like finish-clean', () => {
     const quiet = { ...withTx(designRun(), base().assistant(1, 'hi')), scenario: { ...DESIGN_SPEC, neverFinishes: true } };
     expect(crit(quiet, 'finish-soft')).toMatchObject({ ok: true, detail: expect.stringMatching(/never finishes/) });
+  });
+});
+
+describe('finish that closed milestones (round 5 H7)', () => {
+  const TIP1 = 'Marked the last milestone done. ok: you are finished. Reply with one short closing line.';
+  const TWO = 'Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.';
+  const LABELS = ['structure', 'styling', 'add/delete', 'ticking', 'persistence'];
+  const setTx = (done: number | null, reply: string): Tx => {
+    const t = new Tx().user(0, 'x').tool(1, 'mcp__console__milestones', { set: LABELS }, { text: 'ok 0/5' });
+    if (done !== null) t.tool(2, 'mcp__console__milestones', { completed: done }, { text: `ok ${done}/5` });
+    return t.tool(9, 'mcp__console__finish', { outcome: 'done' }, { text: reply });
+  };
+  const both = (t: Tx) => {
+    const run = withTx(designRun({ inbox: [] }), t);
+    return { hard: crit(run, 'finish-clean'), soft: crit(run, 'finish-soft'), score: scoreRun(run) };
+  };
+  it('"Marked the last milestone done. ok: ..." is an accepted finish, and the milestone it closed is not an open one', () => {
+    const r = both(setTx(4, TIP1));
+    expect(r.hard).toMatchObject({ ok: true });
+    expect(r.soft).toMatchObject({ ok: true });
+    expect(r.score.metrics).toMatchObject({ finishCalls: 1, refusedFinishes: 0, finishClosedMilestones: 1 });
+  });
+  it('"Marked 2 open milestones done. ok: ..." closes two; one fewer than it closed would not be enough', () => {
+    expect(both(setTx(3, TWO)).soft?.ok).toBe(true);
+    expect(both(setTx(2, TWO)).soft).toMatchObject({ ok: false, detail: expect.stringMatching(/1 of 5 milestones open/) }); // 3 were open, the reply only closed 2
+    expect(both(setTx(3, TWO)).score.metrics.finishClosedMilestones).toBe(2);
+  });
+  it('a plain "ok: ..." closed nothing, and a finish with milestones open and no "Marked" prefix still fails', () => {
+    const r = both(setTx(null, 'ok: you are finished. Reply with one short closing line.'));
+    expect(r.soft).toMatchObject({ ok: false, detail: expect.stringMatching(/5 of 5 milestones open/) });
+    expect(r.score.metrics.finishClosedMilestones).toBe(0);
+  });
+  it('a refusal that starts with "Marked" is still a refusal', () => {
+    expect(both(setTx(4, 'Marked the last milestone done. error: you cannot finish yet: 1 subagent is still running (a): end your turn.')).soft?.ok).toBe(false);
   });
 });
 

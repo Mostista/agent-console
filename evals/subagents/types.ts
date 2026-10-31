@@ -265,6 +265,10 @@ export interface RunMetrics {
   refusedSpawns: number;
   finishCalls: number;
   refusedFinishes: number;
+  /** Refused `finish` calls whose refusal was an open question (the guard doing its job; round 5 H6). Absent in results scored before it existed. */
+  refusedFinishesQuestion?: number;
+  /** Open milestones the accepted `finish` closed itself (`Marked N ... done. ok: ...` replies; round 5 H7). */
+  finishClosedMilestones?: number;
   /** Questions the agents put in the inbox. */
   questions: number;
   /** ... of which came from a `request` call, and which the server made from a chat question (no matching request call). */
