@@ -18,6 +18,7 @@ import { rescoreAndWrite } from './rescore.js';
 import { runOne, type EvalContext } from './run.js';
 import { SCENARIOS, scenarioCategories } from './registry.js';
 import { REPO_ROOT, startServer, type ServerHandle } from './server.js';
+import { renderTokensSummary, tokensAndWrite, type BatchRun } from './tokens-folder.js';
 import type { RunResult } from './types.js';
 
 /** Local time, e.g. 20261031-132338. */
@@ -56,6 +57,24 @@ async function main(): Promise<void> {
       console.log(`[rescore] ${dir}: ${output.results.length} run(s), ${changed} with changed verdicts${output.skipped.length > 0 ? `, ${output.skipped.length} not rescored` : ''}`);
       console.log(`  ${resultsFile}\n  ${summaryFile}`);
     }
+    return;
+  }
+  if (args.tokens.length > 0) {
+    const runs: BatchRun[] = [];
+    for (const dir of args.tokens) {
+      let done: ReturnType<typeof tokensAndWrite>;
+      try {
+        done = tokensAndWrite(path.resolve(dir));
+      } catch (err) {
+        // a folder of a run that is still going has no results.json yet: say so and go on with the others
+        console.error(`[tokens] ${dir}: skipped (${err instanceof Error ? err.message : String(err)})`);
+        continue;
+      }
+      const { batch, jsonFile, mdFile } = done;
+      runs.push(...batch.runs);
+      console.error(`[tokens] ${dir}: ${batch.runs.length} run(s)${batch.skipped.length > 0 ? `, ${batch.skipped.length} without transcripts` : ''}${batch.transcriptOnly.length > 0 ? `, ${batch.transcriptOnly.length} without a CLI log` : ''}\n  ${jsonFile}\n  ${mdFile}`);
+    }
+    console.log(renderTokensSummary(runs, `Token accounting (${args.tokens.length} folder(s))`));
     return;
   }
   const jobs = planJobs(args);
