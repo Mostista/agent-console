@@ -2,7 +2,7 @@ import '../styles/shelf.css';
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { removeAllFinished } from '../lib/agentActions';
-import { finishedAgents, finishFull, removeAllText, shelfMeta, shelfTitle } from '../lib/shelfLogic';
+import { finishedAgents, finishFull, isFinished, removeAllText, retiredBy, shelfCardMeta, shelfTitle } from '../lib/shelfLogic';
 import { useNow } from '../lib/useNow';
 import { useMenu } from '../state/menuStore';
 import { useShelf } from '../state/shelfStore';
@@ -13,13 +13,18 @@ import { Sprite } from './Sprite';
 
 function Item({ id, now }: { id: string; now: number }) {
   const agent = useStore((s) => s.agents[id]);
+  // A worker shelved when its parent finished: the card says who retired it instead of when it finished (the time stays in the tooltip).
+  const by = useStore((s) => {
+    const a = s.agents[id];
+    return isFinished(a) ? retiredBy(a, s.agents) : null;
+  });
   const selected = useShelf((s) => s.report === id);
   const openReport = useShelf((s) => s.openReport);
   const closeReport = useShelf((s) => s.closeReport);
   const openMenu = useMenu((s) => s.openMenu);
   if (!agent?.finished) return null;
   const name = agent.config.name;
-  const meta = shelfMeta(agent.finished, new Date(now));
+  const meta = shelfCardMeta(agent.finished, by, new Date(now));
   const onContext = (e: ReactMouseEvent) => {
     e.preventDefault();
     openMenu({ kind: 'agent', agentId: id, source: 'node', x: e.clientX, y: e.clientY });
@@ -29,7 +34,7 @@ function Item({ id, now }: { id: string; now: number }) {
       type="button"
       className={`fin${selected ? ' selected' : ''}`}
       data-fin={id}
-      aria-label={`${name}, finished ${meta}. Show report`}
+      aria-label={`${name}, ${by === null ? 'finished ' : ''}${meta}. Show report`}
       aria-expanded={selected}
       onClick={() => (selected ? closeReport() : openReport(id))}
       onContextMenu={onContext}
@@ -39,7 +44,7 @@ function Item({ id, now }: { id: string; now: number }) {
         <span className="fin-n" title={name}>
           {name}
         </span>
-        <span className="fin-m" title={`Finished ${finishFull(agent.finished.at)}`}>
+        <span className="fin-m" title={`${by === null ? 'Finished' : 'Retired'} ${finishFull(agent.finished.at)}`}>
           {meta}
         </span>
       </span>
