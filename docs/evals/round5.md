@@ -163,3 +163,14 @@ So the closure is clean for the trailing "Finish"/"Report" kind and misleading f
 ## 6. Files
 
 `C:\agent-console\docs\evals\round5.md`. Scratch (git-ignored): `C:\agent-console\evals\.runs\r5-guard.cjs`, `r5-run.sh`, `r5-all.sh`, `r5-rest.sh`, `r5-agg.cjs`, `r5-tables.cjs`, `r5-dump.cjs`, `r5-rows.json` (per-run criteria and metrics), `r5-ms.txt` (milestone and `finish` timeline per run), `r5-s1.log` to `r5-s7.log`, `r5-h1.log`, `r5-h2.log`.
+
+## 9. Rescored with the H7-H10 fixes (2026-10-31, later the same day)
+
+Same 38 runs, re-judged after the finish-accepted regex (H7), the delivered-notice rule for ask-surfaced (H8), approval-continued accepting any new file (H9) and portfolio `minWords: 40` (H10) were merged. 9 runs changed verdict.
+
+| | runs | ALL | ALL soft | requests | milestones | finish accepted | finish-soft | finish-clean | app | control | approvals | spawn |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Sonnet | 28 | 24 | **27 (96%)** | 152/153 (99%) | 15/15 | 28/28 | 28/28 | 25/28 (3 guard-caught: finish with the late cafe-late card open, refused, recovered) | 26/26 | 3/3 | 6/6 | 5/5 |
+| Haiku | 10 | 8 | 8 (80%) | 40/42 (`options` 3/5: free-text colour question) | 9/9 | 10/10 | 10/10 | 10/10 | 10/10 | 2/2 | n/a | 10/10 |
+
+Remaining Sonnet misses: `few` 16/17 (bakery-3 asked a 4th question) and the three guard bounces, which are the guard doing its job. Step D gate for Sonnet: requests 99%, milestones 100%, finish 100% (accepted and soft), control 100%, spawn 100%: **met at 5 runs per cell on the four request/milestone scenarios; spawn (n=1) and control (n=3) are thin.** Sonnet is frozen as the default orchestrator on this note and tool set.
