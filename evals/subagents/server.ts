@@ -21,6 +21,8 @@ export interface ServerOptions {
   fake: boolean;
   /** Passed to the server as CONSOLE_PROTOCOL_VARIANT_FILE. */
   variantFile?: string;
+  /** Sets CONSOLE_PLAIN_AGENTS=1: every agent is a bare claude process (no console MCP, no protocol note, no chat-question cards). */
+  plain?: boolean;
 }
 
 export interface ServerHandle {
@@ -79,20 +81,28 @@ function killTree(child: ChildProcess): Promise<void> {
   });
 }
 
+/** The environment of the isolated server: ports, data dir, and the two eval-only switches (protocol variant, plain agents) set or cleared. */
+export function serverEnv(opts: Pick<ServerOptions, 'dataDir' | 'port' | 'webPort' | 'variantFile' | 'plain'>, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    CONSOLE_PORT: String(opts.port),
+    CONSOLE_WEB_PORT: String(opts.webPort),
+    CONSOLE_DATA_DIR: opts.dataDir,
+    LOG_LEVEL: base.EVAL_SERVER_LOG_LEVEL ?? 'warn',
+  };
+  if (opts.plain) env.CONSOLE_PLAIN_AGENTS = '1';
+  else delete env.CONSOLE_PLAIN_AGENTS;
+  if (opts.variantFile) env.CONSOLE_PROTOCOL_VARIANT_FILE = path.resolve(opts.variantFile);
+  else delete env.CONSOLE_PROTOCOL_VARIANT_FILE;
+  return env;
+}
+
 export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   assertIsolated(opts);
   fs.mkdirSync(opts.dataDir, { recursive: true });
   fs.mkdirSync(path.dirname(opts.logFile), { recursive: true });
   const entry = opts.fake ? path.join(REPO_ROOT, 'evals', 'subagents', 'fake-server.ts') : path.join(REPO_ROOT, 'server', 'src', 'index.ts');
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    CONSOLE_PORT: String(opts.port),
-    CONSOLE_WEB_PORT: String(opts.webPort),
-    CONSOLE_DATA_DIR: opts.dataDir,
-    LOG_LEVEL: process.env.EVAL_SERVER_LOG_LEVEL ?? 'warn',
-  };
-  if (opts.variantFile) env.CONSOLE_PROTOCOL_VARIANT_FILE = path.resolve(opts.variantFile);
-  else delete env.CONSOLE_PROTOCOL_VARIANT_FILE;
+  const env = serverEnv(opts);
 
   const log = fs.openSync(opts.logFile, 'a');
   const child = spawn(process.execPath, ['--import', tsxLoader(), entry], { cwd: REPO_ROOT, env, stdio: ['ignore', log, log], windowsHide: true });
