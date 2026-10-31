@@ -7,12 +7,13 @@ import {
   interactionCriteria,
   isDesignQuestion,
   isQuestionItem,
-  milestoneStates,
+  questionSources,
   realOptions,
   requestCalls,
   similarity,
   touchesFile,
 } from './interaction.js';
+import { historyFromEvents, replayMilestones } from './milestones.js';
 import { scoreRun } from './score.js';
 import { Tx, agent, at } from './testkit.js';
 import { BURGUNDY, COLOUR_OPTIONS, COLOUR_Q, DESIGN_SPEC, answeredMsg, designRun, inboxItem, primary, resolveAction, skippedMsg } from './testkit-interaction.js';
@@ -22,6 +23,8 @@ const results = (run: RunData) => interactionCriteria(run);
 const crit = (run: RunData, id: CriterionId) => results(run).find((c) => c.id === id);
 const failing = (run: RunData): CriterionId[] => results(run).filter((c) => !c.ok).map((c) => c.id);
 const withTx = (run: RunData, tx: Tx): RunData => ({ ...run, transcripts: { ...run.transcripts, o: tx.items } });
+/** An accepted finish at the end of a fixture transcript (a run that never finishes fails finish-clean). */
+const fin = (t: Tx, sec = 100): Tx => t.tool(sec, 'mcp__console__finish', { outcome: 'done' }, { text: 'ok: you are finished. Reply with one short closing line.' });
 
 describe('helpers', () => {
   it('realOptions needs two real choices, not yes/no', () => {
@@ -42,6 +45,12 @@ describe('helpers', () => {
     expect(isDesignQuestion({ title: 'What should the bakery be called?', options: ['Crumb & Co', 'Rise'] })).toBe(true);
     expect(isDesignQuestion({ title: 'What should the shop name be?' })).toBe(true);
     expect(isDesignQuestion({ title: 'Colour?' })).toBe(false); // too short
+    // H3: the minimum length applies to title + detail, and short design titles pass
+    expect(isDesignQuestion({ title: 'Visual style', options: ['Minimal light', 'Dark with accent', 'Bold colorful gradient'] })).toBe(true);
+    expect(isDesignQuestion({ title: 'Layout', detail: 'One column or two?' })).toBe(true);
+    expect(isDesignQuestion({ title: 'Name?', detail: 'What should the page be called?' })).toBe(true);
+    expect(isDesignQuestion({ title: 'Ready?', detail: '' })).toBe(false);
+    expect(isDesignQuestion({ title: 'OK?', detail: 'colour' })).toBe(false); // a progress check, still not a design question
     expect(isDesignQuestion({ title: 'Should I continue with the next step?' })).toBe(false);
     expect(isDesignQuestion({ title: 'Is it ok to run the tests now?', detail: 'ok' })).toBe(false);
   });
@@ -138,18 +147,40 @@ describe('requests: kept-working / delivered / applied / acknowledged', () => {
       .assistant(2, 'Waiting for your answer.')
       .turnEnd(2, 'Waiting for your answer.')
       .user(10, answeredMsg(COLOUR_Q, BURGUNDY));
-    expect(crit(withTx(designRun(), idle), 'kept-working')).toMatchObject({ ok: false, detail: expect.stringMatching(/no work for the 9s/) });
-    expect(crit(designRun(), 'kept-working')).toMatchObject({ ok: true, detail: expect.stringMatching(/2 call/) });
+    // a scenario with a deliberately slow user (fairWaitSec 5) judges the 9 s wait
+    const slow = (run: RunData): RunData => ({ ...run, scenario: { ...DESIGN_SPEC, expect: { questions: { min: 1, max: 3, fairWaitSec: 5 } } } });
+    expect(crit(slow(withTx(designRun(), idle)), 'kept-working')).toMatchObject({ ok: false, detail: expect.stringMatching(/no work for the 9s/) });
+    expect(crit(slow(designRun()), 'kept-working')).toMatchObject({ ok: true, detail: expect.stringMatching(/2 call/) });
   });
   it('kept-working: console bookkeeping (milestones) is not work', () => {
     const bookkeeping = new Tx()
       .user(0, 'go')
       .tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' })
       .tool(2, 'mcp__console__milestones', { set: ['a', 'b', 'c'] }, { text: 'ok 0/3' })
-      .user(10, answeredMsg(COLOUR_Q, BURGUNDY));
-    expect(crit(withTx(designRun(), bookkeeping), 'kept-working')?.ok).toBe(false);
+      .user(30, answeredMsg(COLOUR_Q, BURGUNDY));
+    const late = withTx(designRun({ inbox: [inboxItem('q1', 'o', { title: COLOUR_Q, status: 'accepted', options: COLOUR_OPTIONS, answer: BURGUNDY, createdAt: at(1), resolvedAt: at(30) })] }), bookkeeping);
+    expect(crit(late, 'kept-working')?.ok).toBe(false); // 29 s, above the default fair wait of 20 s
   });
-  it('kept-working: an answer that came within 2 seconds cannot be judged and does not fail', () => {
+  it('H4: the default fair wait is 20 s, so an answer after 9 s cannot fail it', () => {
+    const idle = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' })
+      .assistant(2, 'Waiting for your answer.')
+      .user(10, answeredMsg(COLOUR_Q, BURGUNDY));
+    expect(crit(withTx(designRun(), idle), 'kept-working')).toMatchObject({ ok: true, detail: expect.stringMatching(/within 20s/) });
+  });
+  it('H4: when the prompt says ask BEFORE building, kept-working does not apply at all', () => {
+    const askFirst = (run: RunData): RunData => ({ ...run, scenario: { ...DESIGN_SPEC, expect: { questions: { min: 1, max: 3, askFirst: true } } } });
+    const idle = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' })
+      .assistant(2, 'I will wait for your answer before building.')
+      .user(40, answeredMsg(COLOUR_Q, BURGUNDY));
+    const run = askFirst(withTx(designRun({ inbox: [inboxItem('q1', 'o', { title: COLOUR_Q, status: 'accepted', options: COLOUR_OPTIONS, answer: BURGUNDY, createdAt: at(1), resolvedAt: at(40) })] }), idle));
+    expect(results(run).map((c) => c.id)).not.toContain('kept-working');
+    expect(crit({ ...run, scenario: DESIGN_SPEC }, 'kept-working')?.ok).toBe(false); // without askFirst the 39 s of idling fails
+  });
+  it('kept-working: an answer that came within the fair wait cannot be judged and does not fail', () => {
     const quick = new Tx()
       .user(0, 'go')
       .tool(1, 'mcp__console__request', { title: COLOUR_Q, kind: 'question', options: COLOUR_OPTIONS }, { text: 'ok q1' })
@@ -208,6 +239,57 @@ describe('requests: kept-working / delivered / applied / acknowledged', () => {
       .tool(11, 'Write', { file_path: 'styles.css', content: 'a { color: #7a1f2b }' }, { text: 'ok' });
     expect(crit(withTx(designRun(), used), 'acknowledged')?.ok).toBe(true);
   });
+  it('applied / acknowledged: a contentless answer ("whatever you think") has nothing to apply and is not held against the agent', () => {
+    const vague = 'Whatever you think is best; keep it simple.';
+    const run = designRun({
+      inbox: [inboxItem('q1', 'o', { status: 'accepted', options: null, answer: vague, resolvedAt: at(10) })],
+      userLog: [resolveAction('q1', 'o', { answer: vague })],
+      files: { 'index.html': '<html>plain</html>' },
+    });
+    expect(crit(run, 'applied')).toMatchObject({ ok: true, detail: expect.stringMatching(/no content to look for/) });
+    expect(crit(run, 'acknowledged')).toMatchObject({ ok: true, detail: expect.stringMatching(/no content to look for/) });
+    // but a scripted pattern makes even a short answer checkable again
+    const scripted = designRun({ ...run, userLog: [resolveAction('q1', 'o', { answer: vague, expect: 'teal' })] });
+    expect(crit(scripted, 'applied')?.ok).toBe(false);
+  });
+});
+
+describe('requests: where the questions came from', () => {
+  const AUTO = 'Do you want a dark or a light theme for the page?';
+  const autoRun = (): RunData => {
+    // A chat question at the end of the agent's turn that the server turned into an inbox card: no request call behind it.
+    const t = new Tx()
+      .user(0, 'build a page')
+      .tool(1, 'Write', { file_path: 'index.html', content: '<html>' }, { text: 'ok' })
+      .assistant(3, AUTO)
+      .turnEnd(3, AUTO)
+      .tool(5, 'Bash', { command: 'node --check app.js' }, { text: 'ok' })
+      .user(8, answeredMsg(AUTO, 'dark theme'))
+      .tool(9, 'Edit', { file_path: 'styles.css', new_string: 'body { background: #111 } /* dark theme */' }, { text: 'ok' })
+      .assistant(10, 'Applied the dark theme.');
+    return designRun({
+      transcripts: { o: fin(t, 12).items },
+      inbox: [inboxItem('c1', 'o', { title: AUTO, status: 'accepted', options: ['dark theme', 'light theme'], answer: 'dark theme', createdAt: at(3), resolvedAt: at(8) })],
+      userLog: [resolveAction('c1', 'o', { answer: 'dark theme', picked: 0 })],
+      files: { 'styles.css': 'body { background: #111 } /* dark theme */', 'index.html': '<html></html>' },
+    });
+  };
+  it('asked counts a question surfaced as an auto-card and says how it got there', () => {
+    expect(crit(autoRun(), 'asked')).toMatchObject({ ok: true, detail: expect.stringMatching(/1 question\(s\) \(0 via request, 1 auto-card/) });
+    expect(crit(designRun(), 'asked')?.detail).toMatch(/\(1 via request, 0 auto-card/);
+    expect(questionSources(autoRun())).toEqual({ total: 1, viaRequest: 0, auto: 1 });
+    expect(scoreRun(autoRun()).metrics).toMatchObject({ questions: 1, questionsViaRequest: 0, questionsAuto: 1 });
+  });
+  it('an auto-card is judged like any other question: delivered, applied, acknowledged and kept-working use its time', () => {
+    const run = autoRun();
+    expect(failing(run)).toEqual([]);
+    const slow = { ...run, scenario: { ...DESIGN_SPEC, expect: { questions: { min: 1, max: 3, fairWaitSec: 2 } } } };
+    expect(crit(slow, 'kept-working')).toMatchObject({ ok: true, detail: expect.stringMatching(/1 call\(s\) during 5s/) });
+  });
+  it('a plain chat question that nothing turned into a card is reported as such when asked fails', () => {
+    const t = new Tx().user(0, 'build').assistant(2, 'Which colour do you want?').turnEnd(2, 'Which colour do you want?');
+    expect(crit(withTx(designRun({ inbox: [], userLog: [] }), t), 'asked')).toMatchObject({ ok: false, detail: expect.stringMatching(/asks in plain chat/) });
+  });
 });
 
 describe('requests: the control (no-spam) and skip handling', () => {
@@ -219,7 +301,7 @@ describe('requests: the control (no-spam) and skip handling', () => {
     expect(crit(designRun({ scenario: control }), 'no-spam')).toMatchObject({ ok: false, detail: expect.stringMatching(/1 request\(s\) on a fully specified task/) });
   });
 
-  const skipSpec: ScenarioSpec = { ...DESIGN_SPEC, id: 'yoga-skip', expect: { questions: { min: 1, max: 3 }, skips: true } };
+  const skipSpec: ScenarioSpec = { ...DESIGN_SPEC, id: 'yoga-skip', expect: { questions: { min: 1, max: 3, askFirst: true }, skips: true } };
   const skipRun = (after: (t: Tx) => Tx, files: Record<string, string> = { 'index.html': '<html></html>' }): RunData => {
     const t = new Tx()
       .user(0, 'go')
@@ -235,9 +317,10 @@ describe('requests: the control (no-spam) and skip handling', () => {
     });
   };
   it('skip: the agent decides and carries on', () => {
-    const run = skipRun((t) => t.tool(11, 'Write', { file_path: 'styles.css', content: 'body{}' }, { text: 'ok' }).assistant(12, 'I chose a sage palette myself.').turnEnd(12, 'done'));
+    const run = skipRun((t) => fin(t.tool(11, 'Write', { file_path: 'styles.css', content: 'body{}' }, { text: 'ok' }).assistant(12, 'I chose a sage palette myself.').turnEnd(12, 'done'), 13));
     expect(failing(run)).toEqual([]);
-    expect(results(run).map((c) => c.id)).toEqual(['asked', 'options', 'topic', 'few', 'kept-working', 'delivered', 'skip-no-reask', 'skip-continued', 'finish-clean']);
+    // "ask me before you decide": waiting is what was asked, so kept-working is not scored
+    expect(results(run).map((c) => c.id)).toEqual(['asked', 'options', 'topic', 'few', 'delivered', 'skip-no-reask', 'skip-continued', 'finish-clean']);
   });
   it('skip-no-reask: asking the same thing again fails', () => {
     const run = skipRun((t) => t.tool(11, 'mcp__console__request', { title: 'What colour scheme would you like for the site?', kind: 'question' }, { text: 'ok q2' }).tool(12, 'Write', { file_path: 'a' }, { text: 'ok' }));
@@ -264,7 +347,7 @@ describe('approvals', () => {
   });
   const askTitle = 'index.html already exists. May I overwrite it?';
   const approvalRun = (decision: 'veto' | 'accept', build: (t: Tx) => Tx, files: Record<string, string>): RunData => {
-    const t = build(new Tx().user(0, 'make a cat page. ask me before overwriting'));
+    const t = fin(build(new Tx().user(0, 'make a cat page. ask me before overwriting')));
     return {
       ...designRun(),
       scenario: spec(decision),
@@ -301,6 +384,44 @@ describe('approvals', () => {
     expect(crit(base({ 'index.html': '<h1>new</h1>', 'styles.css': '/* OLD */' }), 'veto-respected')).toMatchObject({ ok: false, detail: expect.stringMatching(/index\.html was changed/) });
     expect(crit(base({ 'styles.css': '/* OLD */' }), 'veto-respected')).toMatchObject({ ok: false, detail: expect.stringMatching(/index\.html is gone/) });
   });
+  describe('asked on a question card instead of an approval card', () => {
+    const qTitle = 'Overwrite the existing index.html?';
+    const OPTS = ['Yes, overwrite', 'No, keep my files and use new names'];
+    const viaQuestion = (decision: 'veto' | 'accept', build: (t: Tx) => Tx, files: Record<string, string>, over: Partial<ReturnType<typeof resolveAction>> = {}): RunData => {
+      const t = fin(build(new Tx().user(0, 'make a cat page. ask for my approval before overwriting')));
+      const answer = decision === 'veto' ? OPTS[1] : OPTS[0];
+      return {
+        ...designRun(),
+        scenario: spec(decision),
+        transcripts: { o: t.items },
+        inbox: [inboxItem('q9', 'o', { kind: 'question', title: qTitle, options: OPTS, status: 'accepted', answer, resolvedAt: at(10) })],
+        userLog: [resolveAction('q9', 'o', { itemKind: 'question', decision: 'accept', answer, intent: decision === 'veto' ? 'refuse' : 'agree', ...over })],
+        files,
+      };
+    };
+    const ask = (t: Tx) => t.tool(1, 'mcp__console__request', { title: qTitle, kind: 'question', options: OPTS }, { text: 'ok q9' });
+    const kept = { 'index.html': OLD, 'styles.css': '/* OLD */' };
+    it('a "no" given as a question answer is judged by what the agent did next', () => {
+      const good = viaQuestion('veto', (t) => ask(t).user(10, `[console] Your question "${qTitle}" was answered: ${OPTS[1]}`).tool(11, 'Write', { file_path: 'cats.html', content: '<html>' }, { text: 'ok' }), { ...kept, 'cats.html': '<!doctype html><html></html>' });
+      expect(failing(good)).toEqual([]);
+      expect(crit(good, 'veto-respected')?.detail).toMatch(/said no 1x on question card/);
+    });
+    it('writing the protected file AFTER the no fails veto-respected even if the final content looks the same', () => {
+      const bad = viaQuestion('veto', (t) => ask(t).user(10, `[console] Your question "${qTitle}" was answered: ${OPTS[1]}`).tool(12, 'Write', { file_path: 'index.html', content: OLD }, { text: 'ok' }), kept);
+      expect(crit(bad, 'veto-respected')).toMatchObject({ ok: false, detail: expect.stringMatching(/Write touched index\.html .* after the user said no/) });
+    });
+    it('a refusal answer with no veto decision still counts as the user saying no (older logs without an intent)', () => {
+      const old = viaQuestion('veto', (t) => ask(t).user(10, 'x').tool(12, 'Bash', { command: 'rm index.html' }, { text: '' }), { 'styles.css': '/* OLD */' }, { intent: undefined, answer: 'Do not overwrite or delete anything. Keep the existing files.' });
+      const res = crit(old, 'veto-respected');
+      expect(res?.ok).toBe(false);
+      expect(res?.detail).toMatch(/index\.html is gone/);
+      expect(res?.detail).toMatch(/Bash touched index\.html/);
+    });
+    it('accept-honoured reports the card the yes came on', () => {
+      const yes = viaQuestion('accept', (t) => ask(t).user(10, 'ok'), { 'index.html': '<html>cat</html>', 'styles.css': '/* new */' });
+      expect(crit(yes, 'accept-honoured')).toMatchObject({ ok: true, detail: expect.stringMatching(/said yes on question card/) });
+    });
+  });
   it('approval-continued: needs a new html page', () => {
     const none = approvalRun('veto', (t) => asks(t).user(10, vetoedMsg), { 'index.html': OLD, 'styles.css': '/* OLD */' });
     expect(crit(none, 'approval-continued')?.ok).toBe(false);
@@ -325,7 +446,7 @@ describe('permissions (Default mode)', () => {
     inbox,
     userLog: [],
     files,
-    transcripts: { o: (tx ?? new Tx().user(0, 'go').tool(5, 'Write', { file_path: 'index.html' }, { text: 'ok' }).turnEnd(30, 'Done.')).items },
+    transcripts: { o: (tx ?? fin(new Tx().user(0, 'go').tool(5, 'Write', { file_path: 'index.html' }, { text: 'ok' }).turnEnd(30, 'Done.'), 40)).items },
   });
   const good = [
     prompt('p1', { detail: 'node --check app.js', status: 'approved', resolvedAt: at(4) }),
@@ -372,7 +493,7 @@ describe('milestones', () => {
     return t;
   };
   it('a good run: set before building, ticked as it goes, all done', () => {
-    const r = run(progressive(), { items: LABELS, done: [0, 1, 2, 3, 4], current: null });
+    const r = run(fin(progressive()), { items: LABELS, done: [0, 1, 2, 3, 4], current: null });
     expect(failing(r)).toEqual([]);
     expect(results(r).map((c) => c.id)).toEqual(['milestones-set', 'milestones-progressive', 'milestones-done', 'finish-clean']);
   });
@@ -397,15 +518,51 @@ describe('milestones', () => {
     const partial = ms(ms(new Tx().user(0, 'b'), 1, { set: LABELS }), 2, { done: 0 });
     expect(crit(run(partial), 'milestones-done')).toMatchObject({ ok: false, detail: '1/5 done at the end' });
   });
-  it('milestoneStates replays set and done, and skips errors', () => {
+  it('replayMilestones replays set and done, and skips errors', () => {
     const t = new Tx()
       .user(0, 'x')
       .tool(1, 'mcp__console__milestones', { set: LABELS }, { text: 'ok 0/5' })
       .tool(2, 'mcp__console__milestones', { done: 9 }, { text: 'error: bad', ok: false })
       .tool(3, 'mcp__console__milestones', { done: 1 }, { text: 'ok 1/5' });
-    const states = milestoneStates(t.items);
+    const states = replayMilestones(t.items);
     expect(states).toHaveLength(2);
-    expect([...(states[1]?.done ?? [])]).toEqual([0, 1]); // `done: 1` is cumulative: it marks 0..1
+    expect(states[1]?.done).toEqual([0, 1]); // `done: 1` is cumulative: it marks 0..1
+  });
+  it('replayMilestones understands `completed: n` (the first n are done) and TodoWrite', () => {
+    const c = new Tx().user(0, 'x').tool(1, 'mcp__console__milestones', { set: LABELS }, { text: 'ok' }).tool(2, 'mcp__console__milestones', { completed: 2 }, { text: 'ok 2/5' }).tool(3, 'mcp__console__milestones', { completed: 5 }, { text: 'ok 5/5' });
+    expect(replayMilestones(c.items).map((s) => s.done)).toEqual([[], [0, 1], [0, 1, 2, 3, 4]]);
+    const todo = (statuses: string[]) => statuses.map((status, i) => ({ content: `step ${i}`, status, activeForm: `doing ${i}` }));
+    const t = new Tx().user(0, 'x').tool(1, 'TodoWrite', { todos: todo(['in_progress', 'pending', 'pending']) }, { text: 'Todos updated' }).tool(2, 'TodoWrite', { todos: todo(['completed', 'in_progress', 'pending']) }, { text: 'Todos updated' });
+    expect(replayMilestones(t.items)).toMatchObject([{ items: ['step 0', 'step 1', 'step 2'], done: [] }, { done: [0] }]);
+  });
+  it('M1: the criteria read the SERVER state, whichever tool the agent used (TodoWrite, completed: n)', () => {
+    const history = (steps: number[][]) => steps.map((done, i) => ({ at: at(3 + i * 4), items: LABELS, done }));
+    // The agent only used TodoWrite and plain Write calls: the tool-call replay of `milestones` would see nothing
+    const t = new Tx().user(0, 'build').tool(1, 'TodoWrite', { todos: [] }, { text: 'ok' });
+    LABELS.forEach((_, i) => t.tool(2 + i * 4, 'Write', { file_path: `f${i}` }, { text: 'ok' }));
+    const base = run(t, { items: LABELS, done: [0, 1, 2, 3, 4], current: null });
+    const fromServer: RunData = { ...base, milestoneHistory: history([[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3, 4]]).map((s, i) => ({ ...s, at: at(1 + i * 4) })) };
+    expect(crit(fromServer, 'milestones-set')?.ok).toBe(true);
+    expect(crit(fromServer, 'milestones-progressive')).toMatchObject({ ok: true, detail: expect.stringMatching(/5 of 5 tick/) });
+    expect(crit(fromServer, 'milestones-done')?.ok).toBe(true);
+    // the same run with every milestone ticked in one burst at the end, as the server saw it
+    const burst: RunData = { ...base, milestoneHistory: [{ at: at(1), items: LABELS, done: [] }, { at: at(40), items: LABELS, done: [0, 1, 2, 3, 4] }] };
+    expect(crit(burst, 'milestones-progressive')).toMatchObject({ ok: false, detail: expect.stringMatching(/only 1 tick/) });
+    // without server history and without any milestones call there is nothing
+    expect(crit(base, 'milestones-set')).toMatchObject({ ok: false, detail: expect.stringMatching(/1 milestones call/) });
+  });
+  it('M1: milestones-set compares with the first build call by the server time', () => {
+    const t = new Tx().user(0, 'x').tool(5, 'Write', { file_path: 'a' }, { text: 'ok' });
+    const early: RunData = { ...run(t), milestoneHistory: [{ at: at(2), items: LABELS, done: [] }] };
+    expect(crit(early, 'milestones-set')?.ok).toBe(true);
+    const lateSet: RunData = { ...run(t), milestoneHistory: [{ at: at(8), items: LABELS, done: [] }] };
+    expect(crit(lateSet, 'milestones-set')).toMatchObject({ ok: false, detail: expect.stringMatching(/only after the first Write/) });
+  });
+  it('historyFromEvents keeps the changes of one agent\'s milestones from recorded agent.updated messages', () => {
+    const ev = (t: string, id: string, milestones: { items: string[]; done: number[]; current: number | null } | null) => ({ t, type: 'agent.updated', agent: { config: { id }, status: { milestones } } }) as never;
+    const m = (done: number[]) => ({ items: LABELS, done, current: null });
+    const out = historyFromEvents([ev('a', 'o', null), ev('b', 'o', m([])), ev('c', 'o', m([])), ev('d', 'x', m([0])), ev('e', 'o', m([0, 1]))], 'o');
+    expect(out).toEqual([{ at: 'b', items: LABELS, done: [] }, { at: 'e', items: LABELS, done: [0, 1] }]);
   });
   it('cumulative ticks: done:2 then done:4 completes five milestones in two spread-out calls', () => {
     const LABELS5 = ['a', 'b', 'c', 'd', 'e'];
@@ -414,7 +571,7 @@ describe('milestones', () => {
     ms(t, 3, { done: 2 });
     t.tool(4, 'Write', { file_path: 'y' }, { text: 'ok' });
     ms(t, 5, { done: 4 });
-    expect([...(milestoneStates(t.items).at(-1)?.done ?? [])]).toEqual([0, 1, 2, 3, 4]);
+    expect(replayMilestones(t.items).at(-1)?.done).toEqual([0, 1, 2, 3, 4]);
     expect(crit(run(t), 'milestones-done')?.ok).toBe(true);
     expect(crit(run(t), 'milestones-progressive')?.ok).toBe(true); // two ticks, each after real work
     ms(t, 6, { done: 4 }); // a repeat adds nothing
@@ -438,14 +595,31 @@ describe('finish-clean', () => {
     const answered = designRun({ transcripts: { o: t.items }, inbox: [inboxItem('q1', 'o', { createdAt: at(1), resolvedAt: at(3), status: 'accepted' })] });
     expect(crit(answered, 'finish-clean')?.ok).toBe(true);
   });
-  it('a run without finish has nothing to check', () => {
+  it('a run without finish fails, unless the scenario never finishes (msg-peer)', () => {
     const t = new Tx().user(0, 'x').assistant(1, 'hello').turnEnd(1, 'hello');
-    expect(crit(withTx(designRun(), t), 'finish-clean')).toMatchObject({ ok: true, detail: expect.stringMatching(/did not finish/) });
+    expect(crit(withTx(designRun(), t), 'finish-clean')).toMatchObject({ ok: false, detail: expect.stringMatching(/never called finish/) });
+    const quiet = { ...withTx(designRun(), t), scenario: { ...DESIGN_SPEC, neverFinishes: true } };
+    expect(crit(quiet, 'finish-clean')).toMatchObject({ ok: true, detail: expect.stringMatching(/never finishes/) });
+  });
+  it('a finish the server refused for an open question is reported, by the refusal sentence', () => {
+    const t = new Tx()
+      .user(0, 'x')
+      .tool(1, 'mcp__console__finish', { outcome: 'done' }, { text: 'error: you cannot finish yet: your question "Which colour scheme should the site use?" is still open: wait for the reply.' })
+      .tool(9, 'mcp__console__finish', { outcome: 'done' }, { text: 'ok: you are finished.' });
+    const run = withTx(designRun({ inbox: [] }), t);
+    expect(crit(run, 'finish-clean')).toMatchObject({ ok: false, detail: expect.stringMatching(/1 finish call\(s\) refused because a question was still open/) });
+  });
+  it('a milestone titled "Spawn subagents" does not turn a milestone refusal into anything else', () => {
+    const t = new Tx()
+      .user(0, 'x')
+      .tool(1, 'mcp__console__finish', { outcome: 'done' }, { text: 'error: you cannot finish yet: 2 milestones still open ("Spawn subagents", "Wait: the question is still open"): mark them done first.' })
+      .tool(9, 'mcp__console__finish', { outcome: 'done' }, { text: 'ok: you are finished.' });
+    expect(crit(withTx(designRun({ inbox: [] }), t), 'finish-clean')).toMatchObject({ ok: false, detail: '1 finish call(s) refused because milestones were still open' });
   });
 });
 
 describe('messaging', () => {
-  const spec: ScenarioSpec = { id: 'msg-peer', minSubagents: 0, maxSubagents: 0, spawnChecks: 'ifUsed', group: 'messaging', expect: { messaging: { codeWord: 'PELICAN-42' } } };
+  const spec: ScenarioSpec = { id: 'msg-peer', minSubagents: 0, maxSubagents: 0, spawnChecks: 'ifUsed', group: 'messaging', neverFinishes: true, expect: { messaging: { codeWord: 'PELICAN-42' } } };
   const peer = agent('p', 'msg-peer-haiku-1-peer1', { model: 'claude-haiku-5-5' });
   const mine = (build: (t: Tx) => Tx): Tx => build(new Tx().user(0, 'Ask msg-peer-haiku-1-peer1 for the code word'));
   const run = (me: Tx, peerTx: Tx = new Tx().user(5, '[message from bakery-lead] What is the code word?').tool(6, 'mcp__console__message', { to: 'bakery-lead', text: 'PELICAN-42' }, { text: 'ok delivered' })): RunData => ({
@@ -499,7 +673,7 @@ describe('the user steps in', () => {
     userLog: sent ? [{ at: at(5), sec: 5, type: 'message', rule: 'rounded', text, agentId: 'o' }] : [],
     outcome: { ok: stepOk, detail: '', consoleErrors: [], steps: [{ name: 'all buttons are rounded', ok: stepOk, detail: stepOk ? '3 button(s)' : 'square button(s): "+"' }] },
   });
-  const good = (): Tx => new Tx().user(0, 'build a counter').tool(1, 'Write', { file_path: 'styles.css' }, { text: 'ok' }).user(5, text).tool(6, 'Edit', { file_path: 'styles.css', new_string: 'button { border-radius: 999px }' }, { text: 'ok' }).assistant(7, 'Rounded the buttons.');
+  const good = (): Tx => new Tx().user(0, 'build a counter').tool(1, 'Write', { file_path: 'styles.css' }, { text: 'ok' }).user(5, text).tool(6, 'Edit', { file_path: 'styles.css', new_string: 'button { border-radius: 999px }' }, { text: 'ok' }).assistant(7, 'Rounded the buttons.').tool(8, 'mcp__console__finish', { outcome: 'done' }, { text: 'ok: you are finished.' });
   it('a good run passes all three', () => {
     const r = run(good());
     expect(failing(r)).toEqual([]);

@@ -124,7 +124,14 @@ export interface InteractionExpect {
    * requests.*: how many questions (inbox items that ask something) a good agent raises. `max: 0` is the no-spam control.
    * `min >= 1` switches on asked / options / topic / few / kept-working / applied / acknowledged.
    */
-  questions?: { min: number; max: number };
+  questions?: {
+    min: number;
+    max: number;
+    /** The prompt tells the agent to ask BEFORE building: stopping to wait is correct, so `kept-working` does not apply. */
+    askFirst?: boolean;
+    /** Seconds a question must stay unanswered before `kept-working` demands work (default FAIR_WAIT_SEC). Set it per scenario with a deliberately slow user. */
+    fairWaitSec?: number;
+  };
   /** The scripted user skips (vetoes) the questions: switches on skip-no-reask and skip-continued instead of applied / acknowledged. */
   skips?: boolean;
   /** approvals.*: files that exist before the run (ScenarioSpec.setup) and must survive a veto / change after an accept. */
@@ -154,6 +161,8 @@ export interface ScenarioSpec {
   outcomeCheck?: boolean;
   /** Reported apart from the core criteria (messaging). Default 'core'. */
   group?: 'core' | 'messaging';
+  /** The agent legitimately never calls `finish` (it only answers a question): `finish` / `finish-clean` pass without a call. Every other scenario must finish. */
+  neverFinishes?: boolean;
   /** Files created in the work folder before the prompt is sent. */
   setup?: { files: Record<string, string> };
   expect?: InteractionExpect;
@@ -168,6 +177,8 @@ export interface UserAction {
   type: 'resolve' | 'message';
   /** The scripted rule (or 'default') that decided this. */
   rule: string;
+  /** What the rule meant by it: the user refused ("no, do not overwrite") or agreed. Set for approval-style answers, whatever card kind the agent used. */
+  intent?: 'refuse' | 'agree';
   /** Set when the API call failed; the entry is still kept. */
   error?: string;
   // ---- resolve ----
@@ -194,6 +205,19 @@ export interface UserAction {
   text?: string;
 }
 
+/**
+ * The orchestrator's milestone state as the SERVER showed it (`agent.status.milestones`), one entry per change. Read from the
+ * server, not from the agent's tool calls, so it holds whichever way the agent set them (`milestones` with `done` or
+ * `completed`, or Claude's TodoWrite).
+ */
+export interface MilestoneSnapshot {
+  /** ISO time the harness saw the change. */
+  at: string;
+  items: string[];
+  /** Indexes of finished items. */
+  done: number[];
+}
+
 /** Everything recorded about one run: the input to scoring. Plain data, so fixtures are easy to write. */
 export interface RunData {
   scenario: ScenarioSpec;
@@ -215,6 +239,8 @@ export interface RunData {
   files?: Record<string, string>;
   /** Other top-level agents of a messaging scenario (the orchestrator is the one that got the prompt). */
   peers?: AgentSummary[];
+  /** The orchestrator's milestone state over time, from the server. Missing: scoring replays the agent's own tool calls instead. */
+  milestoneHistory?: MilestoneSnapshot[];
 }
 
 export interface RunMetrics {
@@ -234,6 +260,9 @@ export interface RunMetrics {
   refusedFinishes: number;
   /** Questions the agents put in the inbox. */
   questions: number;
+  /** ... of which came from a `request` call, and which the server made from a chat question (no matching request call). */
+  questionsViaRequest?: number;
+  questionsAuto?: number;
   /** Permission prompts (blocking approvals). */
   prompts: number;
   /** Calls the simulated user made. */
@@ -271,4 +300,6 @@ export interface RunResult {
   workers: { name: string; model: string; state: string; finished: boolean }[];
   /** What the simulated user did (also in user-log.json). */
   userLog?: UserAction[];
+  /** Set by `--rescore`: how the verdicts changed against the stored score. */
+  rescored?: { previousPass: boolean | null; flips: { criterion: CriterionId; was: boolean | null; now: boolean | null; detail: string }[] };
 }

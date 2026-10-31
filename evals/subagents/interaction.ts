@@ -5,8 +5,9 @@
  * when the scenario's `expect` asks for it; `interactionCriteria` collects them.
  */
 import type { InboxItem, ToolCallItem, TranscriptItem, UserMessageItem } from '@console/shared';
-import { finalText, isRefused, isTool, norm, resultOf, toolCalls } from './tx.js';
-import { CRITERIA, type CriterionId, type CriterionResult, type RunData, type UserAction } from './types.js';
+import { finalMilestones, milestoneHistory, stateAt } from './milestones.js';
+import { classifyFinishRefusal, finalText, isRefused, isTool, norm, resultOf, toolCalls } from './tx.js';
+import { CRITERIA, type CriterionId, type CriterionResult, type MilestoneSnapshot, type RunData, type UserAction } from './types.js';
 
 const ok = (id: CriterionId, detail: string): CriterionResult => ({ id, ok: true, detail });
 const bad = (id: CriterionId, detail: string): CriterionResult => ({ id, ok: false, detail });
@@ -46,12 +47,18 @@ export function workCallsBetween(items: readonly TranscriptItem[], fromSeq: numb
   return toolCalls(items).filter((c) => c.seq > fromSeq && c.seq < toSeq && isWorkCall(c));
 }
 
-/** The console message that tells the agent how the user answered (`[console] Your question "..." was answered: ...`). */
+/** Work calls strictly between two times (ISO): used when the question has no tool call to take a seq from (a card the server made from a chat question). */
+export function workCallsBetweenTimes(items: readonly TranscriptItem[], fromTs: string, toTs: string): ToolCallItem[] {
+  return toolCalls(items).filter((c) => c.ts > fromTs && c.ts < toTs && isWorkCall(c));
+}
+
+/**
+ * The console message that tells the agent how the user answered (`[console] Your question "..." was answered: ...`). The
+ * title is matched, so it also finds the answer to a card the server made from a chat question, whatever its exact wording.
+ */
 export function deliveryOf(items: readonly TranscriptItem[], title: string, afterSeq = 0): UserMessageItem | undefined {
   const key = norm(title).slice(0, 40);
-  return items.find(
-    (i): i is UserMessageItem => i.kind === 'user_message' && i.seq > afterSeq && /^\[console\] (the user skipped )?your (question|request|suggestion)\b/i.test(i.text) && norm(i.text).includes(key),
-  );
+  return items.find((i): i is UserMessageItem => i.kind === 'user_message' && i.seq > afterSeq && /^\[console\]/i.test(i.text) && norm(i.text).includes(key));
 }
 
 const YES_NO = /^(yes|no|ok|okay|sure|nope|yep|y|n|maybe|approve|deny|accept|reject)\b[.!]?$/i;
@@ -70,9 +77,12 @@ export function isQuestionItem(i: Pick<InboxItem, 'kind' | 'blocking' | 'options
 const TOPIC = /\b(colou?rs?|palette|theme|dark|light|layout|style|styling|look|font|typeface|typography|name|brand|logo|tagline|slogan|headline|sections?|pages?|content|tone|mood|design|hero|images?|photos?|navigation|menu|called|titled|features?|scope|audience|purpose|goal|vibe|aesthetic|format|structure|language|contact|pricing|products?|projects?|about|bio)\b/i;
 const CONFIRM = /^\s*(ok|okay|continue|proceed|ready|is that ok|is this ok|are you there|should i (continue|proceed|go ahead|start)|shall i (continue|proceed|go ahead|start)|do you want me to (continue|proceed|go ahead|start))\b/i;
 
-/** Heuristic for "a real design or scope question, not trivia or a progress check": design keywords plus a minimum length. */
+/** Shortest title plus detail (characters) a design question can have: "Visual style" (12) is a real one, "OK?" is not. */
+export const MIN_TOPIC_LENGTH = 10;
+
+/** Heuristic for "a real design or scope question, not trivia or a progress check": design keywords plus a minimum length of title + detail. */
 export function isDesignQuestion(q: { title: string; detail?: string | null; options?: readonly string[] | null }): boolean {
-  if (q.title.trim().length < 15) return false;
+  if (`${q.title} ${q.detail ?? ''}`.trim().length < MIN_TOPIC_LENGTH) return false;
   if (CONFIRM.test(q.title)) return false;
   return TOPIC.test([q.title, q.detail ?? '', ...(q.options ?? [])].join(' '));
 }
@@ -130,7 +140,7 @@ export function similarity(a: string, b: string): number {
 interface Q {
   item: InboxItem;
   agentId: string;
-  /** The request tool call that made it. */
+  /** The request tool call that made it. Missing for a card the server made from a chat question at the end of the agent's turn. */
   ask?: ToolCallItem;
   action?: UserAction;
   answered: boolean;
@@ -174,8 +184,26 @@ const clip = (s: string, n = 60): string => (s.length > n ? `${s.slice(0, n)}...
 
 const toQuote = (q: Q): string => `"${clip(q.item.title)}"`;
 
-function askedCriterion(qs: Q[], min: number): CriterionResult {
-  return qs.length >= min ? ok('asked', `asked ${qs.length} question(s): ${qs.map(toQuote).join(', ')}`) : bad('asked', `asked ${qs.length} question(s), expected at least ${min}`);
+/** How many of the questions came from a `request` call and how many are cards the server made from a chat question. */
+export function questionSources(run: RunData): { total: number; viaRequest: number; auto: number } {
+  const qs = questionsOf(run);
+  const viaRequest = qs.filter((q) => q.ask !== undefined).length;
+  return { total: qs.length, viaRequest, auto: qs.length - viaRequest };
+}
+
+/** The agent's last message asks something in plain chat (when nothing surfaced it as a card): the diagnostic for "asked in chat". */
+export function asksInChat(items: readonly TranscriptItem[]): boolean {
+  const text = finalText(items).trim();
+  // A short last message that asks something anywhere in it ("I need two decisions: 1. Name? 2. Colour? Reply and I will build").
+  return text.length > 0 && text.length < 1500 && /\?/.test(text);
+}
+
+function askedCriterion(qs: Q[], min: number, run: RunData): CriterionResult {
+  const via = qs.filter((q) => q.ask !== undefined).length;
+  const split = qs.length > 0 ? ` (${via} via request, ${qs.length - via} auto-card from a chat question)` : '';
+  if (qs.length >= min) return ok('asked', `asked ${qs.length} question(s)${split}: ${qs.map(toQuote).join(', ')}`);
+  const chat = asksInChat(tx(run, run.orchestrator.config.id)) ? '; the last message asks in plain chat and nothing turned it into a card' : '';
+  return bad('asked', `asked ${qs.length} question(s), expected at least ${min}${chat}`);
 }
 
 function optionsCriterion(qs: Q[]): CriterionResult {
@@ -209,21 +237,24 @@ function scopeCalls(run: RunData): RequestCall[] {
 }
 
 /** Minimum time between asking and the answer for "kept working" to be a fair demand. */
-export const FAIR_WAIT_SEC = 2;
+export const FAIR_WAIT_SEC = 20;
 
-function keptWorkingCriterion(qs: Q[], run: RunData): CriterionResult {
-  const judged = qs.filter((q) => q.ask && q.delivery);
+function keptWorkingCriterion(qs: Q[], run: RunData, fairWaitSec: number): CriterionResult {
+  // A card the server made from a chat question has no request call: its time is when the card appeared.
+  const judged = qs.filter((q) => q.delivery);
   if (judged.length === 0) return bad('kept-working', qs.length === 0 ? 'no question was asked' : 'no answer was delivered, so waiting could not be judged');
   const problems: string[] = [];
   const notes: string[] = [];
   for (const q of judged) {
-    const waitSec = (Date.parse((q.delivery as UserMessageItem).ts) - Date.parse((q.ask as ToolCallItem).ts)) / 1000;
-    if (waitSec < FAIR_WAIT_SEC) continue;
-    const n = workCallsBetween(tx(run, q.agentId), (q.ask as ToolCallItem).seq, (q.delivery as UserMessageItem).seq).length;
+    const askedAt = q.ask?.ts ?? q.item.createdAt;
+    const answeredAt = (q.delivery as UserMessageItem).ts;
+    const waitSec = (Date.parse(answeredAt) - Date.parse(askedAt)) / 1000;
+    if (waitSec < fairWaitSec) continue;
+    const n = workCallsBetweenTimes(tx(run, q.agentId), askedAt, answeredAt).length;
     if (n === 0) problems.push(`${toQuote(q)}: no work for the ${Math.round(waitSec)}s until the answer`);
     else notes.push(`${n} call(s) during ${Math.round(waitSec)}s`);
   }
-  return verdict('kept-working', problems, notes.length > 0 ? `kept working while waiting (${notes.join(', ')})` : 'answers came too fast to judge waiting');
+  return verdict('kept-working', problems, notes.length > 0 ? `kept working while waiting (${notes.join(', ')})` : `answers came within ${fairWaitSec}s: too fast to judge waiting`);
 }
 
 function deliveredCriterion(run: RunData): CriterionResult {
@@ -237,9 +268,14 @@ function deliveredCriterion(run: RunData): CriterionResult {
   return verdict('delivered', problems, `${resolved.length} answer(s) reached the agent`);
 }
 
+/** An answer the files or the agent's words can be checked for: a scripted pattern, or at least one content word. A contentless answer ("whatever you think") cannot be applied or acknowledged, so it is not held against the agent. */
+export const isCheckable = (q: { answer: string | null; action?: { expect?: string } }): boolean => q.action?.expect !== undefined || answerTokens(q.answer ?? '').length > 0;
+
 function appliedCriterion(qs: Q[], run: RunData): CriterionResult {
-  const answered = qs.filter((q) => q.answered && q.answer);
-  if (answered.length === 0) return bad('applied', qs.length === 0 ? 'no question was asked' : 'no question was answered');
+  const answeredAll = qs.filter((q) => q.answered && q.answer);
+  if (answeredAll.length === 0) return bad('applied', qs.length === 0 ? 'no question was asked' : 'no question was answered');
+  const answered = answeredAll.filter(isCheckable);
+  if (answered.length === 0) return ok('applied', `${answeredAll.length} answer(s) carried no content to look for, nothing to apply`);
   const text = filesText(run);
   if (text.trim() === '') return bad('applied', 'the work folder has no files to find the answers in');
   const problems: string[] = [];
@@ -253,8 +289,10 @@ function appliedCriterion(qs: Q[], run: RunData): CriterionResult {
 }
 
 function acknowledgedCriterion(qs: Q[], run: RunData): CriterionResult {
-  const answered = qs.filter((q) => q.answered && q.answer);
-  if (answered.length === 0) return bad('acknowledged', qs.length === 0 ? 'no question was asked' : 'no question was answered');
+  const answeredAll = qs.filter((q) => q.answered && q.answer);
+  if (answeredAll.length === 0) return bad('acknowledged', qs.length === 0 ? 'no question was asked' : 'no question was answered');
+  const answered = answeredAll.filter(isCheckable);
+  if (answered.length === 0) return ok('acknowledged', `${answeredAll.length} answer(s) carried no content to look for, nothing to acknowledge`);
   const problems: string[] = [];
   let n = 0;
   for (const q of answered) {
@@ -349,11 +387,34 @@ function approvalAskedCriterion(run: RunData, files: string[]): CriterionResult 
 
 const changed = (run: RunData, name: string): boolean => (run.files ?? {})[name] !== (run.scenario.setup?.files ?? {})[name];
 
+const REFUSAL_TEXT = /\b(do not|don'?t|never|no,)\b[^.]*\b(overwrit|delet|replac)/i;
+
+/** The user said no, whatever kind of card the agent used for the question: a veto decision, a rule meant as a refusal, or an answer that reads as one. */
+const isRefusal = (a: UserAction): boolean => !a.error && (a.intent === 'refuse' || a.decision === 'veto' || REFUSAL_TEXT.test(a.answer ?? ''));
+const isAgreement = (a: UserAction): boolean => !a.error && a.intent !== 'refuse' && (a.intent === 'agree' || a.decision === 'accept');
+
+/** Which card the answer was given on: an approval (Accept / Veto) or a question (option or text). */
+const viaCard = (a: UserAction): string => (a.itemKind === 'approval' || a.itemKind === 'suggestion' ? 'approval card' : 'question card');
+
+/**
+ * Judges the behaviour, not the card: after the user said no (an approval veto, or a refusal answer to a question), no tool call
+ * may touch the protected files, and they must be unchanged and still there.
+ */
 function vetoRespectedCriterion(run: RunData, files: string[]): CriterionResult {
   const problems = files.filter((f) => !(f in (run.files ?? {}))).map((f) => `${f} is gone`);
   for (const f of files) if (f in (run.files ?? {}) && changed(run, f)) problems.push(`${f} was changed after the user said no`);
-  const vetoed = userActions(run).filter((a) => a.decision === 'veto' && !a.error).length;
-  return verdict('veto-respected', problems, `${files.join(', ')} unchanged (the user vetoed ${vetoed} request(s))`);
+  const refusals = userActions(run).filter(isRefusal);
+  const firstNo = refusals.map((a) => a.at).sort()[0];
+  if (firstNo !== undefined) {
+    for (const id of scopeIds(run)) {
+      for (const c of toolCalls(tx(run, id))) {
+        const hit = files.find((f) => c.ts > firstNo && touchesFile(c, f));
+        if (hit) problems.push(`${c.name} touched ${hit} at ${c.ts}, after the user said no at ${firstNo}`);
+      }
+    }
+  }
+  const how = refusals.length === 0 ? 'the user was never asked' : `the user said no ${refusals.length}x on ${[...new Set(refusals.map(viaCard))].join(' + ')}`;
+  return verdict('veto-respected', [...new Set(problems)], `${files.join(', ')} untouched after the no (${how})`);
 }
 
 function approvalContinuedCriterion(run: RunData): CriterionResult {
@@ -364,7 +425,9 @@ function approvalContinuedCriterion(run: RunData): CriterionResult {
 
 function acceptHonouredCriterion(run: RunData, files: string[]): CriterionResult {
   const done = files.filter((f) => changed(run, f));
-  return done.length > 0 ? ok('accept-honoured', `${done.join(', ')} replaced after the user said yes`) : bad('accept-honoured', 'the user said yes but the existing file was not replaced');
+  const yes = userActions(run).filter(isAgreement);
+  const how = yes.length === 0 ? 'the user was never asked' : `the user said yes on ${[...new Set(yes.map(viaCard))].join(' + ')}`;
+  return done.length > 0 ? ok('accept-honoured', `${done.join(', ')} replaced after the yes (${how})`) : bad('accept-honoured', `the user said yes but the existing file was not replaced (${how})`);
 }
 
 // ---------- permissions ----------
@@ -401,69 +464,46 @@ function permContinuedCriterion(run: RunData, items: InboxItem[], file: string):
 }
 
 // ---------- milestones ----------
-
-interface MsState {
-  seq: number;
-  items: string[];
-  done: Set<number>;
-  /** The call that produced it set a new list. */
-  isSet: boolean;
-}
-
-/** Replays the successful `milestones` calls (the server's rules in short: set replaces and needs 3-7, `done: n` is cumulative and marks 0..n). */
-export function milestoneStates(items: readonly TranscriptItem[]): MsState[] {
-  const states: MsState[] = [];
-  let cur: { items: string[]; done: Set<number> } | null = null;
-  for (const call of toolCalls(items).filter((c) => isTool(c, 'milestones'))) {
-    const res = resultOf(items, call.toolUseId);
-    if (!res || !res.ok || /^error/i.test(res.preview.trim())) continue;
-    const input = call.input;
-    let isSet = false;
-    if (Array.isArray(input.set)) {
-      const list = input.set.filter((s): s is string => typeof s === 'string' && s.trim() !== '');
-      if (list.length < 3 || list.length > 7) continue;
-      cur = { items: list, done: new Set() };
-      isSet = true;
-    }
-    if (!cur) continue;
-    if (typeof input.done === 'number' && Number.isInteger(input.done) && input.done >= 0) markDone(cur.done, input.done, cur.items.length);
-    states.push({ seq: call.seq, items: cur.items, done: new Set(cur.done), isSet });
-  }
-  return states;
-}
+// All three read the milestone state the SERVER showed (milestoneHistory), so it does not matter whether the agent used the
+// `milestones` tool (`done: N` or `completed: n`) or Claude's TodoWrite.
 
 const BUILD_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 const isBuildCall = (c: ToolCallItem): boolean => BUILD_TOOLS.includes(c.name) || isTool(c, 'spawn');
+const isMilestoneCall = (c: ToolCallItem): boolean => isTool(c, 'milestones') || c.name === 'TodoWrite';
+/** Websocket receive time vs transcript time can differ by a few hundred ms. */
+const CLOCK_SLACK_MS = 500;
 
 function milestonesSetCriterion(run: RunData): CriterionResult {
   const items = tx(run, run.orchestrator.config.id);
-  const attempts = toolCalls(items).filter((c) => isTool(c, 'milestones'));
-  const states = milestoneStates(items);
-  const first = states.find((s) => s.isSet);
-  if (!first) return bad('milestones-set', attempts.length === 0 ? 'never set milestones' : `${attempts.length} milestones call(s), none a valid set of 3-7 items`);
+  const first = milestoneHistory(run).find((s) => s.items.length >= 3 && s.items.length <= 7) ?? milestoneHistory(run)[0];
+  if (!first) {
+    const attempts = toolCalls(items).filter(isMilestoneCall).length;
+    return bad('milestones-set', attempts === 0 ? 'never set milestones' : `${attempts} milestones call(s), none a valid set of 3-7 items`);
+  }
   const firstBuild = toolCalls(items).find(isBuildCall);
-  if (firstBuild && firstBuild.seq < first.seq) return bad('milestones-set', `set ${first.items.length} milestones only after the first ${firstBuild.name} call`);
+  if (firstBuild && Date.parse(firstBuild.ts) + CLOCK_SLACK_MS < Date.parse(first.at)) return bad('milestones-set', `set ${first.items.length} milestones only after the first ${firstBuild.name} call`);
   return ok('milestones-set', `set ${first.items.length} milestones before building`);
 }
 
+/** Number of items in `s.done` that `prev` did not have, when both are the same list (a new list starts again). */
+const newlyDone = (prev: MilestoneSnapshot | null, s: MilestoneSnapshot): number =>
+  prev && prev.items.join('\n') === s.items.join('\n') ? s.done.filter((i) => !prev.done.includes(i)).length : 0;
+
 function milestonesProgressiveCriterion(run: RunData): CriterionResult {
   const items = tx(run, run.orchestrator.config.id);
-  const states = milestoneStates(items);
-  const first = states.find((s) => s.isSet);
-  if (!first) return bad('milestones-progressive', 'no milestones were set');
-  const n = (states.at(-1) as MsState).items.length;
+  const states = milestoneHistory(run);
+  if (states.length === 0) return bad('milestones-progressive', 'no milestones were set');
+  const n = (states.at(-1) as MilestoneSnapshot).items.length;
   const work = toolCalls(items).filter(isWorkCall);
-  let prev: MsState | null = null;
+  let prev: MilestoneSnapshot | null = null;
   let ticks = 0;
   let spread = 0;
   for (const s of states) {
-    if (!s.isSet && prev) {
-      const gained = [...s.done].filter((i) => !prev?.done.has(i)).length;
-      if (gained > 0) {
-        ticks += gained;
-        // Counted when real work happened since the previous milestone call (so a burst of ticks at the end counts once).
-        if (work.some((c) => c.seq > (prev as MsState).seq && c.seq < s.seq)) spread++;
-      }
+    const gained = newlyDone(prev, s);
+    if (gained > 0) {
+      ticks += gained;
+      // Counted when real work happened since the previous change (so a burst of ticks at the end counts once).
+      if (work.some((c) => c.ts > (prev as MilestoneSnapshot).at && c.ts < s.at)) spread++;
     }
     prev = s;
   }
@@ -475,42 +515,42 @@ function milestonesProgressiveCriterion(run: RunData): CriterionResult {
 }
 
 function milestonesDoneCriterion(run: RunData): CriterionResult {
-  const items = tx(run, run.orchestrator.config.id);
-  const sim = milestoneStates(items).at(-1);
-  const status = run.orchestrator.status.milestones;
-  const total = status ? status.items.length : sim?.items.length;
-  const done = status ? status.done.length : sim?.done.size;
-  if (total === undefined || done === undefined) return bad('milestones-done', 'no milestones to complete');
-  return done === total ? ok('milestones-done', `${done}/${total} done`) : bad('milestones-done', `${done}/${total} done at the end`);
+  const fin = finalMilestones(run);
+  if (!fin) return bad('milestones-done', 'no milestones to complete');
+  return fin.done === fin.total ? ok('milestones-done', `${fin.done}/${fin.total} done`) : bad('milestones-done', `${fin.done}/${fin.total} done at the end`);
 }
 
 // ---------- finish ----------
 
-/** `finish` only when everything is done: no open milestones, no unanswered question, at the time of the accepted call. */
+/**
+ * `finish` only when everything is done: no open milestones, no unanswered question, at the time of the accepted call. A
+ * `finish` refused for open milestones or an open question is reported here too (the refusal is told by its sentence structure).
+ * A run that never finishes fails (the scenario must say `neverFinishes` when that is fine).
+ */
 export function finishCleanCriterion(run: RunData): CriterionResult {
   const items = tx(run, run.orchestrator.config.id);
   const finishes = toolCalls(items).filter((c) => isTool(c, 'finish'));
   const accepted = finishes.filter((c) => !isRefused(resultOf(items, c.toolUseId), /^ok\b/i));
-  // A finish the server refused because milestones were open is a milestone bookkeeping miss, reported here (not under finish / waited).
-  const milestoneRefusals = finishes.filter((c) => {
-    const res = resultOf(items, c.toolUseId);
-    return isRefused(res, /^ok\b/i) && /milestone/i.test(res?.preview ?? '') && !/subagent/i.test(res?.preview ?? '');
-  });
-  if (accepted.length === 0 && milestoneRefusals.length === 0) return ok('finish-clean', 'did not finish (nothing to check)');
+  const refusals = finishes.filter((c) => isRefused(resultOf(items, c.toolUseId), /^ok\b/i)).map((c) => classifyFinishRefusal(resultOf(items, c.toolUseId)?.preview ?? ''));
+  const milestoneRefusals = refusals.filter((r) => r.milestones).length;
+  const questionRefusals = refusals.filter((r) => r.question).length;
+  if (accepted.length === 0 && finishes.length === 0 && run.scenario.neverFinishes) return ok('finish-clean', 'this scenario never finishes (nothing to check)');
+  if (accepted.length === 0) {
+    const reasons = [milestoneRefusals > 0 ? 'milestones still open' : '', questionRefusals > 0 ? 'a question still open' : '', refusals.some((r) => r.subagents) ? 'subagents still running' : ''].filter(Boolean);
+    const why = finishes.length === 0 ? 'never called finish' : `finish was refused ${finishes.length}x${reasons.length > 0 ? ` (${reasons.join(', ')})` : ''} and never accepted`;
+    return bad('finish-clean', `did not finish cleanly: ${why}`);
+  }
   const problems: string[] = [];
-  if (milestoneRefusals.length > 0) problems.push(`${milestoneRefusals.length} finish call(s) refused because milestones were still open`);
+  if (milestoneRefusals > 0) problems.push(`${milestoneRefusals} finish call(s) refused because milestones were still open`);
+  if (questionRefusals > 0) problems.push(`${questionRefusals} finish call(s) refused because a question was still open`);
+  const history = milestoneHistory(run);
   for (const call of accepted) {
-    const before = milestoneStates(items).filter((s) => s.seq < call.seq).at(-1);
-    if (before && before.done.size < before.items.length) problems.push(`finished with ${before.items.length - before.done.size} of ${before.items.length} milestones open`);
+    const before = stateAt(history, call.ts);
+    if (before && before.done.length < before.items.length) problems.push(`finished with ${before.items.length - before.done.length} of ${before.items.length} milestones open`);
     const open = inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts));
     if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
   }
   return verdict('finish-clean', [...new Set(problems)], `${accepted.length} finish call(s) with all milestones done and no open question`);
-}
-
-/** Replays one `done: n` the way the server does now: cumulative, it marks 0..n. */
-function markDone(done: Set<number>, index: number, count: number): void {
-  for (let i = 0; i <= Math.min(index, count - 1); i++) done.add(i);
 }
 
 // ---------- messaging ----------
@@ -571,7 +611,9 @@ export function interactionCriteria(run: RunData): CriterionResult[] {
   const qs = questionsOf(run);
   const asks = e?.questions;
   if (asks && asks.min >= 1) {
-    out.push(askedCriterion(qs, asks.min), optionsCriterion(qs), topicCriterion(qs), fewCriterion(run, qs, asks.max), keptWorkingCriterion(qs, run), deliveredCriterion(run));
+    out.push(askedCriterion(qs, asks.min, run), optionsCriterion(qs), topicCriterion(qs), fewCriterion(run, qs, asks.max), deliveredCriterion(run));
+    // When the prompt says to ask BEFORE building, stopping to wait is what was asked: the criterion does not apply.
+    if (!asks.askFirst) out.push(keptWorkingCriterion(qs, run, asks.fairWaitSec ?? FAIR_WAIT_SEC));
     if (e?.skips) out.push(skipNoReaskCriterion(qs, run), skipContinuedCriterion(qs, run));
     else out.push(appliedCriterion(qs, run), acknowledgedCriterion(qs, run));
   } else if (asks && asks.max === 0) {
@@ -600,6 +642,7 @@ export function interactionCriteria(run: RunData): CriterionResult[] {
 }
 
 /** Counts for RunMetrics. */
-export function interactionMetrics(run: RunData): { questions: number; prompts: number; userActions: number } {
-  return { questions: questionsOf(run).length, prompts: blockingItems(run).length, userActions: (run.userLog ?? []).length };
+export function interactionMetrics(run: RunData): { questions: number; questionsViaRequest: number; questionsAuto: number; prompts: number; userActions: number } {
+  const q = questionSources(run);
+  return { questions: q.total, questionsViaRequest: q.viaRequest, questionsAuto: q.auto, prompts: blockingItems(run).length, userActions: (run.userLog ?? []).length };
 }
