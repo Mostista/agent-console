@@ -2,7 +2,7 @@
  * Pure transcript logic: merging server items, optimistic user messages, streamed deltas, and turning the
  * result into a flat timeline for the chat view. No React, no I/O, so it is easy to test.
  */
-import { parseConsoleText } from '@console/shared';
+import { RESULT_PREFIX, parseConsoleText } from '@console/shared';
 import type {
   AssistantTextItem,
   ThinkingItem,
@@ -192,6 +192,8 @@ export type TimelineEntry =
   | AgentEntry
   /** A message the console put into the stream: from another agent (`from` is its name) or a console note such as the answer to a request (`from` is null). */
   | { type: 'note'; key: string; from: string | null; body: string; ts: string | null }
+  /** A subagent's result, delivered to its parent as `[result from <name>]` (docs/subagents-spec.md). `failed`: its turn ended in an error and `body` is the short reason. */
+  | { type: 'result'; key: string; from: string; failed: boolean; body: string; ts: string | null }
   | { type: 'divider'; key: string; label: string; tone: 'muted' | 'danger' };
 
 /** Flattens confirmed items, streamed buffers and optimistic messages into what the chat view renders. */
@@ -293,6 +295,8 @@ export function agentText(blocks: readonly Block[]): string {
 
 /** A replayed user message is either something the user typed or text the console wrote (agent message, request answer). */
 function userEntry(key: string, text: string, ts: string, images: readonly ImageSource[]): TimelineEntry {
+  const res = parseResultMessage(text);
+  if (res) return { type: 'result', key, from: res.from, failed: res.failed, body: res.body, ts };
   const parsed = parseConsoleText(text);
   if (parsed === null) return { type: 'user', key, text, ts, pending: null, images };
   return { type: 'note', key, from: parsed.kind === 'agent' ? parsed.from : null, body: parsed.body, ts };
@@ -345,4 +349,64 @@ export function isClampedNote(from: string | null): boolean {
 export function overflowsLines(contentHeightPx: number, lineHeightPx: number, maxLines = NOTE_CLAMP_LINES): boolean {
   if (!Number.isFinite(contentHeightPx) || !Number.isFinite(lineHeightPx) || lineHeightPx <= 0) return false;
   return contentHeightPx > lineHeightPx * maxLines + 1;
+}
+
+// ---- subagents (docs/subagents-spec.md) ----
+
+/** The console tool a parent calls to start a subagent. */
+export const SPAWN_TOOL = 'mcp__console__spawn';
+
+export interface ResultMessage {
+  /** The subagent's name. */
+  from: string;
+  /** True for `[result from <name>] failed: <reason>`; `body` is then the reason. */
+  failed: boolean;
+  body: string;
+}
+
+/**
+ * Recognises the message that carries a subagent's result to its parent: `[result from <name>]\n<text>` or
+ * `[result from <name>] failed: <reason>`. Anything else (for example a sentence that merely starts like it) is not a result.
+ */
+export function parseResultMessage(text: string): ResultMessage | null {
+  if (!text.startsWith(RESULT_PREFIX)) return null;
+  const m = /^\[result from ([^\]\r\n]+)\]([\s\S]*)$/.exec(text);
+  if (!m) return null;
+  const from = m[1]!.trim();
+  const rest = m[2]!;
+  if (from === '') return null;
+  const failed = /^[ \t]+failed:/.exec(rest);
+  if (failed) return { from, failed: true, body: rest.slice(failed[0].length).trim() };
+  if (rest === '' || rest.startsWith('\n') || rest.startsWith('\r\n')) return { from, failed: false, body: rest.trim() };
+  return null;
+}
+
+export interface SpawnInfo {
+  /** The name the subagent really got: the server may add a suffix (-2), which its answer ("Started <name>.") reports. */
+  name: string;
+  /** First non-empty line of the task. */
+  taskLine: string;
+  /** `haiku` or `sonnet`; the tool's default is haiku. */
+  model: string;
+  /** The spawn was refused (for example a 7th running subagent): the tool's one-line answer. */
+  refused: string | null;
+}
+
+const SPAWN_ANSWER = /^Started (.+?)\. Its result will arrive/;
+
+/** What a `spawn` tool call says, for its compact card. Null when the input has no usable name. */
+export function spawnInfo(input: Record<string, unknown>, result: ToolResultItem | null): SpawnInfo | null {
+  const asked = typeof input.name === 'string' ? input.name.trim() : '';
+  if (asked === '') return null;
+  const task = typeof input.task === 'string' ? input.task : '';
+  const taskLine = task.split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '') ?? '';
+  const model = input.model === 'sonnet' ? 'sonnet' : 'haiku';
+  const refused = result && !result.ok ? (result.preview.split(/\r?\n/).find((l) => l.trim() !== '') ?? 'not started').trim() : null;
+  const answered = result?.ok ? SPAWN_ANSWER.exec(result.preview.trim())?.[1] : undefined;
+  return { name: answered ?? asked, taskLine, model, refused };
+}
+
+/** The agent a subagent name refers to in this parent's chat: one of the parent's own subagents. */
+export function findSubagent<T extends { config: { id: string; name: string; spawnedBy?: string | null } }>(agents: Record<string, T>, parentId: string, name: string): T | undefined {
+  return Object.values(agents).find((a) => a.config.spawnedBy === parentId && a.config.name === name);
 }

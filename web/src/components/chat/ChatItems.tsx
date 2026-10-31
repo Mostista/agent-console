@@ -9,8 +9,11 @@ import {
   NOTE_CLAMP_LINES,
   agentText,
   clipOutput,
+  SPAWN_TOOL,
+  findSubagent,
   isClampedNote,
   overflowsLines,
+  spawnInfo,
   type AgentEntry,
   type Block,
   type ImageSource,
@@ -162,8 +165,8 @@ export const UserMessage = memo(function UserMessage({
 // ---- messages the console wrote into the stream ----
 
 /** The body of a message from another agent: about six lines with a fade, "Expand" / "Collapse" only when it really is longer. */
-function ClampedBody({ body }: { body: string }) {
-  const ref = useRef<HTMLParagraphElement>(null);
+function ClampedBody({ body, markdown = false }: { body: string; markdown?: boolean }) {
+  const ref = useRef<HTMLDivElement & HTMLParagraphElement>(null);
   const id = useId();
   const [expanded, setExpanded] = useState(false);
   const [overflow, setOverflow] = useState(false);
@@ -180,9 +183,15 @@ function ClampedBody({ body }: { body: string }) {
   const folded = overflow && !expanded;
   return (
     <>
-      <p ref={ref} id={id} className={`note-text is-clamp${folded ? ' folded' : ''}`} style={{ ['--note-lines' as string]: NOTE_CLAMP_LINES }}>
-        {body}
-      </p>
+      {markdown ? (
+        <div ref={ref} id={id} className={`res-body is-clamp${folded ? ' folded' : ''}`} style={{ ['--note-lines' as string]: NOTE_CLAMP_LINES }}>
+          <Markdown text={body} />
+        </div>
+      ) : (
+        <p ref={ref} id={id} className={`note-text is-clamp${folded ? ' folded' : ''}`} style={{ ['--note-lines' as string]: NOTE_CLAMP_LINES }}>
+          {body}
+        </p>
+      )}
       {overflow && (
         <button type="button" className="link-btn note-more" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
           {expanded ? 'Collapse' : 'Expand'}
@@ -225,7 +234,74 @@ export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from:
   );
 });
 
+/** A subagent's final answer, delivered to its parent. Collapsible like a message from another agent; the name opens the subagent's chat. */
+export const ResultCard = memo(function ResultCard({ agentId, from, failed, body, ts }: { agentId: string; from: string; failed: boolean; body: string; ts: string | null }) {
+  const sub = useStore((s) => findSubagent(s.agents, agentId, from));
+  const show = useStore((s) => s.showAgent);
+  return (
+    <div className={`msg note result${failed ? ' bad' : ''}`}>
+      <Sprite sprite={sub?.config.sprite ?? 'knight'} size={32} idle />
+      <div className="msg-body">
+        <div className="note-card">
+          <div className="note-head">
+            <span>Result from</span>
+            {sub ? (
+              <button type="button" className="res-name" title={`Open ${from}'s chat`} onClick={() => show(sub.config.id)}>
+                {from}
+              </button>
+            ) : (
+              <b title={from}>{from}</b>
+            )}
+            {failed && <span className="res-tag">failed</span>}
+            <Clock ts={ts} />
+          </div>
+          {failed ? (
+            <p className="note-text res-fail">{body === '' ? 'No reason was given.' : body}</p>
+          ) : body === '' ? (
+            <p className="note-text res-empty">The subagent finished without a written result.</p>
+          ) : (
+            <ClampedBody body={body} markdown />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
 // ---- agent blocks ----
+
+/** `spawn` tool call: "Started <name>", the first line of its task and the model; the card opens the subagent's chat. */
+const SpawnCard = memo(function SpawnCard({ agentId, call, result }: { agentId: string; call: ToolCallItem; result: ToolResultItem | null }) {
+  const info = spawnInfo(call.input, result);
+  const sub = useStore((s) => (info ? findSubagent(s.agents, agentId, info.name) : undefined));
+  const show = useStore((s) => s.showAgent);
+  if (!info) return null;
+  const body = (
+    <>
+      <span className="sp-line">
+        {sub && <Sprite sprite={sub.config.sprite} size={16} />}
+        <span className="sp-verb">{info.refused ? 'Could not start' : 'Started'}</span>
+        <b className="sp-name" title={info.name}>
+          {info.name}
+        </b>
+        <span className="sp-model mono" title={info.model === 'sonnet' ? 'claude-sonnet-5-5' : 'claude-haiku-5-5'}>
+          {info.model}
+        </span>
+        {sub && <Icon name="chev" className="sp-go" />}
+      </span>
+      {info.taskLine !== '' && <span className="sp-task">{info.taskLine}</span>}
+      {info.refused && <span className="sp-err">{info.refused}</span>}
+    </>
+  );
+  const cls = `spawn${info.refused ? ' bad' : ''}`;
+  return sub ? (
+    <button type="button" className={cls} title={`Open ${info.name}'s chat`} onClick={() => show(sub.config.id)}>
+      {body}
+    </button>
+  ) : (
+    <div className={`${cls} plain`}>{body}</div>
+  );
+});
 
 function thinkingLabel(streaming: boolean, durationMs: number | null): string {
   if (streaming) return 'Thinking…';
@@ -297,13 +373,14 @@ const ToolCard = memo(function ToolCard({ call, result, images }: { call: ToolCa
   );
 });
 
-function renderBlock(b: Block, live: boolean) {
+function renderBlock(b: Block, live: boolean, agentId: string) {
   switch (b.type) {
     case 'text':
       return <Markdown key={b.key} text={b.text} streaming={b.streaming && live} previews />;
     case 'thinking':
       return <ThinkingBlock key={b.key} text={b.text} durationMs={b.item?.durationMs ?? null} streaming={b.streaming} />;
     case 'tool':
+      if (b.call.name === SPAWN_TOOL && spawnInfo(b.call.input, null)) return <SpawnCard key={b.key} agentId={agentId} call={b.call} result={b.result} />;
       return <ToolCard key={b.key} call={b.call} result={b.result} images={b.images} />;
     case 'error':
       return (
@@ -315,6 +392,8 @@ function renderBlock(b: Block, live: boolean) {
 }
 
 interface AgentMessageProps {
+  /** The agent whose chat this is: a `spawn` card looks up that agent's subagents. */
+  agentId: string;
   entry: Pick<AgentEntry, 'ts' | 'blocks'>;
   name: string;
   sprite: string;
@@ -339,6 +418,7 @@ function sameBlock(a: Block, b: Block): boolean {
 /** The timeline is rebuilt on every update, so compare blocks by content to avoid re-rendering finished turns. */
 function sameMessage(a: AgentMessageProps, b: AgentMessageProps): boolean {
   return (
+    a.agentId === b.agentId &&
     a.name === b.name &&
     a.sprite === b.sprite &&
     a.live === b.live &&
@@ -351,6 +431,7 @@ function sameMessage(a: AgentMessageProps, b: AgentMessageProps): boolean {
 
 /** An agent turn: sprite + name, then its blocks in order. `live` marks the group that is still being written. */
 export const AgentMessage = memo(function AgentMessage({
+  agentId,
   entry,
   name,
   sprite,
@@ -366,7 +447,7 @@ export const AgentMessage = memo(function AgentMessage({
           {name} <Clock ts={entry.ts} />
           {hasText && !live && <CopyMessage getText={() => agentText(entry.blocks)} />}
         </div>
-        {entry.blocks.map((b) => renderBlock(b, live))}
+        {entry.blocks.map((b) => renderBlock(b, live, agentId))}
         {caret && (
           <p className="msg-text">
             <span className="caret" />

@@ -5,7 +5,7 @@ import { buildTimeline } from '../../lib/transcript';
 import { useStore } from '../../state/store';
 import { Icon } from '../Icon';
 import { ChatContext, type ChatCtx } from './ChatContext';
-import { AgentMessage, ConsoleNote, Divider, UserMessage } from './ChatItems';
+import { AgentMessage, ConsoleNote, Divider, ResultCard, UserMessage } from './ChatItems';
 import { Lightbox } from './Images';
 
 /** Distance from the bottom (px) within which the view keeps following new content. */
@@ -123,15 +123,17 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
               return <UserMessage key={e.key} agentId={id} text={e.text} ts={e.ts} pending={e.pending} images={e.images} />;
             case 'note':
               return <ConsoleNote key={e.key} from={e.from} body={e.body} ts={e.ts} />;
+            case 'result':
+              return <ResultCard key={e.key} agentId={id} from={e.from} failed={e.failed} body={e.body} ts={e.ts} />;
             case 'divider':
               return <Divider key={e.key} label={e.label} tone={e.tone} />;
             case 'agent': {
               const isLast = e === last;
-              return <AgentMessage key={e.key} entry={e} name={agent.config.name} sprite={agent.config.sprite} live={isLast && busy} caret={isLast && caretInLast} />;
+              return <AgentMessage key={e.key} agentId={id} entry={e} name={agent.config.name} sprite={agent.config.sprite} live={isLast && busy} caret={isLast && caretInLast} />;
             }
           }
         })}
-        {caretRow && <AgentMessage entry={{ ts: null, blocks: [] }} name={agent.config.name} sprite={agent.config.sprite} live caret />}
+        {caretRow && <AgentMessage agentId={id} entry={{ ts: null, blocks: [] }} name={agent.config.name} sprite={agent.config.sprite} live caret />}
       </>
     );
   }
