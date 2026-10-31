@@ -2,25 +2,16 @@
  * Scoring of one run: pure functions over recorded data (agent summaries + transcripts), so they are unit-tested with
  * hand-written fixtures. The criteria follow docs/subagents-spec.md "Evaluation".
  */
-import { RESULT_PREFIX, SPAWN_MODELS, type AgentSummary, type SpawnModel, type ToolCallItem, type ToolResultItem, type TranscriptItem } from '@console/shared';
-import type { CriterionResult, OutcomeCheck, RunData, RunMetrics, RunScore } from './types.js';
+import { RESULT_PREFIX, SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem } from '@console/shared';
+import { interactionCriteria, interactionMetrics } from './interaction.js';
+import { finalText, isRefused, isTool, resultOf, toolCalls } from './tx.js';
+import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
+
+export { finalText, isRefused, isTool, resultOf, toolCalls };
 
 const WORKER_MODEL_IDS: readonly string[] = Object.values(SPAWN_MODELS);
 
 // ---- transcript helpers ----
-
-export function toolCalls(items: readonly TranscriptItem[]): ToolCallItem[] {
-  return items.filter((i): i is ToolCallItem => i.kind === 'tool_call');
-}
-
-/** Console tools are named `mcp__console__<tool>`; matches the tool by its last segment. */
-export function isTool(call: { name: string }, tool: string): boolean {
-  return call.name === tool || call.name.endsWith(`__${tool}`);
-}
-
-export function resultOf(items: readonly TranscriptItem[], toolUseId: string): ToolResultItem | undefined {
-  return items.find((i): i is ToolResultItem => i.kind === 'tool_result' && i.toolUseId === toolUseId);
-}
 
 export interface DeliveredResult {
   name: string;
@@ -45,19 +36,6 @@ export function deliveredResults(items: readonly TranscriptItem[]): DeliveredRes
   return out;
 }
 
-/** The final text of an agent's last turn: the last non-empty turn_end.resultText, else the last assistant text. */
-export function finalText(items: readonly TranscriptItem[]): string {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    if (it?.kind === 'turn_end' && it.resultText.trim() !== '') return it.resultText.trim();
-  }
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    if (it?.kind === 'assistant_text' && it.text.trim() !== '') return it.text.trim();
-  }
-  return '';
-}
-
 /** The task a subagent was given: its first user message. */
 export function taskOf(items: readonly TranscriptItem[]): string {
   for (const it of items) if (it.kind === 'user_message') return it.text;
@@ -71,13 +49,6 @@ export function turnEnds(items: readonly TranscriptItem[]): number {
 /** What an accepted `finish` and an accepted `spawn` answer with (see docs/subagents-spec.md); anything else is a refusal. */
 export const FINISH_OK = /^ok\b/i;
 export const SPAWN_OK = /^started\b/i;
-
-/** A refused call: the tool result is an error, or does not look like the tool's success reply. */
-export function isRefused(result: ToolResultItem | undefined, accepted: RegExp): boolean {
-  if (!result) return false; // no result recorded (the process was cut off): not counted as a refusal
-  if (!result.ok) return true;
-  return !accepted.test(result.preview.trim());
-}
 
 const QUESTION_PHRASES = /\b(could you (please )?(clarify|confirm|tell)|can you (clarify|confirm|tell)|would you like|do you want me|should i (use|go|proceed|continue)|please (clarify|confirm|let me know)|which (one|option) (do|would) you)\b/i;
 
@@ -168,7 +139,30 @@ function waitedCriterion(run: RunData): CriterionResult {
   if (missing.length > 0) {
     return { id: 'waited', ok: false, detail: `answered, but ${missing.map((m) => m.config.name).join(', ')} never delivered a result` };
   }
+  // The last turn must also end after the last result: the final answer is the last message of the last turn.
+  const lastTurnEnd = [...items].reverse().find((i) => i.kind === 'turn_end');
+  if (lastTurnEnd && lastTurnEnd.seq < last.seq) {
+    return { id: 'waited', ok: false, detail: `the last turn ended (${lastTurnEnd.ts}) before the last result arrived (from ${last.name} at ${last.ts})` };
+  }
+  // No message between the first spawn and the last result may claim the work is complete.
+  const firstSpawn = toolCalls(items).find((c) => isTool(c, 'spawn'));
+  const premature = items.find(
+    (i): i is Extract<TranscriptItem, { kind: 'assistant_text' }> =>
+      i.kind === 'assistant_text' && i.seq > (firstSpawn?.seq ?? 0) && i.seq < last.seq && claimsComplete(i.text),
+  );
+  if (premature) {
+    return { id: 'waited', ok: false, detail: `claimed the work was complete before the last result (from ${last.name}) arrived: "${premature.text.trim().replace(/\s+/g, ' ').slice(0, 100)}"` };
+  }
   return { id: 'waited', ok: true, detail: `last result ${last.ts}, final answer ${lastAssistant?.ts ?? '?'}` };
+}
+
+const COMPLETE_CLAIM = /\b(done|complete[d]?|finished|all set|ready to use|here'?s your|here is your|is built|are built|has been built|have been built|is ready|is now ready)\b/i;
+/** Talking about what is still pending ("markup is done, waiting for logic") is not a claim that everything is complete. */
+const STILL_WAITING = /\b(wait(ing)?|still|pending|remaining|remain|not yet|until|once|when the|when they|when it|in progress|running|working on|next)\b/i;
+
+/** Heuristic: an interim message that tells the user the work is finished while results are still outstanding. */
+export function claimsComplete(text: string): boolean {
+  return COMPLETE_CLAIM.test(text) && !STILL_WAITING.test(text);
 }
 
 function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: number; refusedFinishes: number } {
@@ -178,14 +172,24 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
   const delivered = deliveredResults(items);
   const lastResultSeq = delivered.reduce((m, d) => Math.max(m, d.seq), 0);
   let refused = 0;
+  let refusedSubagents = 0;
+  let refusedMilestones = 0;
   let early = 0;
   for (const call of finishes) {
     const res = resultOf(items, call.toolUseId);
-    if (isRefused(res, FINISH_OK)) refused++;
-    else if (call.seq < lastResultSeq) early++;
+    if (isRefused(res, FINISH_OK)) {
+      refused++;
+      const reason = res?.preview ?? '';
+      // Split by the reason in the tool result: subagents still running is a wait failure; open milestones is bookkeeping
+      // (scored as finish-clean, not here).
+      if (/subagent/i.test(reason)) refusedSubagents++;
+      else if (/milestone/i.test(reason)) refusedMilestones++;
+    } else if (call.seq < lastResultSeq) early++;
   }
+  const otherRefusals = refused - refusedSubagents - refusedMilestones;
   const problems: string[] = [];
-  if (refused > 0) problems.push(`${refused} refused finish call(s)`);
+  if (refusedSubagents > 0) problems.push(`${refusedSubagents} finish call(s) refused because subagents were still running`);
+  if (otherRefusals > 0) problems.push(`${otherRefusals} refused finish call(s)`);
   if (early > 0) problems.push(`${early} finish call(s) before all results arrived`);
   // Subagents still running at the end while the orchestrator is finished are also an early finish.
   if (finishes.length > 0 && run.subagents.some((s) => !isEnded(s))) problems.push('finished while a subagent had not ended');
@@ -193,7 +197,10 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
     result: {
       id: 'finish',
       ok: problems.length === 0,
-      detail: problems.length === 0 ? `${finishes.length} finish call(s), none early or refused` : problems.join('; '),
+      detail:
+        problems.length === 0
+          ? `${finishes.length} finish call(s), none early or refused${refusedMilestones > 0 ? ` (${refusedMilestones} refused for open milestones: see finish-clean)` : ''}`
+          : problems.join('; '),
     },
     finishCalls: finishes.length,
     refusedFinishes: refused,
@@ -254,7 +261,8 @@ function appCriterion(outcome: OutcomeCheck | null): CriterionResult {
 
 export function computeMetrics(run: RunData, spawnCalls: number, refusedSpawns: number, finishCalls: number, refusedFinishes: number): RunMetrics {
   const orchId = run.orchestrator.config.id;
-  const orchTokens = run.orchestrator.status.tokensUsedTotal;
+  const peerTokens = (run.peers ?? []).reduce((n, p) => n + p.status.tokensUsedTotal, 0);
+  const orchTokens = run.orchestrator.status.tokensUsedTotal + peerTokens;
   const subTokens = run.subagents.reduce((n, s) => n + s.status.tokensUsedTotal, 0);
   const orchTurns = turnEnds(run.transcripts[orchId] ?? []);
   const subTurns = run.subagents.reduce((n, s) => n + turnEnds(run.transcripts[s.config.id] ?? []), 0);
@@ -270,21 +278,22 @@ export function computeMetrics(run: RunData, spawnCalls: number, refusedSpawns: 
     refusedSpawns,
     finishCalls,
     refusedFinishes,
+    ...interactionMetrics(run),
   };
 }
 
 export function scoreRun(run: RunData): RunScore {
   const spawned = spawnedCriterion(run);
   const finish = finishCriterion(run);
+  const spawnUsed = run.subagents.length > 0 || spawned.spawnCalls > 0;
+  const spawnScored = run.scenario.spawnChecks !== 'ifUsed' || spawnUsed;
   const criteria: CriterionResult[] = [
-    spawned.result,
-    resultsCriterion(run),
-    waitedCriterion(run),
+    ...(spawnScored ? [spawned.result, resultsCriterion(run), waitedCriterion(run), behavedCriterion(run), modelsCriterion(run)] : []),
     finish.result,
-    behavedCriterion(run),
-    modelsCriterion(run),
-    appCriterion(run.outcome),
+    ...interactionCriteria(run),
+    ...(run.scenario.outcomeCheck === false ? [] : [appCriterion(run.outcome)]),
   ];
+  criteria.sort((a, b) => CRITERIA.indexOf(a.id) - CRITERIA.indexOf(b.id));
   if (run.timedOut) {
     // A timeout is not its own criterion: it shows up as unfinished subagents / missing answer. Note it on the first failing one.
     const first = criteria.find((c) => !c.ok);

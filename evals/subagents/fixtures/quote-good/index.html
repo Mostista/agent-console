@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Quote of the day</title></head>
+<body>
+  <blockquote id="quote"></blockquote>
+  <button id="next">New quote</button>
+  <script>
+    const quotes = ['Stay hungry, stay foolish.', 'Simplicity is the ultimate sophistication.', 'Done is better than perfect.', 'Make it work, then make it right.', 'Slow is smooth, smooth is fast.'];
+    let i = 0;
+    const show = () => { document.getElementById('quote').textContent = quotes[i % quotes.length]; i++; };
+    document.getElementById('next').addEventListener('click', show);
+    show();
+  </script>
+</body>
+</html>

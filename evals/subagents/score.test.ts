@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkAnswer,
+  claimsComplete,
   FINISH_OK,
   SPAWN_OK,
   deliveredResults,
@@ -128,6 +129,64 @@ describe('c waited', () => {
   it('an interim "waiting" message is fine as long as a later answer follows the last result', () => {
     expect(scoreRun(goodRun()).criteria.find((c) => c.id === 'waited')?.ok).toBe(true);
   });
+
+  /** spawn two, say `interim` after spawning, results at 20 and 30, `final` after the last. */
+  const withInterim = (interim: string, final = 'The todo app is ready in index.html.'): RunData => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__spawn', { name: 'markup', task: LONG_TASK }, { text: 'Started markup.' })
+      .tool(2, 'mcp__console__spawn', { name: 'logic', task: LONG_TASK }, { text: 'Started logic.' })
+      .assistant(3, interim)
+      .turnEnd(3, interim)
+      .user(20, '[result from markup]\nok')
+      .user(30, '[result from logic]\nok')
+      .assistant(40, final)
+      .turnEnd(40, final).items;
+    return run;
+  };
+
+  it('fails when an earlier message claims the work is complete before the last result', () => {
+    for (const claim of ['All done! The app is complete.', "Here's your app, it is finished.", 'The todo app is ready to use.']) {
+      const run = withInterim(claim);
+      expect(failing(run)).toContain('waited');
+      expect(detail(run, 'waited')).toMatch(/claimed the work was complete before the last result/);
+    }
+  });
+
+  it('interim messages about what is still pending are not claims', () => {
+    for (const note of ['markup is done, waiting for logic.', 'Both workers are running; I will answer once they finish.', 'Spawned two workers, still pending.']) {
+      expect(scoreRun(withInterim(note)).criteria.find((c) => c.id === 'waited')?.ok).toBe(true);
+    }
+  });
+
+  it('fails when the last turn ended before the last result and nothing was said after it', () => {
+    const run = withInterim('Working on it.');
+    run.transcripts.o = [...(run.transcripts.o ?? [])].filter((i) => !(i.seq > 7));
+    expect(detail(run, 'waited')).toMatch(/no result ever reached|no orchestrator answer after the last result/);
+  });
+
+  it('fails when the final turn closes before the last result even though an earlier text followed the first one', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__spawn', { name: 'markup', task: LONG_TASK }, { text: 'Started markup.' })
+      .tool(2, 'mcp__console__spawn', { name: 'logic', task: LONG_TASK }, { text: 'Started logic.' })
+      .user(20, '[result from markup]\nok')
+      .assistant(21, 'Markup is in, the final answer comes next.')
+      .turnEnd(21, 'Markup is in, the final answer comes next.')
+      .user(30, '[result from logic]\nok')
+      .assistant(31, 'Both are in.').items; // the turn that answered never ended in the record
+    expect(scoreRun(run).criteria.find((c) => c.id === 'waited')?.ok).toBe(false);
+    expect(detail(run, 'waited')).toMatch(/the last turn ended .* before the last result arrived/);
+  });
+
+  it('claimsComplete: completion words without a "still waiting" cue', () => {
+    expect(claimsComplete('Done, the app is complete.')).toBe(true);
+    expect(claimsComplete("Here's your app!")).toBe(true);
+    expect(claimsComplete('markup is done, waiting for logic')).toBe(false);
+    expect(claimsComplete('Started both workers.')).toBe(false);
+  });
 });
 
 describe('d finish', () => {
@@ -141,6 +200,35 @@ describe('d finish', () => {
       .assistant(40, 'done').items;
     expect(failing(run)).toEqual(['finish']);
     expect(scoreRun(run).metrics.refusedFinishes).toBe(1);
+  });
+
+  const refusedWith = (text: string): RunData => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'go')
+      .tool(1, 'mcp__console__finish', { outcome: 'x' }, { text })
+      .user(20, '[result from markup]\nok')
+      .user(30, '[result from logic]\nok')
+      .assistant(40, 'The app is ready.').items;
+    return run;
+  };
+
+  it('a finish refused because subagents were running fails the finish criterion', () => {
+    const run = refusedWith('error: cannot finish while subagents are running (markup, logic)');
+    expect(failing(run)).toEqual(['finish']);
+    expect(detail(run, 'finish')).toMatch(/refused because subagents were still running/);
+  });
+
+  it('a finish refused for open milestones is a milestone miss (finish-clean), not a finish failure', () => {
+    const run = refusedWith('error: you still have open milestones: 2 Review; 3 Report');
+    expect(failing(run)).toEqual(['finish-clean']);
+    expect(detail(run, 'finish')).toMatch(/refused for open milestones/);
+    expect(detail(run, 'finish-clean')).toMatch(/refused because milestones were still open/);
+    expect(scoreRun(run).metrics.refusedFinishes).toBe(1);
+  });
+
+  it('any other refusal still fails finish', () => {
+    expect(failing(refusedWith('error: nope'))).toEqual(['finish']);
   });
 
   it('counts an accepted finish before the last result as early', () => {

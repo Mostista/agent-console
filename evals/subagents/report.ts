@@ -1,22 +1,32 @@
 /** Aggregation and rendering of results: pure, tested without running anything. */
 import { findModel } from '@console/shared';
-import { CRITERIA, CRITERION_LABEL, type CriterionId, type RunResult } from './types.js';
+import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type Category, type CriterionId, type RunResult, type UserAction } from './types.js';
+
+type Counts = Record<CriterionId, number>;
+
+const zero = (): Counts => Object.fromEntries(CRITERIA.map((c) => [c, 0])) as Counts;
 
 export interface GroupRow {
   scenario: string;
   orchestrator: string;
+  /** 'messaging' scenarios are reported apart from the core criteria. */
+  group: 'core' | 'messaging';
   runs: number;
   /** Runs that could not be scored at all (server/agent error). */
   errored: number;
-  /** Passes per criterion, over scored runs. */
-  passes: Record<CriterionId, number>;
+  /** Passes per criterion, over the scored runs where it applied. */
+  passes: Counts;
+  /** Scored runs in which the criterion applied. */
+  applicable: Counts;
   scored: number;
-  /** Runs where all seven criteria passed. */
+  /** Runs where every applicable criterion passed. */
   allPass: number;
   avgTokens: number;
   avgWallMs: number;
   avgTurns: number;
   avgSubagents: number;
+  avgQuestions: number;
+  avgPrompts: number;
 }
 
 /** "haiku" / "sonnet" / "opus" for known ids, else the id itself. */
@@ -39,49 +49,74 @@ export function aggregate(results: readonly RunResult[]): GroupRow[] {
   for (const list of groups.values()) {
     const first = list[0] as RunResult;
     const scored = list.filter((r) => r.score !== null);
-    const passes = Object.fromEntries(CRITERIA.map((c) => [c, 0])) as Record<CriterionId, number>;
-    for (const r of scored) for (const c of r.score?.criteria ?? []) if (c.ok) passes[c.id]++;
+    const passes = zero();
+    const applicable = zero();
+    for (const r of scored) {
+      for (const c of r.score?.criteria ?? []) {
+        applicable[c.id]++;
+        if (c.ok) passes[c.id]++;
+      }
+    }
     rows.push({
       scenario: first.scenario,
       orchestrator: first.orchestrator,
+      group: first.group ?? 'core',
       runs: list.length,
       errored: list.length - scored.length,
       passes,
+      applicable,
       scored: scored.length,
       allPass: scored.filter((r) => r.score?.pass).length,
       avgTokens: avg(scored.map((r) => r.score?.metrics.tokensTotal ?? 0)),
       avgWallMs: avg(scored.map((r) => r.score?.metrics.wallMs ?? 0)),
       avgTurns: avg(scored.map((r) => r.score?.metrics.turnsTotal ?? 0)),
       avgSubagents: avg(scored.map((r) => r.score?.metrics.subagentCount ?? 0)),
+      avgQuestions: avg(scored.map((r) => r.score?.metrics.questions ?? 0)),
+      avgPrompts: avg(scored.map((r) => r.score?.metrics.prompts ?? 0)),
     });
   }
   return rows.sort((a, b) => a.scenario.localeCompare(b.scenario) || a.orchestrator.localeCompare(b.orchestrator));
 }
 
-/** Per orchestrator model over all its scenarios: the headline "pass rate" the spec's 95% target is measured on. */
+/**
+ * Per orchestrator model: an ALL row over its core scenarios (the headline rate the 95% target is measured on) and, when it ran
+ * any, a MESSAGING row over the messaging scenarios (reported separately).
+ */
 export function totalsByOrchestrator(rows: readonly GroupRow[]): GroupRow[] {
-  const by = new Map<string, GroupRow[]>();
-  for (const r of rows) by.set(r.orchestrator, [...(by.get(r.orchestrator) ?? []), r]);
   const out: GroupRow[] = [];
-  for (const [orchestrator, list] of by) {
-    const scored = list.reduce((n, r) => n + r.scored, 0);
-    const weighted = (pick: (r: GroupRow) => number): number => (scored === 0 ? 0 : list.reduce((n, r) => n + pick(r) * r.scored, 0) / scored);
-    const passes = Object.fromEntries(CRITERIA.map((c) => [c, list.reduce((n, r) => n + r.passes[c], 0)])) as Record<CriterionId, number>;
-    out.push({
-      scenario: 'ALL',
-      orchestrator,
-      runs: list.reduce((n, r) => n + r.runs, 0),
-      errored: list.reduce((n, r) => n + r.errored, 0),
-      passes,
-      scored,
-      allPass: list.reduce((n, r) => n + r.allPass, 0),
-      avgTokens: weighted((r) => r.avgTokens),
-      avgWallMs: weighted((r) => r.avgWallMs),
-      avgTurns: weighted((r) => r.avgTurns),
-      avgSubagents: weighted((r) => r.avgSubagents),
-    });
+  const orchestrators = [...new Set(rows.map((r) => r.orchestrator))].sort();
+  for (const orchestrator of orchestrators) {
+    for (const group of ['core', 'messaging'] as const) {
+      const list = rows.filter((r) => r.orchestrator === orchestrator && r.group === group);
+      if (list.length === 0) continue;
+      const scored = list.reduce((n, r) => n + r.scored, 0);
+      const weighted = (pick: (r: GroupRow) => number): number => (scored === 0 ? 0 : list.reduce((n, r) => n + pick(r) * r.scored, 0) / scored);
+      const passes = zero();
+      const applicable = zero();
+      for (const c of CRITERIA) {
+        passes[c] = list.reduce((n, r) => n + r.passes[c], 0);
+        applicable[c] = list.reduce((n, r) => n + r.applicable[c], 0);
+      }
+      out.push({
+        scenario: group === 'core' ? 'ALL' : 'MESSAGING',
+        orchestrator,
+        group,
+        runs: list.reduce((n, r) => n + r.runs, 0),
+        errored: list.reduce((n, r) => n + r.errored, 0),
+        passes,
+        applicable,
+        scored,
+        allPass: list.reduce((n, r) => n + r.allPass, 0),
+        avgTokens: weighted((r) => r.avgTokens),
+        avgWallMs: weighted((r) => r.avgWallMs),
+        avgTurns: weighted((r) => r.avgTurns),
+        avgSubagents: weighted((r) => r.avgSubagents),
+        avgQuestions: weighted((r) => r.avgQuestions),
+        avgPrompts: weighted((r) => r.avgPrompts),
+      });
+    }
   }
-  return out.sort((a, b) => a.orchestrator.localeCompare(b.orchestrator));
+  return out;
 }
 
 export function fmtDuration(ms: number): string {
@@ -95,36 +130,74 @@ export function fmtTokens(n: number): string {
   return String(Math.round(n));
 }
 
-const cell = (pass: number, scored: number): string => (scored === 0 ? '-' : `${pass}/${scored}`);
+const cell = (pass: number, of: number): string => (of === 0 ? '-' : `${pass}/${of}`);
+const runsCell = (r: GroupRow): string => String(r.runs) + (r.errored > 0 ? ` (${r.errored} err)` : '');
 
-function tableCells(r: GroupRow): string[] {
-  return [
+/** The criteria of a category that applied to at least one of `rows`, in table order. */
+function categoryCriteria(category: Category, rows: readonly GroupRow[]): CriterionId[] {
+  return CRITERIA.filter((c) => CRITERION_CATEGORY[c] === category && rows.some((r) => r.applicable[c] > 0));
+}
+
+interface Section {
+  title: string;
+  header: string[];
+  body: string[][];
+}
+
+/** Rows (scenario x orchestrator, then the totals) with the criteria of one category as columns. Null when nothing applied. */
+function categorySection(category: Category, rows: readonly GroupRow[]): Section | null {
+  const criteria = categoryCriteria(category, rows);
+  if (criteria.length === 0) return null;
+  const used = rows.filter((r) => criteria.some((c) => r.applicable[c] > 0));
+  const cellsOf = (r: GroupRow): string[] => [r.scenario, shortModel(r.orchestrator), runsCell(r), ...criteria.map((c) => cell(r.passes[c], r.applicable[c]))];
+  const totals = totalsByOrchestrator(used).filter((t) => criteria.some((c) => t.applicable[c] > 0));
+  const title = category === 'messaging' ? 'messaging (reported separately)' : category;
+  return { title, header: ['scenario', 'orch', 'runs', ...criteria.map((c) => CRITERION_LABEL[c])], body: [...used.map(cellsOf), ...totals.map(cellsOf)] };
+}
+
+function overviewSection(rows: readonly GroupRow[]): Section {
+  const cellsOf = (r: GroupRow): string[] => [
     r.scenario,
     shortModel(r.orchestrator),
-    String(r.runs) + (r.errored > 0 ? ` (${r.errored} err)` : ''),
-    ...CRITERIA.map((c) => cell(r.passes[c], r.scored)),
+    runsCell(r),
     cell(r.allPass, r.scored),
+    r.scored === 0 ? '-' : r.avgQuestions.toFixed(1),
+    r.scored === 0 ? '-' : r.avgPrompts.toFixed(1),
     r.scored === 0 ? '-' : r.avgSubagents.toFixed(1),
     r.scored === 0 ? '-' : fmtTokens(r.avgTokens),
     r.scored === 0 ? '-' : fmtDuration(r.avgWallMs),
   ];
+  return {
+    title: 'overview (ALL = every applicable criterion passed)',
+    header: ['scenario', 'orch', 'runs', 'ALL', 'asks', 'prompts', 'subs', 'tokens', 'time'],
+    body: [...rows.map(cellsOf), ...totalsByOrchestrator(rows).map(cellsOf)],
+  };
 }
 
-const HEADER = ['scenario', 'orch', 'runs', ...CRITERIA.map((c) => CRITERION_LABEL[c]), 'ALL', 'subs', 'tokens', 'time'];
+/** One table per category (only those that applied), then the overview. */
+export function sections(rows: readonly GroupRow[]): Section[] {
+  const out: Section[] = [];
+  for (const category of CATEGORIES) {
+    const s = categorySection(category, rows);
+    if (s) out.push(s);
+  }
+  out.push(overviewSection(rows));
+  return out;
+}
 
-/** The compact table printed at the end of a CLI run (plain text, aligned). */
-export function renderTable(rows: readonly GroupRow[]): string {
-  const body = [...rows.map(tableCells), ...(rows.length > 0 ? [[], ...totalsByOrchestrator(rows).map(tableCells)] : [])];
-  const widths = HEADER.map((h, i) => Math.max(h.length, ...body.map((r) => (r[i] ?? '').length)));
+function plainTable(s: Section): string {
+  const widths = s.header.map((h, i) => Math.max(h.length, ...s.body.map((r) => (r[i] ?? '').length)));
   const line = (cells: string[]): string => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join('  ').trimEnd();
-  return [line(HEADER), line(widths.map((w) => '-'.repeat(w))), ...body.map((r) => (r.length === 0 ? '' : line(r)))].join('\n');
+  return [`== ${s.title} ==`, line(s.header), line(widths.map((w) => '-'.repeat(w))), ...s.body.map(line)].join('\n');
 }
 
-function mdTable(rows: readonly GroupRow[]): string {
-  const head = `| ${HEADER.join(' | ')} |`;
-  const sep = `| ${HEADER.map(() => '---').join(' | ')} |`;
-  const lines = [...rows, ...totalsByOrchestrator(rows)].map((r) => `| ${tableCells(r).join(' | ')} |`);
-  return [head, sep, ...lines].join('\n');
+/** The tables printed at the end of a CLI run (plain text, aligned), grouped by category. */
+export function renderTable(rows: readonly GroupRow[]): string {
+  return sections(rows).map(plainTable).join('\n\n');
+}
+
+function mdTable(s: Section): string {
+  return [`### ${s.title}`, '', `| ${s.header.join(' | ')} |`, `| ${s.header.map(() => '---').join(' | ')} |`, ...s.body.map((r) => `| ${r.join(' | ')} |`)].join('\n');
 }
 
 export interface SummaryMeta {
@@ -135,29 +208,44 @@ export interface SummaryMeta {
   scenarios: string[];
   runsPerCell: number;
   fake: boolean;
+  categories?: string[];
 }
 
-/** summary.md: the table, then every failed run with the failing criteria and the reason. */
+/** What the simulated user did, one short line per call. */
+export function describeUserAction(a: UserAction): string {
+  const err = a.error ? ` [FAILED: ${a.error.slice(0, 80)}]` : '';
+  if (a.type === 'message') return `${a.sec}s: sent chat message "${(a.text ?? '').slice(0, 70)}"${err}`;
+  const what = a.answer !== undefined ? `${a.picked !== undefined ? `option ${a.picked + 1}` : 'free text'} "${a.answer.slice(0, 50)}"` : (a.decision ?? '?');
+  const topic = a.blocking ? `${a.tool ?? 'tool'} prompt` : `${a.itemKind ?? 'item'} "${(a.title ?? '').slice(0, 50)}"`;
+  return `${a.sec}s: ${what} for ${topic}${a.comment ? ` + comment "${a.comment.slice(0, 40)}"` : ''}${err}`;
+}
+
+/** summary.md: tables per category, then every failed run with the failing criteria and the reason. */
 export function renderSummary(results: readonly RunResult[], meta: SummaryMeta): string {
   const rows = aggregate(results);
   const out: string[] = [];
-  out.push('# Subagent eval summary', '');
+  out.push('# Agent console eval summary', '');
   out.push(`- started ${meta.startedAt}, ended ${meta.endedAt}`);
   out.push(`- orchestrators: ${meta.orchestrators.map(shortModel).join(', ')}; scenarios: ${meta.scenarios.join(', ')}; runs per cell: ${meta.runsPerCell}`);
+  if (meta.categories && meta.categories.length > 0) out.push(`- categories: ${meta.categories.join(', ')}`);
   out.push(`- protocol variant: ${meta.variant ?? 'default (server wording)'}`);
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
-  out.push('', 'Cells are passes / scored runs. ALL = every criterion a-g passed. subs, tokens and time are averages (tokens: orchestrator + subagents).', '');
-  out.push(mdTable(rows), '');
+  out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed. asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
+  for (const s of sections(rows)) out.push(mdTable(s), '');
   const bad = results.filter((r) => r.error !== undefined || (r.score && !r.score.pass));
   out.push(`## Failures (${bad.length} of ${results.length} runs)`, '');
   if (bad.length === 0) out.push('None.', '');
   for (const r of bad) {
     out.push(`### ${r.scenario} / ${shortModel(r.orchestrator)} / run ${r.run}  (${r.dir})`);
     if (r.error) out.push(`- run error: ${r.error}`);
-    for (const c of r.score?.criteria ?? []) if (!c.ok) out.push(`- ${CRITERION_LABEL[c.id]}: ${c.detail}`);
+    for (const c of r.score?.criteria ?? []) if (!c.ok) out.push(`- [${CRITERION_CATEGORY[c.id]}] ${CRITERION_LABEL[c.id]}: ${c.detail}`);
     if (r.outcome && !r.outcome.ok) {
       for (const s of r.outcome.steps) if (!s.ok && !s.soft) out.push(`  - step "${s.name}" failed${s.detail ? `: ${s.detail}` : ''}`);
       if (r.outcome.consoleErrors.length > 0) out.push(`  - console errors: ${r.outcome.consoleErrors.slice(0, 3).join(' | ')}`);
+    }
+    if (r.userLog && r.userLog.length > 0) {
+      out.push('  - the simulated user:');
+      for (const a of r.userLog.slice(0, 8)) out.push(`    - ${describeUserAction(a)}`);
     }
     out.push('');
   }
@@ -166,7 +254,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
     const m = r.score?.metrics;
     const verdict = r.error ? 'ERROR' : r.score?.pass ? 'pass' : 'FAIL';
     const workers = r.workers.map((w) => `${w.name}:${shortModel(w.model)}`).join(', ') || 'none';
-    out.push(`- ${r.scenario} / ${shortModel(r.orchestrator)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns` : ''}, workers: ${workers}`);
+    out.push(`- ${r.scenario} / ${shortModel(r.orchestrator)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns, ${m.questions} question(s), ${m.prompts} prompt(s)` : ''}, workers: ${workers}`);
   }
   out.push('');
   return out.join('\n');
