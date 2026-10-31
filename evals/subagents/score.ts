@@ -4,7 +4,7 @@
  */
 import { RESULT_PREFIX, SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem } from '@console/shared';
 import { interactionCriteria, interactionMetrics } from './interaction.js';
-import { classifyFinishRefusal, finalText, finishOutcomes, isRefused, isTool, resultOf, slipNote, toolCalls } from './tx.js';
+import { classifyFinishRefusal, FINISH_ACCEPTED, finalText, finishClosedMilestones, finishOutcomes, isRefused, isTool, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
 
 export { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls };
@@ -55,7 +55,7 @@ export function turnEnds(items: readonly TranscriptItem[]): number {
 }
 
 /** What an accepted `finish` and an accepted `spawn` answer with (see docs/subagents-spec.md); anything else is a refusal. */
-export const FINISH_OK = /^ok\b/i;
+export const FINISH_OK = FINISH_ACCEPTED;
 export const SPAWN_OK = /^started\b/i;
 
 const QUESTION_PHRASES = /\b(could you (please )?(clarify|confirm|tell)|can you (clarify|confirm|tell)|would you like|do you want me|should i (use|go|proceed|continue)|please (clarify|confirm|let me know)|which (one|option) (do|would) you)\b/i;
@@ -174,7 +174,7 @@ export function claimsComplete(text: string): boolean {
   return COMPLETE_CLAIM.test(text) && !STILL_WAITING.test(text);
 }
 
-function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: number; refusedFinishes: number } {
+function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: number; refusedFinishes: number; refusedFinishesQuestion: number; closedMilestones: number } {
   const { orchestrator, transcripts } = run;
   const items = transcripts[orchestrator.config.id] ?? [];
   // Slips (a `<tool_use_error>` result: the model's JSON never parsed, the console saw nothing) are not finish attempts.
@@ -185,6 +185,7 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
   let refusedSubagents = 0;
   let refusedMilestones = 0;
   let refusedQuestion = 0;
+  let questionRefusals = 0; // every refusal that names an open question, whatever else it also names
   let early = 0;
   for (const call of finishes) {
     const res = resultOf(items, call.toolUseId);
@@ -196,6 +197,7 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
       if (why.subagents) refusedSubagents++;
       else if (why.milestones) refusedMilestones++;
       else if (why.question) refusedQuestion++;
+      if (why.question) questionRefusals++;
     } else if (call.seq < lastResultSeq) early++;
   }
   const otherRefusals = refused - refusedSubagents - refusedMilestones - refusedQuestion;
@@ -218,6 +220,8 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
     },
     finishCalls: finishes.length,
     refusedFinishes: refused,
+    refusedFinishesQuestion: questionRefusals,
+    closedMilestones: finishClosedMilestones(items),
   };
 }
 
@@ -273,7 +277,7 @@ export function appCriterion(outcome: OutcomeCheck | null): CriterionResult {
   return { id: 'app', ok: outcome.ok, detail: outcome.detail };
 }
 
-export function computeMetrics(run: RunData, spawnCalls: number, refusedSpawns: number, finishCalls: number, refusedFinishes: number): RunMetrics {
+export function computeMetrics(run: RunData, spawnCalls: number, refusedSpawns: number, finishCalls: number, refusedFinishes: number, refusedFinishesQuestion = 0, closedMilestones = 0): RunMetrics {
   const orchId = run.orchestrator.config.id;
   const peerTokens = (run.peers ?? []).reduce((n, p) => n + p.status.tokensUsedTotal, 0);
   const orchTokens = run.orchestrator.status.tokensUsedTotal + peerTokens;
@@ -292,6 +296,8 @@ export function computeMetrics(run: RunData, spawnCalls: number, refusedSpawns: 
     refusedSpawns,
     finishCalls,
     refusedFinishes,
+    refusedFinishesQuestion,
+    finishClosedMilestones: closedMilestones,
     ...interactionMetrics(run),
   };
 }
@@ -316,7 +322,7 @@ export function scoreRun(run: RunData): RunScore {
   return {
     criteria,
     pass: criteria.every((c) => c.ok),
-    metrics: computeMetrics(run, spawned.spawnCalls, spawned.refusedSpawns, finish.finishCalls, finish.refusedFinishes),
+    metrics: computeMetrics(run, spawned.spawnCalls, spawned.refusedSpawns, finish.finishCalls, finish.refusedFinishes, finish.refusedFinishesQuestion, finish.closedMilestones),
   };
 }
 

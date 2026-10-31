@@ -34,6 +34,21 @@ export function isRefused(result: ToolResultItem | undefined, accepted: RegExp):
   return !accepted.test(result.preview.trim());
 }
 
+/**
+ * What an accepted `finish` answers with: `ok: you are finished. ...`, or, when it closed open milestones, the same behind a
+ * `Marked the last milestone done. ` / `Marked 2 open milestones done. ` prefix (round 5, H7). Anything else is a refusal.
+ * The one pattern every finish check shares (score.ts, interaction.ts, finishOutcomes).
+ */
+export const FINISH_ACCEPTED = /^(?:Marked [^.]*\.\s+)?ok\b/i;
+
+/** How many open milestones an accepted `finish` closed: parsed from the reply prefix ("Marked the last milestone done." = 1, "Marked 2 open milestones done." = 2); 0 without a prefix. */
+export function closedMilestonesOf(preview: string): number {
+  const m = /^Marked ([^.]*)\.\s+ok\b/i.exec(preview.trim());
+  if (!m) return 0;
+  const n = /\b(\d+)\b/.exec(m[1] ?? '');
+  return n ? Number(n[1]) : 1;
+}
+
 /** Lower-case, whitespace collapsed: for comparing titles and texts. */
 export const norm = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -81,8 +96,13 @@ export function finishOutcomes(items: readonly TranscriptItem[]): { attempts: To
   const all = toolCalls(items).filter((c) => isTool(c, 'finish'));
   const slips = all.filter((c) => isSlipResult(resultOf(items, c.toolUseId)));
   const attempts = all.filter((c) => !slips.includes(c));
-  const refused = attempts.filter((c) => isRefused(resultOf(items, c.toolUseId), /^ok\b/i));
+  const refused = attempts.filter((c) => isRefused(resultOf(items, c.toolUseId), FINISH_ACCEPTED));
   return { attempts, accepted: attempts.filter((c) => !refused.includes(c)), refused, slips };
+}
+
+/** Open milestones the accepted `finish` calls closed on the agent's behalf (the sum of the `Marked N` prefixes). */
+export function finishClosedMilestones(items: readonly TranscriptItem[]): number {
+  return finishOutcomes(items).accepted.reduce((n, c) => n + closedMilestonesOf(resultOf(items, c.toolUseId)?.preview ?? ''), 0);
 }
 
 /** Appended to a finish criterion's detail when some `finish` calls were slips. */
