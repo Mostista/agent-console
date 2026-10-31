@@ -1,7 +1,8 @@
 /** Command-line parsing for `npm run eval:subagents`. Pure, so it is tested. */
 import { parseArgs } from 'node:util';
 import { MODELS, type EffortLevel } from '@console/shared';
-import { SCENARIOS } from './scenarios.js';
+import { SCENARIOS, scenarioById, scenariosInCategories } from './registry.js';
+import { CATEGORIES, type Category } from './types.js';
 
 /** The orchestrator models the eval accepts; short names map to explicit ids (never aliases). */
 export const ORCHESTRATOR_ALIASES: Record<string, string> = {
@@ -10,13 +11,20 @@ export const ORCHESTRATOR_ALIASES: Record<string, string> = {
   opus: 'claude-opus-5-5',
 };
 
+/** Per-run timeout when neither --timeout-min nor the scenario says otherwise: app builds with questions take a while. */
+export const DEFAULT_TIMEOUT_MIN = 20;
+
 export interface EvalArgs {
   orchestrators: string[];
+  /** The scenarios to run, after --scenarios and --categories. */
   scenarios: string[];
+  /** The --categories filter, or null. */
+  categories: Category[] | null;
   runs: number;
   variant: string | null;
   concurrency: number;
-  timeoutMin: number;
+  /** null: each scenario's own timeout (DEFAULT_TIMEOUT_MIN when it has none). */
+  timeoutMin: number | null;
   settleSec: number;
   stuckSec: number;
   maxAgents: number;
@@ -30,11 +38,12 @@ export interface EvalArgs {
 
 export const USAGE = `Usage: npm run eval:subagents -- [options]
   --orchestrator haiku,sonnet,opus   orchestrator models (default: haiku); full ids such as claude-haiku-5-5 also work
-  --scenarios todo,tip,...           scenario ids (default: all: ${SCENARIOS.map((s) => s.id).join(', ')})
+  --scenarios a,b,...                scenario ids (default: all: ${SCENARIOS.map((s) => s.id).join(', ')})
+  --categories requests,approvals    only scenarios that exercise these categories (${CATEGORIES.join(', ')}); finish and app-works match nearly everything
   --runs N                           repetitions per scenario x orchestrator (default 1)
   --variant FILE                     alternative protocol-note wording (CONSOLE_PROTOCOL_VARIANT_FILE for the server)
-  --concurrency N                    runs in parallel (default 2)
-  --timeout-min N                    per-run timeout in minutes (default 15)
+  --concurrency N                    runs in parallel (default 2); scenarios with different permission modes run one mode after the other
+  --timeout-min N                    per-run timeout in minutes (default: the scenario's own, else ${DEFAULT_TIMEOUT_MIN})
   --settle-sec N                     idle time before a run counts as over (default 6)
   --stuck-sec N                      idle-but-unfinished subagents are scored after this long (default 120)
   --max-agents N                     the server's concurrent-agent cap (default 12)
@@ -70,6 +79,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     options: {
       orchestrator: { type: 'string' },
       scenarios: { type: 'string' },
+      categories: { type: 'string' },
       runs: { type: 'string' },
       variant: { type: 'string' },
       concurrency: { type: 'string' },
@@ -85,17 +95,27 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     strict: true,
   });
   const known = SCENARIOS.map((s) => s.id);
-  const scenarios = csv(values.scenarios, known);
-  for (const s of scenarios) if (!known.includes(s)) throw new Error(`unknown scenario "${s}" (known: ${known.join(', ')})`);
+  let scenarios = csv(values.scenarios, known);
+  for (const s of scenarios) if (!scenarioById(s)) throw new Error(`unknown scenario "${s}" (known: ${known.join(', ')})`);
+  let categories: Category[] | null = null;
+  if (values.categories !== undefined) {
+    const wanted = csv(values.categories, []);
+    for (const c of wanted) if (!(CATEGORIES as readonly string[]).includes(c)) throw new Error(`unknown category "${c}" (known: ${CATEGORIES.join(', ')})`);
+    categories = wanted as Category[];
+    const inCategories = new Set(scenariosInCategories(categories).map((s) => s.id));
+    scenarios = scenarios.filter((s) => inCategories.has(s));
+    if (scenarios.length === 0) throw new Error(`no scenario matches --categories ${categories.join(',')}`);
+  }
   const effort = values.effort ?? 'medium';
   if (!EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}`);
   return {
     orchestrators: [...new Set(csv(values.orchestrator, ['haiku']).map(resolveOrchestrator))],
     scenarios: [...new Set(scenarios)],
+    categories,
     runs: positiveInt('runs', values.runs, 1, 50),
     variant: values.variant ?? null,
     concurrency: positiveInt('concurrency', values.concurrency, 2, 8),
-    timeoutMin: positiveInt('timeout-min', values['timeout-min'], 15, 120),
+    timeoutMin: values['timeout-min'] === undefined ? null : positiveInt('timeout-min', values['timeout-min'], DEFAULT_TIMEOUT_MIN, 120),
     settleSec: positiveInt('settle-sec', values['settle-sec'], 6, 120),
     stuckSec: positiveInt('stuck-sec', values['stuck-sec'], 120, 900),
     maxAgents: positiveInt('max-agents', values['max-agents'], 12, 32),

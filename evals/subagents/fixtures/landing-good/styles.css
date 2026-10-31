@@ -1,0 +1,4 @@
+body { margin: 0; background: #fff4e6; color: #3b1218; font-family: Georgia, serif; }
+header { background: #7a1f2b; color: #fff4e6; padding: 24px; }
+section { padding: 24px; max-width: 640px; margin: auto; }
+nav a { color: #fff4e6; margin-right: 12px; }

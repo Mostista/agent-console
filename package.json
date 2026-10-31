@@ -18,7 +18,8 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present && tsc -p evals/tsconfig.json",
     "test": "npm run build -w shared && npm run test --workspaces --if-present && vitest run --config evals/vitest.config.ts",
-    "eval:subagents": "tsx evals/subagents/cli.ts"
+    "eval:subagents": "tsx evals/subagents/cli.ts",
+    "eval:smoke": "tsx evals/subagents/smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

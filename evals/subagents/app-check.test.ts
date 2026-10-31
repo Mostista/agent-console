@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { BrowserHost, checkApp } from './app-check.js';
-import { scenarioById } from './scenarios.js';
+import { scenarioById } from './registry.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const haveChrome = BrowserHost.chromePath() !== null;
@@ -70,6 +70,40 @@ describe.skipIf(!haveChrome)('app checks in headless Chrome', () => {
     const o = await check('palette', 'palette-broken');
     expect(o.ok).toBe(false);
     expect(failedSteps(o)).toEqual(expect.arrayContaining(['generate shows 5 hex codes', 'clicking a swatch copies its hex code']));
+  });
+
+  it('counter: + - Reset work and rounded buttons are seen', async () => {
+    const o = await check('counter-rounded', 'counter-good');
+    expect(o.steps.filter((s) => !s.ok)).toEqual([]);
+    expect(o.ok).toBe(true);
+    expect(o.steps.find((s) => s.name === 'all buttons are rounded')?.ok).toBe(true);
+  });
+
+  it('counter: square buttons fail only the rounded step', async () => {
+    const o = await check('counter-rounded', 'counter-square');
+    expect(failedSteps(o)).toEqual(['all buttons are rounded']);
+    expect(o.steps.find((s) => s.name === 'all buttons are rounded')?.detail).toMatch(/square button/);
+  });
+
+  it('dice: 1-6 each roll, a history of five, orange button', async () => {
+    const o = await check('dice', 'dice-good');
+    expect(o.steps.filter((s) => !s.ok)).toEqual([]);
+    expect(o.ok).toBe(true);
+  });
+
+  it('quote: New quote cycles through different quotes', async () => {
+    const o = await check('perm-default', 'quote-good');
+    expect(o.steps.filter((s) => !s.ok)).toEqual([]);
+    expect(o.ok).toBe(true);
+  });
+
+  it('landing page: a real page passes, an empty one with a script error fails', async () => {
+    const good = await check('bakery', 'landing-good');
+    expect(good.steps.filter((s) => !s.ok)).toEqual([]);
+    expect(good.ok).toBe(true);
+    const bad = await check('bakery', 'landing-bad');
+    expect(bad.ok).toBe(false);
+    expect(failedSteps(bad)).toEqual(expect.arrayContaining(['has a main heading', 'has several sections', 'has real content', 'no console errors']));
   });
 
   it('an empty folder fails with a clear reason', async () => {

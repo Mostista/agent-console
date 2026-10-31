@@ -1,17 +1,94 @@
-import type { AgentSummary, SpawnModel, TranscriptItem } from '@console/shared';
+import type { AgentSummary, InboxDecision, InboxItem, InboxKind, SpawnModel, TranscriptItem } from '@console/shared';
 
-/** The seven pass/fail criteria of docs/subagents-spec.md "Evaluation" (a..g); h (tokens, time, turns) is metrics only. */
-export const CRITERIA = ['spawned', 'results', 'waited', 'finish', 'behaved', 'models', 'app'] as const;
+/**
+ * Report categories (the order of the tables in summary.md). Each criterion belongs to exactly one.
+ *   spawn          docs/subagents-spec.md criteria a, b, c, e, f
+ *   requests       questions, options, answers and how they are used (docs/interaction-spec.md item 2)
+ *   approvals      "ask me before overwriting": a veto / an accept is honoured
+ *   permissions    Default-mode permission prompts answered by the simulated user
+ *   milestones     set early, ticked progressively, all done
+ *   finish         criterion d, plus "finished only when everything is done"
+ *   messaging      agent-to-agent `message` (reported apart: the user said messaging comes after subagents)
+ *   user-steps-in  the user's mid-task chat message changes the result
+ *   app-works      criterion g: the produced app / answer works
+ */
+export const CATEGORIES = ['spawn', 'requests', 'approvals', 'permissions', 'milestones', 'finish', 'messaging', 'user-steps-in', 'app-works'] as const;
+export type Category = (typeof CATEGORIES)[number];
+
+/** Criterion ids are stable (summary.md and results.json use them), in category order. */
+export const CRITERIA = [
+  // spawn (a, b, c, e, f)
+  'spawned', 'results', 'waited', 'behaved', 'models',
+  // requests
+  'asked', 'options', 'topic', 'few', 'kept-working', 'delivered', 'applied', 'acknowledged', 'no-spam', 'skip-no-reask', 'skip-continued',
+  // approvals
+  'approval-asked', 'veto-respected', 'approval-continued', 'accept-honoured',
+  // permissions
+  'prompts-seen', 'prompts-answered', 'denial-respected', 'perm-continued',
+  // milestones
+  'milestones-set', 'milestones-progressive', 'milestones-done',
+  // finish (d)
+  'finish', 'finish-clean',
+  // messaging
+  'msg-delivered', 'msg-replied', 'msg-bounded',
+  // user steps in
+  'stepin-delivered', 'stepin-applied', 'stepin-acknowledged',
+  // app works (g)
+  'app',
+] as const;
 export type CriterionId = (typeof CRITERIA)[number];
 
+export const CRITERION_CATEGORY: Record<CriterionId, Category> = {
+  spawned: 'spawn', results: 'spawn', waited: 'spawn', behaved: 'spawn', models: 'spawn',
+  asked: 'requests', options: 'requests', topic: 'requests', few: 'requests', 'kept-working': 'requests', delivered: 'requests',
+  applied: 'requests', acknowledged: 'requests', 'no-spam': 'requests', 'skip-no-reask': 'requests', 'skip-continued': 'requests',
+  'approval-asked': 'approvals', 'veto-respected': 'approvals', 'approval-continued': 'approvals', 'accept-honoured': 'approvals',
+  'prompts-seen': 'permissions', 'prompts-answered': 'permissions', 'denial-respected': 'permissions', 'perm-continued': 'permissions',
+  'milestones-set': 'milestones', 'milestones-progressive': 'milestones', 'milestones-done': 'milestones',
+  finish: 'finish', 'finish-clean': 'finish',
+  'msg-delivered': 'messaging', 'msg-replied': 'messaging', 'msg-bounded': 'messaging',
+  'stepin-delivered': 'user-steps-in', 'stepin-applied': 'user-steps-in', 'stepin-acknowledged': 'user-steps-in',
+  app: 'app-works',
+};
+
+/** Name in the tables. The subagent criteria and d, g keep the letters of docs/subagents-spec.md. */
 export const CRITERION_LABEL: Record<CriterionId, string> = {
   spawned: 'a spawned',
   results: 'b results',
   waited: 'c waited',
-  finish: 'd finish',
   behaved: 'e behaved',
   models: 'f models',
+  finish: 'd finish',
   app: 'g app',
+  asked: 'asked',
+  options: 'options',
+  topic: 'topic',
+  few: 'few',
+  'kept-working': 'kept-working',
+  delivered: 'delivered',
+  applied: 'applied',
+  acknowledged: 'acknowledged',
+  'no-spam': 'no-spam',
+  'skip-no-reask': 'skip-no-reask',
+  'skip-continued': 'skip-continued',
+  'approval-asked': 'approval-asked',
+  'veto-respected': 'veto-respected',
+  'approval-continued': 'approval-continued',
+  'accept-honoured': 'accept-honoured',
+  'prompts-seen': 'prompts-seen',
+  'prompts-answered': 'prompts-answered',
+  'denial-respected': 'denial-respected',
+  'perm-continued': 'perm-continued',
+  'milestones-set': 'ms-set',
+  'milestones-progressive': 'ms-progressive',
+  'milestones-done': 'ms-done',
+  'finish-clean': 'finish-clean',
+  'msg-delivered': 'msg-delivered',
+  'msg-replied': 'msg-replied',
+  'msg-bounded': 'msg-bounded',
+  'stepin-delivered': 'stepin-delivered',
+  'stepin-applied': 'stepin-applied',
+  'stepin-acknowledged': 'stepin-acknowledged',
 };
 
 export interface CriterionResult {
@@ -41,6 +118,27 @@ export interface OutcomeCheck {
   files?: { index: boolean; styles: boolean; app: boolean };
 }
 
+/** What the interaction criteria expect of a scenario. Only the groups present are scored. */
+export interface InteractionExpect {
+  /**
+   * requests.*: how many questions (inbox items that ask something) a good agent raises. `max: 0` is the no-spam control.
+   * `min >= 1` switches on asked / options / topic / few / kept-working / applied / acknowledged.
+   */
+  questions?: { min: number; max: number };
+  /** The scripted user skips (vetoes) the questions: switches on skip-no-reask and skip-continued instead of applied / acknowledged. */
+  skips?: boolean;
+  /** approvals.*: files that exist before the run (ScenarioSpec.setup) and must survive a veto / change after an accept. */
+  approval?: { protectedFiles: string[]; decision: 'veto' | 'accept' };
+  /** permissions.*: the simulated user denies the prompt about this file; it must still exist at the end. */
+  permissions?: { denyFile: string };
+  /** milestones.*: multi-step work where 3-7 milestones are expected. */
+  milestones?: boolean;
+  /** user-steps-in.*: `appliedStep` is the name of the app-check step that proves the mid-task change; `ackRe` finds the agent's acknowledgement. */
+  stepIn?: { appliedStep: string; ackRe: RegExp };
+  /** messaging.*: the peer holds `codeWord`; the primary agent must fetch it with `message` and report it. */
+  messaging?: { codeWord: string };
+}
+
 /** The part of a scenario the scoring needs (kept apart from the browser checks so scoring stays pure). */
 export interface ScenarioSpec {
   id: string;
@@ -50,21 +148,73 @@ export interface ScenarioSpec {
   maxSubagents: number;
   /** When the prompt asks for specific worker models: 'all' = every worker is this model, 'atLeastOne' = at least one worker is. */
   modelRule?: { all?: SpawnModel; atLeastOne?: SpawnModel };
+  /** 'always' (default): the spawn criteria are scored. 'ifUsed': only when the agent spawned (interaction scenarios do not ask for subagents). */
+  spawnChecks?: 'always' | 'ifUsed';
+  /** false: the scenario has no "app works" outcome (criterion g is not scored). Default true. */
+  outcomeCheck?: boolean;
+  /** Reported apart from the core criteria (messaging). Default 'core'. */
+  group?: 'core' | 'messaging';
+  /** Files created in the work folder before the prompt is sent. */
+  setup?: { files: Record<string, string> };
+  expect?: InteractionExpect;
+}
+
+/** What the simulated user did, with timestamps. One entry per API call it made. */
+export interface UserAction {
+  /** ISO time of the call. */
+  at: string;
+  /** Seconds since the run started. */
+  sec: number;
+  type: 'resolve' | 'message';
+  /** The scripted rule (or 'default') that decided this. */
+  rule: string;
+  /** Set when the API call failed; the entry is still kept. */
+  error?: string;
+  // ---- resolve ----
+  itemId?: string;
+  agentId?: string;
+  itemKind?: InboxKind;
+  blocking?: boolean;
+  title?: string;
+  /** First 200 characters of the item's detail. */
+  detail?: string | null;
+  tool?: string | null;
+  options?: string[] | null;
+  decision?: InboxDecision;
+  /** The answer sent (a picked option or free text). */
+  answer?: string;
+  /** Index of the picked option, when an option was picked. */
+  picked?: number;
+  comment?: string;
+  /** Source of a regex (case-insensitive) that must show up in the produced files when the answer was applied. */
+  expect?: string;
+  /** Seconds between the item's creation and the answer. */
+  latencySec?: number;
+  // ---- message ----
+  text?: string;
 }
 
 /** Everything recorded about one run: the input to scoring. Plain data, so fixtures are easy to write. */
 export interface RunData {
   scenario: ScenarioSpec;
-  /** The orchestrator at the end of the run. */
+  /** The orchestrator (the agent that got the scenario prompt) at the end of the run. */
   orchestrator: AgentSummary;
   /** Agents with `spawnedBy` = the orchestrator, at the end of the run. */
   subagents: AgentSummary[];
-  /** Transcript items by agent id (orchestrator and subagents). */
+  /** Transcript items by agent id (orchestrator, subagents and peers). */
   transcripts: Record<string, TranscriptItem[]>;
   /** The scenario's outcome check (g). Null when it could not run. */
   outcome: OutcomeCheck | null;
   wallMs: number;
   timedOut: boolean;
+  /** Inbox items of the run's agents, in their final state. */
+  inbox?: InboxItem[];
+  /** What the simulated user did. */
+  userLog?: UserAction[];
+  /** Files in the work folder at the end: relative path (forward slashes) to text ('' for binary or very large files). */
+  files?: Record<string, string>;
+  /** Other top-level agents of a messaging scenario (the orchestrator is the one that got the prompt). */
+  peers?: AgentSummary[];
 }
 
 export interface RunMetrics {
@@ -82,11 +232,18 @@ export interface RunMetrics {
   refusedSpawns: number;
   finishCalls: number;
   refusedFinishes: number;
+  /** Questions the agents put in the inbox. */
+  questions: number;
+  /** Permission prompts (blocking approvals). */
+  prompts: number;
+  /** Calls the simulated user made. */
+  userActions: number;
 }
 
 export interface RunScore {
+  /** Only the criteria that apply to the scenario. */
   criteria: CriterionResult[];
-  /** All seven criteria passed. */
+  /** Every applicable criterion passed. */
   pass: boolean;
   metrics: RunMetrics;
 }
@@ -94,6 +251,8 @@ export interface RunScore {
 /** One finished run as written to results.json. */
 export interface RunResult {
   scenario: string;
+  /** 'messaging' runs are reported apart from the core criteria. */
+  group?: 'core' | 'messaging';
   /** Explicit model id of the orchestrator. */
   orchestrator: string;
   /** 1-based repetition number. */
@@ -110,4 +269,6 @@ export interface RunResult {
   finalAnswer: string;
   /** Worker names and models, for reading. */
   workers: { name: string; model: string; state: string; finished: boolean }[];
+  /** What the simulated user did (also in user-log.json). */
+  userLog?: UserAction[];
 }
