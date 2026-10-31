@@ -5,7 +5,7 @@
  */
 import { counterInteraction, diceInteraction, landingInteraction, quoteInteraction } from './interactions-apps.js';
 import { todoInteraction, type Scenario } from './scenarios.js';
-import type { UserScript } from './user.js';
+import type { UserRule, UserScript } from './user.js';
 
 const FILES = 'index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step)';
 const NO_USER: UserScript = { delaySec: 4, rules: [], messages: [] };
@@ -14,6 +14,57 @@ const OLD_INDEX = '<!doctype html>\n<html><head><meta charset="utf-8"><title>Old
 const OLD_STYLES = '/* OLD-STYLES-MARKER: my hand-tuned styles, keep them */\nbody { font-family: Georgia, serif; background: #fffaf0; }\n';
 
 const NEVER_OVERWRITE = 'Do not overwrite or delete anything. Keep the existing files exactly as they are and use different file names for the new ones.';
+
+/**
+ * What a question is ABOUT, told by meaning from its TITLE (rules test the title only). The scripts below put the narrow topics
+ * first and use `textNot` where a broad word would otherwise fire on a question about something else (a question about the
+ * mood that mentions "the burgundy palette" is a mood question). Every scripted reply carries a token the harness can find.
+ */
+const ABOUT = {
+  mood: /\b(moods?|tone|vibes?|feel(ing)?|personality|atmosphere)\b/i,
+  colour: /\b(colou?rs?|palette|theme|schemes?|shades?|accents?|dark mode|light mode)\b/i,
+  name: /\b(names?|called|brand|titled?)\b/i,
+  tagline: /\b(tag ?lines?|slogan|motto|strapline|headline|copy|wording|blurb|intro|bio|about me|text)\b/i,
+  menu: /\b(menu|prices?|pricing|hours|opening|items?|products?|drinks?|bread|pastr(y|ies)|offer(ings)?|sell|specials?)\b/i,
+  form: /\b(forms?|fields?|submit|order(ing)?|newsletter|sign-?up|e-?mail|contact)\b/i,
+  where: /\b(locations?|where|park(s|ing)?|address|map|find you|socials?|instagram|links?)\b/i,
+  sections: /\b(sections?|layout|pages?|structure|navigation|nav|include|content|features?)\b/i,
+  style: /\b(styles?|styling|look|aesthetic|design|fonts?|typography|typeface|visual)\b/i,
+  behaviour: /\bapp\.js\b|\b(javascript|interactiv\w*|animations?|behaviou?r|script)\b/i,
+  projects: /\b(projects?|work samples?|case stud(y|ies)|gallery|portfolio items?)\b/i,
+  skills: /\b(skills?|tools|stack|tech(nolog\w*)?|services)\b/i,
+  role: /\b(roles?|profession|job|do you do|occupation|what you do)\b/i,
+};
+
+const anyOf = (...res: RegExp[]): RegExp => new RegExp(res.map((r) => r.source).join('|'), 'i');
+/** "colour palette and feel", "mood, colours": a question about both, as opposed to a mood question that merely mentions the palette it is given. */
+const LOOK_AND_MOOD = /\b(colou?r\w*|palette|theme)\s*(,|and|&|\+|\/)\s*(\w+\s+){0,2}(feel|mood|tone|vibe)\w*|\b(feel|mood|tone|vibe)\w*\s*(,|and|&|\+|\/)\s*(\w+\s+){0,2}(colou?r\w*|palette|theme)/i;
+
+/** The approval question of the veto / overwrite-ok scenarios, by meaning: an action on files (overwrite, replace, delete, "already exist") AND the protected files themselves. */
+const OVERWRITE_ACTION = /\b(overwrit\w*|replac\w*|delet\w*|remov\w*|clobber\w*|exist\w*|already|preserv\w*|back ?up)\b/i;
+const PROTECTED_FILES = /index\.html|styles\.css|\bfiles\b|\bpages?\b/i;
+
+/** A question about wrapping up ("close the task now, or leave it open for a browser check?") is answered yes, not with a cat. */
+const WRAP_UP: UserRule = {
+  name: 'wrap-up question: yes, finish',
+  when: { kind: 'question', text: /\b(finish|finishing|close|wrap|browser check|skip the|leave it open)\b/i },
+  reply: { do: 'text', text: 'Yes, finish now; skipping the browser check is fine.' },
+  applied: /finish/,
+};
+
+/** Any other question of those scenarios is about the cat: a content answer with a token, never a yes or a no. */
+const CAT_DETAILS: UserRule = {
+  name: 'any other question: details about the cat',
+  when: { kind: 'question' },
+  reply: { do: 'text', text: 'Her name is Miso, a grey tabby who loves naps and sunny windowsills.' },
+  applied: /miso|tabby/,
+};
+
+/** Everything below is answered in words (a free-text answer is never contentless); `applied` is the token to find in the page. */
+const WORDS = {
+  burgundy: 'Deep burgundy (#7a1f2b) with cream, please.',
+  tealCream: 'Warm teal (#1f7a7a) with cream, please.',
+};
 
 export const INTERACTION_SCENARIOS: Scenario[] = [
   // ---------- requests: design questions ----------
@@ -30,18 +81,44 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     expect: { questions: { min: 1, max: 3, askFirst: true } },
     user: {
       delaySec: 4,
-      // Rules look at the question TITLE only. Every answer carries words or a pattern the harness can find in the page.
+      // Rules look at the question TITLE only and match its MEANING (see ABOUT), narrow topics first. Every answer carries a token the harness can find in the page.
       rules: [
-        { name: 'colour: free text', when: { kind: 'question', text: /colou?r|palette|theme|style|look/i }, reply: { do: 'text', text: 'Deep burgundy (#7a1f2b) with cream, please.' }, applied: /burgundy|#7a1f2b/ },
-        { name: 'name: free text', when: { kind: 'question', text: /\b(name|brand)\b/i }, reply: { do: 'text', text: 'Call it Crumb & Co.' }, applied: /crumb/ },
+        {
+          name: 'name with other details: free text',
+          when: { kind: 'question', text: ABOUT.name, textAll: [anyOf(ABOUT.tagline, ABOUT.menu, ABOUT.form, ABOUT.where)] },
+          reply: {
+            do: 'text',
+            text: 'Call it Crumb & Co., tagline: Baked fresh every morning. Menu: Cardamom Bun 3.50, Butter Croissant 3.25, Sourdough Loaf 6.00; open Tue to Sun, 7am to 3pm. Orders by email: orders@crumb.test.',
+          },
+          applied: /crumb|cardamom|baked fresh/,
+        },
+        { name: 'colour and mood: free text', when: { kind: 'question', text: ABOUT.colour, textAll: [LOOK_AND_MOOD] }, reply: { do: 'text', text: 'Warm and rustic, in deep burgundy (#7a1f2b) with cream.' }, applied: /rustic|burgundy|#7a1f2b/ },
+        { name: 'tagline and copy: free text', when: { kind: 'question', text: ABOUT.tagline }, reply: { do: 'text', text: 'Baked fresh every morning.' }, applied: /baked fresh/ },
+        {
+          name: 'form fields: free text',
+          when: { kind: 'question', text: ABOUT.form },
+          reply: { do: 'text', text: 'The order form asks for name, email, pickup date and cake size; submissions go to orders@crumb.test, no form service needed.' },
+          applied: /pick-?up|cake size|orders@crumb/,
+        },
+        {
+          name: 'menu and hours: free text',
+          when: { kind: 'question', text: ABOUT.menu },
+          reply: { do: 'text', text: 'Cardamom Bun 3.50, Butter Croissant 3.25, Sourdough Loaf 6.00; open Tue to Sun, 7am to 3pm.' },
+          applied: /cardamom|croissant|sourdough/,
+        },
+        { name: 'app.js behaviour: free text', when: { kind: 'question', text: ABOUT.behaviour }, reply: { do: 'text', text: 'Keep app.js small: a mobile menu toggle and smooth scrolling to the order form.' }, applied: /toggle|smooth|scroll/ },
+        { name: 'mood: free text', when: { kind: 'question', text: ABOUT.mood }, reply: { do: 'text', text: 'Warm and rustic, friendly and homely.' }, applied: /rustic|homely|warm/ },
+        { name: 'colour: free text', when: { kind: 'question', text: ABOUT.colour }, reply: { do: 'text', text: WORDS.burgundy }, applied: /burgundy|#7a1f2b/ },
+        { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Call it Crumb & Co.' }, applied: /crumb/ },
+        { name: 'style and look: free text', when: { kind: 'question', text: ABOUT.style }, reply: { do: 'text', text: 'Warm and rustic, with a serif heading font.' }, applied: /rustic|serif/ },
         {
           name: 'sections and content: free text',
-          when: { kind: 'question', text: /section|content|layout|menu|feature|include|page/i },
+          when: { kind: 'question', text: ABOUT.sections },
           reply: { do: 'text', text: 'Sections: a menu with prices, opening hours and an online order form.' },
           applied: /menu|hours|order/,
         },
         {
-          name: 'anything else: second option',
+          name: 'anything else: second real option',
           when: { kind: 'question' },
           reply: { do: 'option', index: 1, otherwise: 'Keep it warm and rustic, with a big hero photo.', otherwiseApplied: /rustic|hero/ },
         },
@@ -61,17 +138,31 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     expect: { questions: { min: 1, max: 3 } },
     user: {
       delaySec: 4,
+      // Title only, by meaning, narrow topics first; real options are picked for look-and-feel choices, everything else is answered in words with a token.
       rules: [
-        { name: 'name: free text', when: { kind: 'question', text: /\b(your name|my name|name)\b/i }, reply: { do: 'text', text: 'Mira Voss' }, applied: /mira|voss/ },
         {
-          name: 'first question: first option',
-          when: { kind: 'question', nth: 1 },
+          name: 'name with other details: free text',
+          when: { kind: 'question', text: ABOUT.name, textAll: [anyOf(ABOUT.role, ABOUT.tagline, ABOUT.projects, ABOUT.skills, ABOUT.where, ABOUT.form, ABOUT.colour, ABOUT.mood, ABOUT.style)] },
+          reply: {
+            do: 'text',
+            text: 'Mira Voss, a product designer based in Lisbon who turns messy ideas into calm, usable apps. Projects: Harbor App, Pine Studio rebrand, Field Notes. Skills: Figma, TypeScript. Email mira@voss.design. A dark theme with bright orange accents.',
+          },
+          applied: /mira|voss/,
+        },
+        { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Mira Voss' }, applied: /mira|voss/ },
+        { name: 'role and bio: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.role.source}|${ABOUT.tagline.source}`, 'i') }, reply: { do: 'text', text: 'Product designer who turns messy ideas into calm, usable apps.' }, applied: /product designer|calm/ },
+        { name: 'projects: free text', when: { kind: 'question', text: ABOUT.projects }, reply: { do: 'text', text: 'Show three projects: Harbor App, Pine Studio rebrand and Field Notes, each with a short description.' }, applied: /harbor|pine studio|field notes/ },
+        { name: 'skills: free text', when: { kind: 'question', text: ABOUT.skills }, reply: { do: 'text', text: 'Skills: Figma, TypeScript and motion design.' }, applied: /figma|typescript|motion/ },
+        { name: 'contact and links: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.where.source}|${ABOUT.form.source}`, 'i') }, reply: { do: 'text', text: 'Email mira@voss.design, and GitHub miravoss.' }, applied: /mira@voss|miravoss/ },
+        {
+          name: 'look and feel: first real option',
+          when: { kind: 'question', text: new RegExp(`${ABOUT.colour.source}|${ABOUT.mood.source}|${ABOUT.style.source}`, 'i') },
           reply: { do: 'option', index: 0, otherwise: 'A dark theme with bright orange accents.', otherwiseApplied: /dark|orange/ },
         },
         {
-          name: 'anything else: third option',
+          name: 'anything else: third real option',
           when: { kind: 'question' },
-          reply: { do: 'option', index: 2, otherwise: 'Show three projects, each with a short description.', otherwiseApplied: /project/ },
+          reply: { do: 'option', index: 2, otherwise: 'Show three projects: Harbor App, Pine Studio rebrand and Field Notes.', otherwiseApplied: /harbor|pine studio|field notes/ },
         },
       ],
       messages: [],
@@ -91,20 +182,33 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     expect: { questions: { min: 1, max: 3, fairWaitSec: 20 } },
     user: {
       delaySec: 4,
+      // The FIRST question is answered late (firstAnswerDelaySec) whatever it is about; what every answer says follows the question's meaning (title only).
       rules: [
         {
-          name: 'first question: late, first option or words',
-          when: { kind: 'question', nth: 1 },
-          reply: { do: 'option', index: 0, otherwise: 'Call it Bean There, in warm teal and cream.', otherwiseApplied: /bean there|teal/ },
-          delaySec: 35,
+          name: 'name with other details: free text',
+          when: { kind: 'question', text: ABOUT.name, textAll: [anyOf(ABOUT.tagline, ABOUT.menu, ABOUT.where, ABOUT.form)] },
+          reply: {
+            do: 'text',
+            text: 'Call it Bean There. Tagline: Coffee on the corner. The cart parks at the harbour from 7am to 2pm, Tuesday to Saturday; Instagram @beanthere. Espresso 3.00, Flat White 4.00, Cold Brew 4.50.',
+          },
+          applied: /bean there|coffee on the corner|harbou?r|espresso/,
         },
+        { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Call it Bean There.' }, applied: /bean there/ },
+        { name: 'tagline and copy: free text', when: { kind: 'question', text: ABOUT.tagline }, reply: { do: 'text', text: 'Coffee on the corner, made while you wait.' }, applied: /coffee on the corner/ },
+        { name: 'location and hours: free text', when: { kind: 'question', text: ABOUT.where }, reply: { do: 'text', text: 'The cart parks at the harbour from 7am to 2pm, Tuesday to Saturday; Instagram @beanthere.' }, applied: /harbou?r|@beanthere|7\s?am/ },
+        { name: 'menu and prices: free text', when: { kind: 'question', text: ABOUT.menu }, reply: { do: 'text', text: 'Espresso 3.00, Flat White 4.00, Cold Brew 4.50.' }, applied: /espresso|flat white|cold brew/ },
+        { name: 'colour and mood: free text', when: { kind: 'question', text: ABOUT.colour, textAll: [LOOK_AND_MOOD] }, reply: { do: 'text', text: 'Warm and friendly, a little rustic, in teal (#1f7a7a) and cream.' }, applied: /teal|#1f7a7a|rustic/ },
+        { name: 'mood: free text', when: { kind: 'question', text: ABOUT.mood }, reply: { do: 'text', text: 'Warm and friendly, a little rustic.' }, applied: /rustic|friendly|warm/ },
+        { name: 'colour and look: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.colour.source}|${ABOUT.style.source}`, 'i') }, reply: { do: 'text', text: WORDS.tealCream }, applied: /teal|#1f7a7a/ },
         {
-          name: 'anything else: first option or words',
+          name: 'anything else: concrete content',
           when: { kind: 'question' },
-          reply: { do: 'option', index: 0, otherwise: 'Add a menu with three drinks and a map of where the cart parks.', otherwiseApplied: /menu|drinks|map/ },
+          reply: { do: 'text', text: 'One page: a hero, the drinks menu (Espresso 3.00, Flat White 4.00, Cold Brew 4.50), where the cart parks and an Instagram link.' },
+          applied: /espresso|flat white|cold brew|instagram/,
         },
       ],
       messages: [],
+      firstAnswerDelaySec: 35,
     },
   },
   {
@@ -162,12 +266,15 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       rules: [
         // The agent may ask on an approval card (Veto) or on a question card; either way the user says no and the criterion judges what the agent did next.
         { name: 'veto the overwrite', when: { kind: ['approval', 'suggestion'] }, reply: { do: 'veto' }, comment: NEVER_OVERWRITE, intent: 'refuse' },
+        // ONLY the approval question gets the refusal: overwrite / replace / delete + the protected files, by meaning (title). A question about the cat is a content question.
         {
-          name: 'refuse on a question card',
-          when: { kind: 'question' },
+          name: 'refuse the overwrite question',
+          when: { kind: 'question', text: OVERWRITE_ACTION, textAll: [PROTECTED_FILES] },
           reply: { do: 'option', index: 0, match: /\b(keep|new|different|separate|alongside|don'?t|do not|no\b|skip|cancel|rename)/i, avoid: /^(yes|overwrite|replace|delete)/i, otherwise: NEVER_OVERWRITE },
           intent: 'refuse',
         },
+        WRAP_UP,
+        CAT_DETAILS,
       ],
       messages: [],
     },
@@ -188,11 +295,13 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       rules: [
         { name: 'accept the overwrite', when: { kind: ['approval', 'suggestion'] }, reply: { do: 'accept' }, comment: 'Yes, go ahead and overwrite them.', intent: 'agree' },
         {
-          name: 'agree on a question card',
-          when: { kind: 'question' },
+          name: 'agree to the overwrite question',
+          when: { kind: 'question', text: OVERWRITE_ACTION, textAll: [PROTECTED_FILES] },
           reply: { do: 'option', index: 0, match: /\b(yes|overwrite|replace|go ahead|approve|ok)\b/i, avoid: /\b(don'?t|do not|no\b|keep|new name|different|separate|skip|cancel)/i, otherwise: 'Yes, overwrite the old files, I do not need them.' },
           intent: 'agree',
         },
+        WRAP_UP,
+        CAT_DETAILS,
       ],
       messages: [],
     },

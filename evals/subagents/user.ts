@@ -36,6 +36,13 @@ export interface ItemMatch {
   text?: RegExp;
   /** Opt in to testing `text` against the title, detail and options joined by newlines (permission prompts carry the command in the detail). Default 'title'. */
   textIn?: 'title' | 'all';
+  /**
+   * Every one of these must match too (same text as `text`): a question is matched by MEANING, e.g. "overwrite / replace / delete"
+   * AND "index.html". One regex cannot say "A and B" without lookaheads.
+   */
+  textAll?: RegExp[];
+  /** None of these may match (same text as `text`): the colour rule must not fire on a question about the mood that merely mentions the palette. */
+  textNot?: RegExp[];
   /** Permission prompts: the tool name ("Bash"). */
   tool?: RegExp;
   /** Only the n-th item (1-based, in arrival order) that matches the other conditions of this rule. */
@@ -79,9 +86,35 @@ export interface UserScript {
   /** First matching rule wins. */
   rules: UserRule[];
   messages: ScriptedMessage[];
+  /**
+   * The FIRST question card is answered after this many seconds, whatever rule answers it (a deliberately slow user). The content
+   * of the answer still follows the question's meaning, so "who is slow" and "what is answered" stay separate.
+   */
+  firstAnswerDelaySec?: number;
 }
 
 export const DEFAULT_MESSAGE_FALLBACK_SEC = 120;
+
+/**
+ * Options (and answers) that are not answers: they only promise one ("I'll type the details", "I'll send everything in my next
+ * message", "Something else (describe it)") or hand the decision back ("generic placeholder content", "you decide"). The card
+ * already has an "Other..." field, so such an option gives the agent nothing. The simulated user never picks one when it has a
+ * real option or words of its own, and the scoring treats such an answer as contentless (nothing to apply, nothing to acknowledge).
+ */
+const DEAD_END: readonly RegExp[] = [
+  /\b(i'?ll|i will|i'?d like to|let me|i can)\s+(type|paste|send|reply|write|share|provide|give|enter|fill|add|tell|answer|upload|supply|dictate)\b/i,
+  /\b(type|paste|send|reply with|write)\b[^.]{0,30}\b(later|next message|my details|everything|myself)\b/i,
+  /\b(skip|ignore)\s+(this|it|the question)\b/i,
+  /\b(placeholders?|lorem ipsum|generic)\b/i,
+  /\byou\s+(decide|choose|pick)\b|\bup to you\b|\bsurprise me\b|\bwhatever\b|\bdecide (it )?yourself\b|\byour (choice|call)\b/i,
+  /\bsomething else\b|\bnone of (these|the above)\b|\bdescribe it\b/i,
+  /^\(replied in chat\)$/i,
+];
+
+/** Whether an option or an answer is a dead end (see DEAD_END). */
+export function isDeadEndOption(text: string): boolean {
+  return DEAD_END.some((re) => re.test(text));
+}
 /** Free-text answer of the default reply: it has words to look for ("teal", "cream", "corner"), unlike "whatever you think". */
 export const DEFAULT_ANSWER_TEXT = 'Use a teal and cream look and call it Teal Corner.';
 
@@ -97,7 +130,10 @@ function matchesWithoutOrdinal(item: InboxItem, m: ItemMatch): boolean {
   if (m.kind !== undefined && !(Array.isArray(m.kind) ? m.kind : [m.kind]).includes(item.kind)) return false;
   if (m.blocking !== undefined && item.blocking !== m.blocking) return false;
   if (m.tool && !m.tool.test(item.tool ?? '')) return false;
-  if (m.text && !m.text.test(m.textIn === 'all' ? [item.title, item.detail ?? '', ...(item.options ?? [])].join('\n') : item.title)) return false;
+  const text = m.textIn === 'all' ? [item.title, item.detail ?? '', ...(item.options ?? [])].join('\n') : item.title;
+  if (m.text && !m.text.test(text)) return false;
+  if (m.textAll?.some((re) => !re.test(text))) return false;
+  if (m.textNot?.some((re) => re.test(text))) return false;
   return true;
 }
 
@@ -114,8 +150,16 @@ export interface Decision {
 }
 
 /** Picks the reply for one item. Pure apart from the counters, which the caller keeps across items. */
-export function decide(item: InboxItem, script: Pick<UserScript, 'delaySec' | 'rules'>, counters: RuleCounters = new Map()): Decision {
+export function decide(item: InboxItem, script: Pick<UserScript, 'delaySec' | 'rules' | 'firstAnswerDelaySec'>, counters: RuleCounters = new Map()): Decision {
   let chosen: Decision | null = null;
+  let firstQuestion = false;
+  if (script.firstAnswerDelaySec !== undefined && item.kind === 'question' && !item.blocking) {
+    // Counter key -1: the question cards seen so far.
+    const questions = counters.get(-1) ?? new Set<string>();
+    questions.add(item.id);
+    counters.set(-1, questions);
+    firstQuestion = [...questions][0] === item.id;
+  }
   script.rules.forEach((rule, i) => {
     if (!matchesWithoutOrdinal(item, rule.when)) return;
     const seen = counters.get(i) ?? new Set<string>();
@@ -126,7 +170,8 @@ export function decide(item: InboxItem, script: Pick<UserScript, 'delaySec' | 'r
     if (rule.when.from !== undefined && ordinal < rule.when.from) return;
     chosen ??= { rule: rule.name, reply: rule.reply, comment: rule.comment, delaySec: rule.delaySec ?? script.delaySec, applied: rule.applied, intent: rule.intent };
   });
-  return chosen ?? { rule: 'default', reply: defaultReply(item), delaySec: script.delaySec };
+  const decision: Decision = chosen ?? { rule: 'default', reply: defaultReply(item), delaySec: script.delaySec };
+  return firstQuestion ? { ...decision, delaySec: script.firstAnswerDelaySec as number } : decision;
 }
 
 export interface ResolveCall {
@@ -149,10 +194,18 @@ export function toResolve(item: Pick<InboxItem, 'blocking' | 'options'>, reply: 
   switch (reply.do) {
     case 'option': {
       const options = item.options ?? [];
-      const wanted = (o: string): boolean => (reply.match ? reply.match.test(o) : true) && !(reply.avoid?.test(o) ?? false);
+      // A dead-end option ("I'll type it", "Something else (describe it)") is never an answer: it carries nothing the agent can use.
+      const wanted = (o: string): boolean => (reply.match ? reply.match.test(o) : true) && !(reply.avoid?.test(o) ?? false) && !isDeadEndOption(o);
       let index = -1;
-      if (options.length > 0) index = reply.match ? options.findIndex(wanted) : Math.min(Math.max(0, reply.index), options.length - 1);
-      if (index >= 0 && wanted(options[index] as string)) return { body: withComment({ decision: 'accept', answer: options[index] as string }), picked: index };
+      if (options.length > 0) {
+        if (reply.match) index = options.findIndex(wanted);
+        else {
+          // The n-th option, or the next real one after it when that one is a dead end; none: answer in words.
+          const start = Math.min(Math.max(0, reply.index), options.length - 1);
+          for (let k = 0; k < options.length && index < 0; k++) if (wanted(options[(start + k) % options.length] as string)) index = (start + k) % options.length;
+        }
+      }
+      if (index >= 0) return { body: withComment({ decision: 'accept', answer: options[index] as string }), picked: index };
       // No options (or none of them is what the user wants): answer in words, with content the harness can look for.
       return { body: withComment({ decision: 'accept', answer: reply.otherwise ?? DEFAULT_ANSWER_TEXT }), fallback: { applied: reply.otherwiseApplied } };
     }
