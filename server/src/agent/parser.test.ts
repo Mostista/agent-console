@@ -341,7 +341,7 @@ describe('compaction (shapes from docs/research/mcp-overhead.md 2.4)', () => {
     const ended = c.outputs.find((o) => o.turnEnded)?.turnEnded;
     expect(ended?.usage).toEqual({ input: 0, cacheCreation: 0, cacheRead: 0, output: 0 });
     expect(ended?.tokensDelta).toBe(1822);
-    expect(ended?.costDeltaUsd).toBeCloseTo(0.0125);
+    expect(ended?.costDeltaUsd).toBeCloseTo((1522 * 0.1 + 300 * 0.5) / 1e6, 8); // Haiku 5.5 is priced from its tokens, not from the CLI's 0.0125
     const item = c.items.find((i) => i.kind === 'turn_end');
     expect(item).toMatchObject({ localCommand: 'compact' });
   });

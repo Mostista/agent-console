@@ -36,8 +36,12 @@ const state = (rt: Rt, id: string) => get(rt, id).status.state;
 const isFinished = (rt: Rt, id: string) => get(rt, id).finished != null;
 /** A worker that delivered a result and is idle again (AgentSummary.reported). */
 const isReported = (rt: Rt, id: string) => get(rt, id).reported === true;
-const userTexts = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
-const replies = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' ? [i.text] : []));
+/** The usage footer every `[result from <name>]` message ends with; most tests look at the text without it (the footer has its own tests). */
+const FOOTER = /\n\(\S[^\n]*: [\d.]+k tokens, [\d.]+k context, \d+ turns?\)$/;
+const noFooter = (t: string): string => t.replace(FOOTER, '');
+const rawUserTexts = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
+const userTexts = (rt: Rt, id: string) => rawUserTexts(rt, id).map(noFooter);
+const replies = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' ? [noFooter(i.text)] : []));
 /** The fake CLI's "merge" turn is open (it echoed the message back) and stays open until another message arrives. */
 const mergeOpen = (rt: Rt, id: string) => userTexts(rt, id).includes('merge');
 const kinds = (rt: Rt, id: string) => rt.manager.timeline(id, 100).map((e) => e.kind);
@@ -52,6 +56,28 @@ function spawn(rt: Rt, parent: string, name: string, task: string, model?: strin
   expect(reply).toMatch(/^Started /);
   return rt.manager.listAgents().find((a) => reply.startsWith(`Started ${a.config.name}.`))!.config.id;
 }
+
+describe('spawn: permission mode', () => {
+  it('in plan mode a worker launches with manual (approvals still reach the inbox), the top-level agent keeps plan, and the reply says so', async () => {
+    const { rt, svc, boss } = setup();
+    rt.manager.updateSettings({ permissionMode: 'plan' });
+    const reply = svc.spawn(boss, { name: 'scout', task: 'hello' });
+    expect(reply).toBe('Started scout. Its result will arrive as a message "[result from scout]". (workers run in Default mode; plan mode is for agents you talk to)');
+    const s = byName(rt, 'scout').config.id;
+    await until(() => isReported(rt, s));
+    expect(argOf(rt, s, '--permission-mode')).toBe('manual');
+    expect(rt.manager.inspect(s).launch!.args).toContain('--permission-prompt-tool');
+    rt.manager.sendMessage(boss, 'x');
+    await until(() => rt.manager.inspect(boss).launch !== null);
+    expect(argOf(rt, boss, '--permission-mode')).toBe('plan');
+  });
+
+  it('no extra clause outside plan mode', () => {
+    const { rt, svc, boss } = setup({ manual: true });
+    expect(svc.spawn(boss, { name: 'scout', task: 'hang' })).toBe('Started scout. Its result will arrive as a message "[result from scout]".');
+    expect(argOf(rt, byName(rt, 'scout').config.id, '--permission-mode')).toBe('manual');
+  });
+});
 
 describe('spawn: the subagent it creates', () => {
   it('has the right config, gets the task as its first message and the parent logs "Spawned"', async () => {

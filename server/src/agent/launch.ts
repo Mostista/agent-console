@@ -111,6 +111,15 @@ export function cleanEnv(base: NodeJS.ProcessEnv): Record<string, string> {
   return out;
 }
 
+/**
+ * The permission mode an agent is actually launched with. A worker (spawned subagent) has nobody to talk to, so Plan mode would only make
+ * it write a plan file and report that nothing was built (self-test, docs/evals/fable-self-test.md): it runs in `manual` instead, and
+ * its approvals still go to the inbox. Agents the user made keep the global mode.
+ */
+export function effectivePermissionMode(global: PermissionMode, worker: boolean): PermissionMode {
+  return worker && global === 'plan' ? 'manual' : global;
+}
+
 export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launch {
   const lean = config.mode !== 'off';
   const args: string[] = [

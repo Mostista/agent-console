@@ -42,7 +42,7 @@ import type { SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
 import { externalizeImages, type Outgoing } from './input.js';
-import { buildAgentSettings, buildLaunch, type Launch } from './launch.js';
+import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch } from './launch.js';
 import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { composePrompt } from '../console/protocol.js';
@@ -51,6 +51,7 @@ import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 import {
   formatFailureMessage,
   formatResultMessage,
+  type TeamEntry,
   pickSubagentSprite,
   reportOutcome,
   subagentPrompt,
@@ -77,7 +78,7 @@ export function launchSignature(config: AgentConfig, permissionMode: PermissionM
     config.fastMode && supportsFastMode(config.model),
     config.mode,
     prompt,
-    permissionMode,
+    effectivePermissionMode(permissionMode, config.spawnedBy != null),
     config.cwd,
   ]);
 }
@@ -171,6 +172,8 @@ interface Runtime {
   awaitingResult: boolean;
   /** Workers: results delivered to the parent so far (persisted as agents.reports). */
   reports: number;
+  /** Workers: when the task or follow-up it is on was sent (ms, this.now); null when it owes nothing, or after a server restart. */
+  workStartedAt: number | null;
   /** Workers: the text of the latest result delivered, kept for the retire report. Null before the first report and after a restart (the transcript is read then). */
   lastReport: string | null;
   /**
@@ -260,6 +263,7 @@ export class AgentManager {
         pendingFinish: null,
         awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
         reports: row.reports,
+        workStartedAt: null,
         lastReport: null,
         parentName: null,
         turnTail: null,
@@ -422,6 +426,7 @@ export class AgentManager {
       pendingFinish: null,
       awaitingResult: config.spawnedBy != null,
       reports: 0,
+      workStartedAt: config.spawnedBy != null ? this.now() : null,
       lastReport: null,
       parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
       turnTail: null,
@@ -448,6 +453,24 @@ export class AgentManager {
     return [...this.runtimes.values()]
       .filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error' && (rt.awaitingResult || this.isActive(rt)))
       .map((rt) => rt.config.name);
+  }
+
+  /** The `team` tool: one entry per worker the agent spawned (retired ones included), in the order they were made. */
+  teamOf(parentId: string): TeamEntry[] {
+    return [...this.runtimes.values()]
+      .filter((rt) => rt.config.spawnedBy === parentId)
+      .map((rt) => {
+        const working = rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error' && (rt.awaitingResult || this.isActive(rt));
+        const state: TeamEntry['state'] = rt.finished !== null ? 'retired' : working ? 'working' : rt.reports > 0 ? 'reported' : 'failed';
+        const start = rt.workStartedAt;
+        return {
+          name: rt.config.name,
+          state,
+          reports: rt.reports,
+          tokens: this.store.agentTotals(rt.config.id).tokensUsed,
+          seconds: state === 'working' ? Math.max(0, Math.round((this.now() - (start ?? this.now())) / 1000)) : null,
+        };
+      });
   }
 
   /**
@@ -590,6 +613,7 @@ export class AgentManager {
     // A worker owes its parent a result for every message it is given (the task, a follow-up, or the user's own words).
     if (rt.config.spawnedBy != null && !rt.awaitingResult) {
       rt.awaitingResult = true;
+      rt.workStartedAt = this.now();
       this.store.setResultSent(rt.config.id, false);
     }
     const msg: Outgoing = options.images && options.images.length > 0 ? { text, images: options.images } : { text };
@@ -1295,7 +1319,7 @@ export class AgentManager {
       {
         claudeExe: this.opts.claudeExe,
         exePrefixArgs: this.opts.exePrefixArgs,
-        permissionMode: settings.permissionMode,
+        permissionMode: effectivePermissionMode(settings.permissionMode, rt.config.spawnedBy != null),
         workspaceDir: rt.config.cwd ?? settings.workspaceDir,
         partialMessages: this.opts.partialMessages,
       },
@@ -1469,7 +1493,8 @@ export class AgentManager {
     rt.reports++;
     rt.lastReport = text;
     this.store.setReports(id, rt.reports);
-    this.reportToParent(rt, formatResultMessage(name, text), text, false);
+    const status = this.status(rt);
+    this.reportToParent(rt, formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }), text, false);
     this.emitAgent(rt); // `reported` / `reports` changed
   }
 
@@ -1481,6 +1506,7 @@ export class AgentManager {
 
   private markReported(rt: Runtime): void {
     rt.awaitingResult = false;
+    rt.workStartedAt = null;
     this.store.setResultSent(rt.config.id, true);
   }
 

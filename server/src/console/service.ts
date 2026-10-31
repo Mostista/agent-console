@@ -18,7 +18,7 @@ import {
   DEFAULT_SPAWN_MODEL,
   SPAWN_MODELS,
 } from '@console/shared';
-import { neutralizeResultText } from '../agent/subagent.js';
+import { formatTeam, neutralizeResultText, type TeamEntry } from '../agent/subagent.js';
 import { detectChatQuestion } from './chat-question.js';
 import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } from './question.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -50,6 +50,8 @@ export interface ConsoleAgents {
   spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel }): AgentSummary;
   /** Names of the agent's workers that are mid-turn (working on the task or a follow-up, or queued for a slot). Idle workers that reported are not listed. */
   runningSubagents?(parentId: string): string[];
+  /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
+  teamOf?(parentId: string): TeamEntry[];
   /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
   retireWorkers?(parentId: string): Promise<string[]>;
   /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
@@ -106,6 +108,11 @@ interface Waiter {
   result?: PermissionResult;
   decidedAt?: number;
 }
+
+/** Questions of an agent that wants to finish and has been waiting this long for the user are decided by the agent itself (docs/evals/fable-self-test.md, 3). */
+export const STALE_QUESTION_MS = 10 * 60_000;
+/** The note on a question the agent decided itself at `finish`. */
+export const DECIDED_BY_AGENT_NOTE = 'decided by the agent (no answer after 10 min)';
 
 const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const shortId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 10);
@@ -322,10 +329,18 @@ export class ConsoleService {
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
     try {
       const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel });
-      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".`;
+      const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
+      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}`;
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  /** The `team` tool: one line per worker, so an orchestrator can decide to wait or move on without being woken by pushes. */
+  team(agentId: string): string {
+    this.mustAgent(agentId);
+    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
+    return formatTeam(this.agents.teamOf?.(agentId) ?? []);
   }
 
   // ---- external agents ----
@@ -382,12 +397,18 @@ export class ConsoleService {
     // again). So open milestones alone no longer block: calling `finish` closes them all. Questions and running subagents still do.
     const m = this.agentById(agentId)?.milestones;
     const openCount = m ? m.items.filter((_, i) => !m.done.includes(i)).length : 0;
-    if (this.openWork(agentId, true) !== null) return `error: you cannot finish yet: ${this.openWork(agentId)}`; // full wording, milestones left untouched
+    // Questions the user never answered: once every one of them is older than STALE_QUESTION_MS they no longer hold the finish up; they are
+    // skipped below and listed in the report as the agent's own decisions (a CLI agent in the same spot would sit idle for hours).
+    const stale = this.staleQuestions(agentId);
+    if (this.openWork(agentId, true, stale.length > 0) !== null) return `error: you cannot finish yet: ${this.openWork(agentId, false, stale.length > 0)}`; // full wording, milestones left untouched
+    const decided = stale.map((q) => `Decided myself: ${clip(q.title.replace(/\s+/g, ' ').trim(), MAX_DECISION - 30)} (no answer)`);
+    decisions = [...decisions, ...decided].slice(0, MAX_DECISIONS);
     try {
       this.agents.requestFinish?.(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions });
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
+    this.skipStale(stale);
     // Accepted: its idle workers (all of them, the guard above saw none mid-turn) go to the shelf with their last report.
     void this.agents.retireWorkers?.(agentId)?.catch((err) => this.log(`could not retire the workers of ${agentId}: ${err instanceof Error ? err.message : String(err)}`));
     this.expireChatCards(agentId);
@@ -712,7 +733,7 @@ export class ConsoleService {
   }
 
   /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. `ignoreMilestones`: the caller (finish) closes open milestones itself and only wants the other blockers. */
-  private openWork(agentId: string, ignoreMilestones = false): string | null {
+  private openWork(agentId: string, ignoreMilestones = false, ignoreQuestions = false): string | null {
     const parts: string[] = [];
     const m = ignoreMilestones ? null : this.agentById(agentId)?.milestones;
     if (m) {
@@ -723,9 +744,9 @@ export class ConsoleService {
       }
     }
     // A question the user has not answered: finishing would throw the answer away (chat-made cards resolve themselves, so they do not count).
-    const asked = this.openRequests(agentId).filter((i) => i.source !== 'chat');
+    const asked = ignoreQuestions ? [] : this.openRequests(agentId).filter((i) => i.source !== 'chat');
     if (asked.length > 0) {
-      parts.push(`${asked.length === 1 ? `your question "${clip(asked[0]!.title, 60)}" is` : `${asked.length} of your questions are`} still unanswered: end your turn and wait for the reply.`);
+      parts.push(`${asked.length === 1 ? `your question "${clip(asked[0]!.title, 60)}" is` : `${asked.length} of your questions are`} still unanswered: end your turn and wait for the reply (after 10 min you may finish).`);
     }
     const running = this.agents.runningSubagents?.(agentId) ?? [];
     if (running.length > 0) {
@@ -737,6 +758,26 @@ export class ConsoleService {
   /** The agent's own questions and approvals still waiting for the user (the `request` tool and chat-made cards; not permission prompts or suggestions). */
   private openRequests(agentId: string): InboxItem[] {
     return this.store.listInboxItems({ status: 'pending', agentId }).filter((i) => !i.blocking && (i.kind === 'question' || i.kind === 'approval'));
+  }
+
+  /**
+   * The agent's open questions and approvals (not chat-made cards) when there is at least one and every one of them has waited
+   * STALE_QUESTION_MS or more; otherwise an empty list (one fresh question keeps all of them, they are answered together).
+   */
+  private staleQuestions(agentId: string): InboxItem[] {
+    const asked = this.openRequests(agentId).filter((i) => i.source !== 'chat');
+    const cutoff = this.now() - STALE_QUESTION_MS;
+    return asked.length > 0 && asked.every((i) => Date.parse(i.createdAt) <= cutoff) ? [...asked].sort((x, y) => Date.parse(x.createdAt) - Date.parse(y.createdAt)) : [];
+  }
+
+  /**
+   * Skips the questions the agent decided itself: the same state as the user's Skip (status vetoed, so the card moves to history and the
+   * UI updates), with the note as its comment. Nothing is delivered to the agent: it is finishing, and "decide yourself" would be false.
+   */
+  private skipStale(items: InboxItem[]): void {
+    for (const item of items) {
+      if (this.store.resolveInboxItem(item.id, 'vetoed', DECIDED_BY_AGENT_NOTE, this.iso(), null)) this.emit(this.store.getInboxItem(item.id)!);
+    }
   }
 
   private pendingChatCards(agentId: string): InboxItem[] {

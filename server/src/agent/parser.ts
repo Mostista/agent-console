@@ -5,6 +5,7 @@ import type {
   UsageWindow,
   UserImageBlock,
 } from '@console/shared';
+import { computedCostUsd } from './pricing.js';
 
 /**
  * Event accounting over raw `claude -p --output-format stream-json --verbose` lines.
@@ -512,7 +513,7 @@ export class EventParser {
     }
 
     const cumulative: Cumulative = {
-      costUsd: typeof ev.total_cost_usd === 'number' ? ev.total_cost_usd : sumCost(modelUsage),
+      costUsd: cumulativeCostUsd(ev.total_cost_usd, modelUsage),
       tokens: sumModelUsageTokens(modelUsage),
     };
     const delta = computeCumulativeDelta(cumulative, this.previousCumulative, this.baseline, sumUsage(usage));
@@ -647,4 +648,24 @@ function sumCost(modelUsage: Json): number {
   let total = 0;
   for (const entry of Object.values(modelUsage)) if (isObject(entry)) total += num(entry.costUSD);
   return total;
+}
+
+/**
+ * The process-cumulative cost of a `result`: the CLI's `total_cost_usd` (or the sum of the per-model `costUSD`), except that the CLI
+ * misprices claude-haiku-5-5, so that model's share is swapped for a figure computed from its token counts (see pricing.ts).
+ */
+export function cumulativeCostUsd(totalCostUsd: unknown, modelUsage: unknown): number {
+  const usage: Json = isObject(modelUsage) ? modelUsage : {};
+  let cost = typeof totalCostUsd === 'number' ? totalCostUsd : sumCost(usage);
+  for (const [model, entry] of Object.entries(usage)) {
+    if (!isObject(entry)) continue;
+    const computed = computedCostUsd(model, {
+      inputTokens: num(entry.inputTokens),
+      outputTokens: num(entry.outputTokens),
+      cacheReadInputTokens: num(entry.cacheReadInputTokens),
+      cacheCreationInputTokens: num(entry.cacheCreationInputTokens),
+    });
+    if (computed !== null) cost += computed - num(entry.costUSD);
+  }
+  return Math.max(0, cost);
 }

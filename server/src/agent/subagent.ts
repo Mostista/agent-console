@@ -74,10 +74,50 @@ export function capResult(text: string, max: number = MAX_RESULT_CHARS): string 
   return `${t.slice(0, max).trimEnd()}\n[cut: ${t.length - max} more characters, see the subagent's chat]`;
 }
 
-/** "[result from <name>]\n<final text>": what the parent receives when a subagent is done. */
-export function formatResultMessage(name: string, text: string): string {
+/** Tokens as "82k" / "23.4k" / "0.6k": one decimal at most, no trailing ".0". */
+export function formatK(tokens: number): string {
+  return `${Math.round(Math.max(0, tokens) / 100) / 10}k`;
+}
+
+/** What a worker's result footer says about its usage (docs/evals/fable-self-test.md, "What I would change first", 4). */
+export interface WorkerUsage {
+  /** Tokens used across the worker's whole life. */
+  tokens: number;
+  /** Its context size now. */
+  context: number;
+  /** Turns it has finished (results delivered). */
+  turns: number;
+}
+
+/** "(<name>: 82k tokens, 23.4k context, 2 turns)": the last line of a result message, so an orchestrator can weigh a worker without a status call. */
+export function formatUsageFooter(name: string, usage: WorkerUsage): string {
+  return `(${name}: ${formatK(usage.tokens)} tokens, ${formatK(usage.context)} context, ${usage.turns} turn${usage.turns === 1 ? '' : 's'})`;
+}
+
+/** "[result from <name>]\n<final text>\n(<name>: ...)": what the parent receives when a subagent is done. The footer is left out when `usage` is. */
+export function formatResultMessage(name: string, text: string, usage?: WorkerUsage): string {
   const body = capResult(neutralizeResultText(text));
-  return `${RESULT_PREFIX}${name}]\n${body === '' ? '(no output)' : body}`;
+  const footer = usage ? `\n${formatUsageFooter(name, usage)}` : '';
+  return `${RESULT_PREFIX}${name}]\n${body === '' ? '(no output)' : body}${footer}`;
+}
+
+/** One worker as the `team` tool lists it. */
+export interface TeamEntry {
+  name: string;
+  /** working: owes a result; reported: delivered at least one and idle; retired: on the shelf; failed: errored or stopped without a report. */
+  state: 'working' | 'reported' | 'retired' | 'failed';
+  reports: number;
+  tokens: number;
+  /** Seconds since the task or follow-up the worker is on was sent; null when it is not working. */
+  seconds: number | null;
+}
+
+/** The `team` tool's reply: one line per worker ("scout: working, 0 reports, 12.5k tokens, 41s"), or a short note when there are none. */
+export function formatTeam(entries: readonly TeamEntry[]): string {
+  if (entries.length === 0) return 'no workers';
+  return entries
+    .map((e) => `${e.name}: ${e.state}, ${e.reports} report${e.reports === 1 ? '' : 's'}, ${formatK(e.tokens)} tokens${e.seconds === null ? '' : `, ${e.seconds}s`}`)
+    .join('\n');
 }
 
 /** "[result from <name>] failed: <reason>": the parent's notice that the subagent could not finish. */
