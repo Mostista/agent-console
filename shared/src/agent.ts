@@ -45,6 +45,8 @@ export interface AgentConfig {
   systemPrompt: string;
   /** Where the user dragged it on the graph; null or missing: auto layout (phase 4). */
   position?: AgentPosition | null;
+  /** Set for a subagent: the agent that spawned it (one-shot, auto-finished after its result; see docs/subagents-spec.md). Null or missing: created by the user. */
+  spawnedBy?: string | null;
 }
 
 /**

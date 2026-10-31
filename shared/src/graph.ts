@@ -65,6 +65,7 @@ export type TimelineKind =
   | 'handoff'
   | 'finished'
   | 'revived'
+  | 'spawned'
   | 'error';
 
 export interface TimelineEvent {
@@ -107,3 +108,17 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   milestones: { enabled: false, sound: false, every: 5, scope: 'team' },
   when: 'away',
 };
+
+/** Subagents (docs/subagents-spec.md). The `spawn` tool's model choice, mapped server-side to explicit ids. */
+export type SpawnModel = 'haiku' | 'sonnet' | 'opus';
+export const SPAWN_MODELS: Record<SpawnModel, string> = {
+  haiku: 'claude-haiku-5-5',
+  sonnet: 'claude-sonnet-5-5',
+  opus: 'claude-opus-5-5',
+};
+/** Most subagents one parent may have running at once. */
+export const MAX_RUNNING_SUBAGENTS = 6;
+/** Prefix of the message that carries a subagent's result to its parent: `[result from <name>]\n<text>`. */
+export const RESULT_PREFIX = '[result from ';
+/** Longest result text delivered to the parent; longer results are cut with a note. */
+export const MAX_RESULT_CHARS = 8000;
