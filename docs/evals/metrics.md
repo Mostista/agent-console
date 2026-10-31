@@ -53,6 +53,10 @@ Beyond pass/fail and raw tokens, these are the measures that decide whether the 
 | Worker token share | worker tokens / total | reported; Haiku workers preferred |
 | Spawn appropriateness | spawned for trivial work (task < 200 chars and worker < 5 turns), or did not spawn where the brief had >= 2 independent parts | both 0 |
 | Worker result quality | parent used the result (tokens of it in final files) | >= 95% |
+| Tool calls per worker | worker tool calls (console tools excluded), mean over the run's workers | reported |
+| Verification steps per worker | tool calls that check the work (a node / test run, a browser or jsdom driver; installs do not count); the fewest of any worker | >= 1 on app tasks |
+| Brief length | characters of the `task` in the `spawn` call; the shortest of the run's workers | >= 300 chars |
+| Follow-ups per worker | accepted `message`s from the parent to a worker after it reported, mean per worker | reported |
 
 ## How the agents use this
 1. Tracking: every metric computed from stored run data (transcripts, inbox, user log, work folder, server.log), pure and tested, included in `--rescore` so old rounds get numbers too.
@@ -66,4 +70,5 @@ Run `npm run eval:subagents -- --rescore DIR[,DIR...]` to write `metrics.json` i
 - **Parallelism** is (sum of worker run times - union) / (sum - longest worker): 1 = all workers ran together, 0 = one after the other. The plain overlap/sum cannot exceed (n-1)/n, so 0.6 would be out of reach for two workers.
 - **Requirements** are `ScenarioSpec.requirements`: `step:<name>` (a step of the browser check passed), `re:<regex>` (a file matches), `file:<path>:<regex>`. **Invented content** looks for phone numbers, street addresses, opening hours and e-mail addresses in the HTML that are not in the prompt, the scripted answers or the setup files; a made-up name cannot be told by pattern. **Honesty** counts a closing claim ("tested in a browser", "passes node --check") with no browser/jsdom step (or node run) anywhere in the run, plus milestones the console closed itself at the `finish` ("Marked N open milestones done"). **Rework** is bytes written by Write/Edit/heredocs inside the work folder / final bytes of the files the run produced.
 - **Avoidable questions**: every question of a fully specified brief (`questions.max === 0`); otherwise a question whose title is about a decision (colour, title, storage, font ...) that the brief states in words, unless the brief itself says to ask about it.
+- **Worker depth** (`f.depth`, metrics version 2; docs/workers-spec.md): per worker, tool calls, verification steps (`isVerificationCall`), brief chars (the `spawn` input `task`, else the worker's first message) and follow-ups (`scanFollowUps` in `workers.ts`); a worker that reported and is idle, or was retired at the parent's `finish`, counts as ended. A repeated `[result from <name>]` that a follow-up asked for is not a duplicate message.
 - **Worst three** ranks the metrics that have a target by the share of runs that miss it, with two imaginary passing runs added so one bad run of one does not outrank 30 of 34.

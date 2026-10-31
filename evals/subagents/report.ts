@@ -1,6 +1,6 @@
 /** Aggregation and rendering of results: pure, tested without running anything. */
 import { findModel } from '@console/shared';
-import type { RunMetrics } from './metrics.js';
+import { BRIEF_TARGET_CHARS, type RunMetrics } from './metrics.js';
 import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type Category, type CriterionId, type RunResult, type UserAction } from './types.js';
 
 type Counts = Record<CriterionId, number>;
@@ -426,6 +426,29 @@ export const METRIC_DEFS: readonly MetricDef[] = [
     target: { text: '0', ok: (v) => v === 0 },
   },
   { id: 'resultUsed', group: 'F', label: 'worker result used', value: (r) => r.metrics.f.resultUsed.share, agg: 'mean', fmt: pct, cell: true, target: { text: '>= 95%', ok: (v) => v >= 0.95 } },
+  // F, worker depth (docs/workers-spec.md): metrics.f.depth is absent in metrics stored before version 2 (read as not measured).
+  { id: 'toolsPerWorker', group: 'F', label: 'tool calls per worker', value: (r) => r.metrics.f.depth?.toolCallsPerWorker ?? null, agg: 'mean', fmt: one, cell: true },
+  {
+    id: 'verifyPerWorker',
+    group: 'F',
+    label: 'verification steps per worker (fewest)',
+    value: (r) => r.metrics.f.depth?.fewestVerification ?? null,
+    agg: 'mean',
+    fmt: one,
+    cell: true,
+    target: { text: '>= 1 on app tasks', ok: (v) => v >= 1, applies: (r) => r.metrics.f.depth?.appTask === true },
+  },
+  {
+    id: 'briefChars',
+    group: 'F',
+    label: 'brief length in chars (shortest)',
+    value: (r) => r.metrics.f.depth?.shortestBrief ?? null,
+    agg: 'mean',
+    fmt: (v) => String(Math.round(v)),
+    cell: true,
+    target: { text: `>= ${BRIEF_TARGET_CHARS} chars`, ok: (v) => v >= BRIEF_TARGET_CHARS },
+  },
+  { id: 'followUpsPerWorker', group: 'F', label: 'follow-ups per worker', value: (r) => r.metrics.f.depth?.followUpsPerWorker ?? null, agg: 'mean', fmt: one, cell: true },
 ];
 
 /** A cell's number for one metric over its runs, or null when none of them measured it. */

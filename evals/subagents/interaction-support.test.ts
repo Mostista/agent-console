@@ -127,7 +127,7 @@ describe('categories', () => {
     expect(parseEvalArgs(['--categories', 'approvals,permissions'], {}).scenarios).toEqual(['veto', 'overwrite-ok', 'perm-default']);
     expect(parseEvalArgs(['--categories', 'messaging'], {}).scenarios).toEqual(['msg-peer']);
     expect(parseEvalArgs(['--categories', 'requests', '--scenarios', 'bakery,veto'], {}).scenarios).toEqual(['bakery']);
-    expect(parseEvalArgs(['--categories', 'spawn'], {}).scenarios).toEqual(['todo', 'tip', 'pomodoro', 'palette', 'control']);
+    expect(parseEvalArgs(['--categories', 'spawn'], {}).scenarios).toEqual(['todo', 'followup', 'tip', 'pomodoro', 'palette', 'control']);
     expect(parseEvalArgs(['--categories', 'requests'], {}).categories).toEqual(['requests']);
     expect(() => parseEvalArgs(['--categories', 'nope'], {})).toThrow(/unknown category/);
     expect(() => parseEvalArgs(['--categories', 'milestones', '--scenarios', 'dice'], {})).toThrow(/no scenario matches/);

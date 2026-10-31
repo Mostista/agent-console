@@ -45,6 +45,24 @@ describe.skipIf(!haveChrome)('app checks in headless Chrome', () => {
     expect(o.files?.styles).toBe(false);
   });
 
+  it('followup: the todo app with a Clear all button (behind a confirm dialog) passes every step', async () => {
+    const o = await check('followup', 'todo-clear');
+    expect(o.steps.filter((s) => !s.ok)).toEqual([]);
+    expect(o.steps.map((s) => s.name)).toEqual(expect.arrayContaining(['clear all removes every todo', 'clear all survives a reload']));
+    expect(o.ok).toBe(true);
+  });
+
+  it('followup: the todo app without the follow-up feature fails only the clear-all step', async () => {
+    const o = await check('followup', 'todo-good');
+    expect(failedSteps(o)).toEqual(['clear all removes every todo']);
+    expect(o.steps.find((s) => s.name === 'clear all removes every todo')?.detail).toMatch(/no "Clear all" button/);
+  });
+
+  it('followup: a "Clear completed" button is not a clear-all control', async () => {
+    const o = await check('followup', 'todo-clear-completed');
+    expect(failedSteps(o)).toContain('clear all removes every todo');
+  });
+
   it('tip: a working calculator shows 57.50 and 22.00', async () => {
     const o = await check('tip', 'tip-good');
     expect(o.steps.filter((s) => !s.ok)).toEqual([]);
