@@ -1,0 +1,2 @@
+#swatches { display: flex; }
+.swatch { width: 8rem; height: 8rem; display: flex; align-items: end; cursor: pointer; }

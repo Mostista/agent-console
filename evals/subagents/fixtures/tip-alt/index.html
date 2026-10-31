@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Split the bill</title></head>
+<body>
+  <form onsubmit="return false">
+    <label for="a">Total bill ($)</label><input id="a" type="text" placeholder="0.00">
+    <label for="t">Tip</label>
+    <select id="t"><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option></select>
+    <label for="p">Split between</label><input id="p" type="number" min="1" value="1">
+    <button id="go" type="button">Calculate</button>
+  </form>
+  <div id="result"></div>
+  <script>
+    document.getElementById('go').onclick = () => {
+      const bill = Number(document.getElementById('a').value);
+      const tip = Number(document.getElementById('t').value);
+      const n = Number(document.getElementById('p').value);
+      document.getElementById('result').textContent = `Per person: $${(bill * (100 + tip) / 100 / n).toFixed(2)}`;
+    };
+  </script>
+</body>
+</html>

@@ -16,8 +16,9 @@
   "scripts": {
     "dev": "npm run build -w shared && npm run build -w console-mcp && concurrently -k -n shared,server,web -c gray,yellow,cyan \"npm run dev -w shared\" \"npm run dev -w server\" \"npm run dev -w web\"",
     "build": "npm run build --workspaces --if-present",
-    "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present",
-    "test": "npm run build -w shared && npm run test --workspaces --if-present"
+    "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present && tsc -p evals/tsconfig.json",
+    "test": "npm run build -w shared && npm run test --workspaces --if-present && vitest run --config evals/vitest.config.ts",
+    "eval:subagents": "tsx evals/subagents/cli.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
