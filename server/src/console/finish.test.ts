@@ -177,7 +177,9 @@ describe('the finish guard for unanswered requests', () => {
     const ms = rt.manager.getAgent(w).status.milestones!;
     expect(ms.done).toEqual([0, 1, 2]);
     expect(ms.current).toBeNull();
-    expect(rt.manager.timeline(w, 20).some((e) => e.text.includes('Reached milestone 3 of 3: Verify and finish'))).toBe(true);
+    expect(rt.manager.timeline(w, 20).some((e) => e.text === 'Milestone 3 of 3 closed at finish: Verify and finish')).toBe(true);
+    expect(ms.closedAtFinish).toEqual([2]); // only the one finish closed, not the two the agent ticked
+    expect(rt.manager.timeline(w, 20).filter((e) => e.text.startsWith('Reached milestone')).length).toBe(2);
     await until(() => finishedOf(rt, w) !== null);
   });
 
@@ -189,6 +191,7 @@ describe('the finish guard for unanswered requests', () => {
     svc.request(w, { title: 'Which one?', kind: 'question' });
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open .* your question "Which one\?" is still unanswered/);
     expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0, 1]);
+    expect(rt.manager.getAgent(w).status.milestones!.closedAtFinish).toBeUndefined(); // a refusal closes nothing
   });
 
   it('marks all open milestones done and finishes, however many are open', async () => {
@@ -199,7 +202,11 @@ describe('the finish guard for unanswered requests', () => {
     const ms = rt.manager.getAgent(w).status.milestones!;
     expect(ms.done).toEqual([0, 1, 2]);
     expect(ms.current).toBeNull();
-    expect(rt.manager.timeline(w, 20).some((e) => e.text.includes('Reached milestone 3 of 3: c'))).toBe(true);
+    expect(ms.closedAtFinish).toEqual([1, 2]);
+    const lines = rt.manager.timeline(w, 20).map((e) => e.text);
+    expect(lines).toContain('Milestone 2 of 3 closed at finish: b');
+    expect(lines).toContain('Milestone 3 of 3 closed at finish: c');
+    expect(lines).toContain('Reached milestone 1 of 3: a');
     await until(() => finishedOf(rt, w) !== null);
   });
 
@@ -208,14 +215,16 @@ describe('the finish guard for unanswered requests', () => {
     svc.milestones(w, { set: ['a', 'b', 'c'] });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open milestones done. ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0, 1, 2]);
+    expect(rt.manager.getAgent(w).status.milestones!.closedAtFinish).toEqual([0, 1, 2]);
     await until(() => finishedOf(rt, w) !== null);
   });
 
   it('says nothing about milestones when none are open', async () => {
     const { rt, svc, w } = setup();
-    svc.milestones(w, { set: ['a', 'b'] });
-    svc.milestones(w, { completed: 2 });
+    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    svc.milestones(w, { completed: 3 });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('ok: you are finished. Reply with one short closing line.');
+    expect(rt.manager.getAgent(w).status.milestones!.closedAtFinish).toBeUndefined();
     await until(() => finishedOf(rt, w) !== null);
   });
 

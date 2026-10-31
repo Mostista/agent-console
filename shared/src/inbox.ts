@@ -89,6 +89,8 @@ export interface Milestones {
   done: number[];
   /** Index being worked on now, or null when everything is done. */
   current: number | null;
+  /** Indexes (a subset of `done`) that `finish` closed itself, because the agent never ticked them. Absent or empty when there are none. */
+  closedAtFinish?: number[];
 }
 
 export const MIN_MILESTONES = 3;
