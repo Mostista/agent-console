@@ -268,7 +268,7 @@ function modelsCriterion(run: RunData): CriterionResult {
   return { id: 'models', ok: problems.length === 0, detail: problems.length === 0 ? `workers: ${mix}` : problems.join('; ') };
 }
 
-function appCriterion(outcome: OutcomeCheck | null): CriterionResult {
+export function appCriterion(outcome: OutcomeCheck | null): CriterionResult {
   if (!outcome) return { id: 'app', ok: false, detail: 'outcome check did not run' };
   return { id: 'app', ok: outcome.ok, detail: outcome.detail };
 }

@@ -20,6 +20,11 @@ export interface RuntimeOptions {
   consoleUrl?: string;
   /** Override how console-mcp is started (tests). Default: the built console-mcp, else its source through tsx. */
   mcpServer?: McpServerSpec;
+  /**
+   * Eval control condition ONLY (CONSOLE_PLAIN_AGENTS=1, read in index.ts; never in the UI or the API): every agent is a bare
+   * `claude` process: no console MCP server, no protocol note, no chat-question cards. Default false.
+   */
+  plainAgents?: boolean;
   log?: (message: string) => void;
 }
 
@@ -60,7 +65,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     broadcast: (m) => hub.broadcast(m),
     partialMessages: options.partialMessages,
     stopGraceMs: options.stopGraceMs,
-    mcpServer: options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`),
+    mcpServer: options.plainAgents ? undefined : (options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`)),
+    plainAgents: options.plainAgents,
     log: options.log,
   });
   const consoleService = new ConsoleService({ store, agents: manager, broadcast: (m) => hub.broadcast(m), log: options.log });

@@ -12,8 +12,9 @@ import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
 import { readWorkFiles } from './files.js';
 import { DEFAULT_MIN_WORDS, labelWords, reassessRealContent } from './interactions-apps.js';
 import { historyFromEvents } from './milestones.js';
-import { aggregate, renderSummary, shortModel, type SummaryMeta } from './report.js';
+import { aggregate, orchLabel, renderSummary, shortModel, type SummaryMeta } from './report.js';
 import { scenarioById } from './registry.js';
+import { scorePlainRun } from './plain.js';
 import { scoreRun } from './score.js';
 import { CRITERION_CATEGORY, CRITERION_LABEL, type CriterionId, type MilestoneSnapshot, type OutcomeCheck, type RunData, type RunResult, type RunScore, type UserAction } from './types.js';
 
@@ -131,7 +132,7 @@ export function rescoreBatch(batchDir: string): RescoreOutput {
       results.push(run);
       continue;
     }
-    const score = scoreRun(data);
+    const score = run.plain ? scorePlainRun(data) : scoreRun(data);
     results.push({ ...run, score, rescored: { previousPass: run.score?.pass ?? null, flips: flipsOf(run.score, score) } });
   }
   return { meta: { ...original.meta, rescoredAt: new Date().toISOString(), source: path.basename(batchDir) }, results, skipped };
@@ -148,7 +149,7 @@ export function renderRescoredSummary(out: RescoreOutput): string {
   if (changed.length === 0) lines.push('None.', '');
   for (const r of changed) {
     const before = r.rescored?.previousPass === null ? '?' : r.rescored?.previousPass ? 'pass' : 'FAIL';
-    lines.push(`### ${r.scenario} / ${shortModel(r.orchestrator)} / run ${r.run}: ${before} -> ${r.score?.pass ? 'pass' : 'FAIL'}`);
+    lines.push(`### ${r.scenario} / ${orchLabel(r.orchestrator, r.plain)} / run ${r.run}: ${before} -> ${r.score?.pass ? 'pass' : 'FAIL'}`);
     for (const f of r.rescored?.flips ?? []) lines.push(`- [${CRITERION_CATEGORY[f.criterion]}] ${CRITERION_LABEL[f.criterion]}: ${verdictWord(f.was)} -> ${verdictWord(f.now)}: ${f.detail}`);
     lines.push('');
   }

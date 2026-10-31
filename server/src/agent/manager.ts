@@ -121,6 +121,8 @@ export interface ManagerOptions {
   stopGraceMs?: number;
   /** Without it, agents start with no console tools (unit tests of the runtime). */
   mcpServer?: McpServerSpec;
+  /** Eval control condition (see RuntimeOptions.plainAgents): also turns off the chat-question detector. Implies no mcpServer. */
+  plainAgents?: boolean;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -1189,7 +1191,7 @@ export class AgentManager {
   private announceIdle(rt: Runtime): void {
     const text = rt.turnTail;
     rt.turnTail = null;
-    if (!text || rt.finished || rt.pendingFinish || rt.paused) return;
+    if (!text || this.opts.plainAgents || rt.finished || rt.pendingFinish || rt.paused) return;
     if (rt.deferred.length > 0 || rt.held.length > 0 || this.pending.some((p) => p.agentId === rt.config.id)) return; // something else is about to reach the agent
     try {
       this.consoleHooks?.onAgentIdle?.(rt.config.id, text);

@@ -13,6 +13,7 @@ const runtime = createRuntime({
   claudeExe: process.execPath,
   exePrefixArgs: [path.join(repoRoot, 'server', 'test', 'fake-claude.mjs')],
   stopGraceMs: 500,
+  plainAgents: process.env.CONSOLE_PLAIN_AGENTS === '1',
   log: (m) => console.log(`[agent] ${m}`),
 });
 seedDefaultAgent(runtime.manager);
