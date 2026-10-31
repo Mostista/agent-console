@@ -161,10 +161,15 @@ interface Runtime {
   /** The agent called `finish`: its report waits for the current turn to end, then the process is stopped. */
   pendingFinish: { outcome: string; decisions: string[] } | null;
   /**
-   * A subagent whose first turn has not been reported to its parent yet. Cleared (and persisted as result_sent) when the
-   * result, or a failure notice, is delivered. Always false for agents the user made, and for a revived subagent.
+   * A worker that has a task or follow-up whose result has not been delivered to its parent yet. Set when a message is
+   * sent to the worker, cleared (and persisted as result_sent) when its result, or a failure notice, is delivered.
+   * Always false for agents the user made.
    */
   awaitingResult: boolean;
+  /** Workers: results delivered to the parent so far (persisted as agents.reports). */
+  reports: number;
+  /** Workers: the text of the latest result delivered, kept for the retire report. Null before the first report and after a restart (the transcript is read then). */
+  lastReport: string | null;
   /**
    * Subagents: the parent's name as it was when the subagent was made (or first launched after a restart), used in its prompt.
    * Frozen on purpose: the prompt is part of the launch signature, and a parent that is renamed or deleted must not make a
@@ -249,6 +254,8 @@ export class AgentManager {
         finished: row.finished,
         pendingFinish: null,
         awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
+        reports: row.reports,
+        lastReport: null,
         parentName: null,
         turnTail: null,
       });
@@ -405,6 +412,8 @@ export class AgentManager {
       finished: null,
       pendingFinish: null,
       awaitingResult: config.spawnedBy != null,
+      reports: 0,
+      lastReport: null,
       parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
       turnTail: null,
     };
@@ -414,7 +423,7 @@ export class AgentManager {
     return this.summary(rt);
   }
 
-  // ---- subagents (docs/subagents-spec.md) ----
+  // ---- workers: spawned subagents that stay alive after each report (docs/subagents-spec.md, docs/workers-spec.md) ----
 
   /** True for an agent a parent spawned (not one the user made). */
   isSubagent(id: string): boolean {
@@ -422,17 +431,47 @@ export class AgentManager {
   }
 
   /**
-   * Names of the parent's subagents that have not reported yet: spawned by it, first turn not reported, not finished, and
-   * still able to produce a result (a stopped or crashed one has already told the parent it failed).
+   * Names of the parent's workers that are mid-turn: spawned by it, not finished, and with a task or follow-up still to be
+   * answered (not yet reported, or a turn still running or queued) and able to answer it (a stopped or crashed one has already
+   * told the parent it failed). A worker that reported and is idle is not running.
    */
   runningSubagents(parentId: string): string[] {
     return [...this.runtimes.values()]
-      .filter((rt) => rt.config.spawnedBy === parentId && rt.awaitingResult && rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error')
+      .filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error' && (rt.awaitingResult || this.isActive(rt)))
       .map((rt) => rt.config.name);
   }
 
   /**
-   * The `spawn` tool: creates a subagent of `parentId` (role worker, reports to and spawned by the parent, Haiku or Sonnet,
+   * The parent finished: its idle workers are retired. Each one's process is stopped and it goes to the Completed shelf with its
+   * last report as the completion report (source 'agent', worked with the parent). A worker that is mid-turn (the console refuses
+   * `finish` then), errored, or that never reported is left alone. Resolves when the workers are on the shelf.
+   */
+  async retireWorkers(parentId: string): Promise<string[]> {
+    const parent = this.runtimes.get(parentId);
+    if (!parent) return [];
+    const retired: string[] = [];
+    const jobs: Promise<void>[] = [];
+    for (const rt of [...this.runtimes.values()]) {
+      if (rt.config.spawnedBy !== parentId || rt.finished !== null || rt.state === 'error' || rt.reports === 0) continue;
+      if (rt.awaitingResult || this.isActive(rt)) continue;
+      const text = rt.lastReport ?? this.lastAssistantText(rt.config.id) ?? '';
+      retired.push(rt.config.name);
+      jobs.push(
+        this.completeFinish(rt, {
+          outcome: reportOutcome(text),
+          decisions: [],
+          source: 'agent',
+          workedWith: this.parentAsPartner(rt),
+          eventText: `Retired by ${parent.config.name}`,
+        }).catch((err) => this.log(`[${rt.config.name}] retire failed: ${errText(err)}`)),
+      );
+    }
+    await Promise.all(jobs);
+    return retired;
+  }
+
+  /**
+   * The `spawn` tool: creates a worker of `parentId` (role worker, reports to and spawned by the parent, Sonnet by default or Haiku,
    * lean mode, the parent's working folder, an automatic sprite) and sends it `task` as its first message. The parent does not
    * have to be an orchestrator: spawning makes it one in the UI sense without changing its configured role.
    * Throws an ApiError with a short message when it cannot.
@@ -538,6 +577,11 @@ export class AgentManager {
     if (rt.finished) {
       // Finished agents take nothing: the user must Revive first; the console service refuses agent messages before getting here.
       throw new ApiError(409, 'finished', options.automated ? `${rt.config.name} has finished` : `${rt.config.name} has finished: revive it first to continue the conversation`);
+    }
+    // A worker owes its parent a result for every message it is given (the task, a follow-up, or the user's own words).
+    if (rt.config.spawnedBy != null && !rt.awaitingResult) {
+      rt.awaitingResult = true;
+      this.store.setResultSent(rt.config.id, false);
     }
     const msg: Outgoing = options.images && options.images.length > 0 ? { text, images: options.images } : { text };
     if (options.automated !== true && this.pauseAllActive) this.resumeAll(); // the user spoke: a pause-all is over
@@ -835,7 +879,7 @@ export class AgentManager {
   /** Stops the process, drops what was waiting for the agent, expires its open requests and marks it finished. */
   private async completeFinish(
     rt: Runtime,
-    report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source'> & { workedWith?: CompletionReport['workedWith'] },
+    report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source'> & { workedWith?: CompletionReport['workedWith']; eventText?: string },
   ): Promise<void> {
     const id = rt.config.id;
     rt.pendingFinish = null;
@@ -863,7 +907,7 @@ export class AgentManager {
     rt.finished = info;
     this.store.setFinished(id, info);
     this.record(rt, [{ kind: 'status', ts: nowIso, status: 'finished', ...(hadQueue ? { detail: 'messages waiting for it were dropped' } : {}) }]);
-    this.journal.event(id, 'finished', report.source === 'agent' ? `Finished: ${firstLine(report.outcome)}` : 'Marked as finished');
+    this.journal.event(id, 'finished', report.eventText ?? (report.source === 'agent' ? `Finished: ${firstLine(report.outcome)}` : 'Marked as finished'));
     this.emitAgent(rt);
   }
 
@@ -1287,12 +1331,16 @@ export class AgentManager {
       const pending = rt.pendingFinish;
       void this.completeFinish(rt, { ...pending, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
     }
-    if (out.turnEnded && rt.awaitingResult) this.onSubagentTurnEnded(rt, out.turnEnded);
+    if (out.turnEnded && rt.config.spawnedBy != null && !rt.finished) this.onSubagentTurnEnded(rt, out.turnEnded);
   }
 
-  // ---- internals: subagent results ----
+  // ---- internals: worker reports ----
 
-  /** The first turn of a subagent has ended. Success: its final text goes to the parent and it is finished. Error: the parent hears it failed and the subagent stays. */
+  /**
+   * A turn of a worker has ended (the task, or a follow-up). Success: its final text goes to the parent as `[result from <name>]`,
+   * it counts as a report, and the worker stays alive and idle (the parent's `finish` retires it). Error: the parent hears it
+   * failed and the worker stays in the error state.
+   */
   private onSubagentTurnEnded(rt: Runtime, turn: TurnSummary): void {
     const id = rt.config.id;
     const name = rt.config.name;
@@ -1310,13 +1358,14 @@ export class AgentManager {
       return;
     }
     const text = turn.resultText.trim() || (this.lastAssistantText(id) ?? '').trim();
+    rt.reports++;
+    rt.lastReport = text;
+    this.store.setReports(id, rt.reports);
     this.reportToParent(rt, formatResultMessage(name, text), text, false);
-    void this.completeFinish(rt, { outcome: reportOutcome(text), decisions: [], source: 'agent', workedWith: this.parentAsPartner(rt) }).catch((err) =>
-      this.log(`[${name}] finish failed: ${errText(err)}`),
-    );
+    this.emitAgent(rt); // `reported` / `reports` changed
   }
 
-  /** A subagent that will never produce a result (crashed, stopped, deleted before it finished): the parent is told, once. */
+  /** A worker that will never produce the result it owes (crashed, stopped, deleted before it finished): the parent is told, once. */
   private subagentGaveUp(rt: Runtime, reason: string): void {
     this.markReported(rt);
     this.reportToParent(rt, formatFailureMessage(rt.config.name, reason), `Failed: ${reason}`, true);
@@ -1401,7 +1450,15 @@ export class AgentManager {
   }
 
   private summary(rt: Runtime): AgentSummary {
-    return { config: { ...rt.config, position: rt.config.position ?? null }, status: this.status(rt), finished: rt.finished };
+    const worker = rt.config.spawnedBy != null;
+    return {
+      config: { ...rt.config, position: rt.config.position ?? null },
+      status: this.status(rt),
+      finished: rt.finished,
+      // A worker that has delivered a result and is idle again (nothing owed, no turn running).
+      reported: worker && rt.reports > 0 && !rt.awaitingResult && !this.isActive(rt) && rt.state !== 'error',
+      reports: worker ? rt.reports : 0,
+    };
   }
 
   private status(rt: Runtime): AgentStatus {

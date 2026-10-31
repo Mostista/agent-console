@@ -50,16 +50,18 @@ describe('subagent sprites', () => {
   });
 });
 
-describe('subagent prompt', () => {
-  it('is short, Claude-like and has no console tools in it', () => {
+describe('worker note', () => {
+  it('is exactly the spec wording (docs/workers-spec.md), at most 60 words, with no console tools in it', () => {
     const p = subagentPrompt('', 'boss');
-    expect(p).toMatch(/^You are a subagent working for boss\./);
-    expect(p).toContain('that reply is returned to boss');
-    expect(p).toMatch(/cannot ask questions/);
+    expect(p).toBe(
+      'You are a worker for boss. Do the task below completely: build it, test it yourself, fix what fails. ' +
+        'Then reply with a report: what you did, how you verified it, what is left or uncertain. ' +
+        'That reply goes to boss, who may send follow-ups; treat each as more work on the same task.',
+    );
+    expect(p.split(/\s+/).length).toBeLessThanOrEqual(60);
     expect(p).not.toMatch(/milestones|finish|mcp__console/);
-    expect(p.split(/\s+/).length).toBeLessThan(80);
-    expect(subagentPrompt('', null)).toContain('working for its parent');
-    expect(subagentPrompt('Be terse.', 'boss')).toMatch(/^Be terse\.\n\nYou are a subagent/);
+    expect(subagentPrompt('', null)).toContain('worker for its parent');
+    expect(subagentPrompt('Be terse.', 'boss')).toMatch(/^Be terse\.\n\nYou are a worker for boss/);
   });
 });
 
@@ -108,11 +110,10 @@ describe('report outcome and task headline', () => {
 });
 
 describe('the protocol note', () => {
-  it('stays within 110 words and covers spawn: when, waiting, results arrive as messages', () => {
+  it('stays within 110 words and covers spawn: starts a worker, end your turn, its report arrives as a message', () => {
     // 90 words before subagents and questions with options; 110 now (paid on every request of every top-level agent).
     expect(PROTOCOL_NOTE.trim().split(/\s+/).length).toBeLessThanOrEqual(110);
-    expect(PROTOCOL_NOTE).toMatch(/`spawn` starts a subagent: end your turn/);
-    expect(PROTOCOL_NOTE).toContain('"[result from <name>]"');
+    expect(PROTOCOL_NOTE).toContain('`spawn` starts a worker: end your turn; its report arrives as "[result from <name>]".');
   });
 
   it('tells agents to ask with `request` (one decision, options only for real choices, never in chat), to ask rather than invent, to stop at three questions, and to finish when done but never with a question open', () => {

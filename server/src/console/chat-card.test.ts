@@ -206,7 +206,7 @@ describe('end to end with the fake CLI: the turn ends asking', () => {
     const { rt, svc, boss } = setup();
     expect(svc.spawn(boss, { name: 'helper', task: 'ask' })).toMatch(/^Started helper/);
     const sub = rt.manager.listAgents().find((a) => a.config.name === 'helper')!.config.id;
-    await until(() => rt.manager.getAgent(sub).finished != null);
+    await until(() => rt.manager.getAgent(sub).reported === true);
     expect(items(rt, sub)).toEqual([]);
     expect(items(rt, boss)).toEqual([]);
   });
