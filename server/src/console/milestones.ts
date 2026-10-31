@@ -31,9 +31,11 @@ function nextOpen(count: number, done: ReadonlySet<number>, from: number): numbe
  *   (round 2 evals: `done: N` read as an index by Haiku and as a count by Sonnet). Out of range is an error, never clamped.
  *   The first open item becomes current.
  * - `current` (an index, not offered in the tool schema any more) moves the marker.
- * Several fields in one call apply in that order. Returns an error text instead of throwing, because the text goes back to the agent.
+ * Several fields in one call apply in that order. `closeAtFinish` (only `finish` passes it, never the agent) records every item this
+ * call newly marks done in `closedAtFinish`, so the panel can show them as "not ticked by the agent"; a later update drops any index
+ * that is no longer done, and `set` starts clean. Returns an error text instead of throwing, because the text goes back to the agent.
  */
-export function applyMilestones(prev: Milestones | null, input: MilestoneInput): MilestoneResult {
+export function applyMilestones(prev: Milestones | null, input: MilestoneInput, options: { closeAtFinish?: boolean } = {}): MilestoneResult {
   if (input.done !== undefined && input.completed === undefined) {
     return { ok: false, error: 'use completed: <how many milestones are finished, counting from the first>' };
   }
@@ -75,7 +77,11 @@ export function applyMilestones(prev: Milestones | null, input: MilestoneInput):
   }
   if (current !== null && done.has(current)) current = nextOpen(items.length, done, current);
 
-  return { ok: true, milestones: { items, done: [...done].sort((a, b) => a - b), current } };
+  const closed = new Set((input.set === undefined ? (prev?.closedAtFinish ?? []) : []).filter((i) => done.has(i)));
+  if (options.closeAtFinish) for (const i of done) if (!(prev?.done.includes(i) && input.set === undefined)) closed.add(i);
+  const milestones: Milestones = { items, done: [...done].sort((a, b) => a - b), current };
+  if (closed.size > 0) milestones.closedAtFinish = [...closed].sort((a, b) => a - b);
+  return { ok: true, milestones };
 }
 
 /** "2/5, open: Review; Ship" style progress for a tool reply, naming what is still open (labels only, no indexes) so the agent never has to guess. */

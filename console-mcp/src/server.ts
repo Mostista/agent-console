@@ -63,7 +63,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'finish',
     description: 'Call when your task is fully done.',
-    inputSchema: { type: 'object', properties: { outcome: str, decisions: { type: 'array', items: str } }, required: ['outcome'] },
+    inputSchema: { type: 'object', properties: { outcome: { type: 'string', description: '1-2 short sentences' }, decisions: { type: 'array', items: str } }, required: ['outcome'] },
   },
 ];
 

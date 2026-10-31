@@ -190,14 +190,21 @@ export class ConsoleService {
 
   milestones(agentId: string, input: MilestoneInput): string {
     if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
+    return this.updateMilestones(agentId, input, false);
+  }
+
+  /** `closeAtFinish`: the update comes from `finish`, which closes the open items itself; they are recorded in `closedAtFinish` and journaled as such. */
+  private updateMilestones(agentId: string, input: MilestoneInput, closeAtFinish: boolean): string {
     const current = this.agentById(agentId)?.milestones ?? null;
-    const res = applyMilestones(current, input);
+    const res = applyMilestones(current, input, { closeAtFinish });
     if (!res.ok) return `error: ${res.error}`;
     this.agents.setMilestones(agentId, res.milestones);
     // A new list starts from nothing; otherwise every item that is done now and was not before is a milestone reached.
     const before = new Set(input.set === undefined ? (current?.done ?? []) : []);
     for (const i of res.milestones.done) {
-      if (!before.has(i)) this.journal.event(agentId, 'milestone', `Reached milestone ${i + 1} of ${res.milestones.items.length}: ${res.milestones.items[i]}`);
+      if (before.has(i)) continue;
+      const line = closeAtFinish ? `Milestone ${i + 1} of ${res.milestones.items.length} closed at finish` : `Reached milestone ${i + 1} of ${res.milestones.items.length}`;
+      this.journal.event(agentId, 'milestone', `${line}: ${res.milestones.items[i]}`);
     }
     return `ok ${milestoneProgress(res.milestones)}`;
   }
@@ -352,7 +359,7 @@ export class ConsoleService {
     }
     this.expireChatCards(agentId);
     // Only after finish was accepted, so a refusal never changes the plan. Goes through `milestones` for the same progress update and journal line.
-    if (m && openCount > 0) this.milestones(agentId, { completed: m.items.length });
+    if (m && openCount > 0) this.updateMilestones(agentId, { completed: m.items.length }, true);
     const marked = openCount === 0 ? '' : openCount === 1 ? 'Marked the last milestone done. ' : `Marked ${openCount} open milestones done. `;
     return `${marked}ok: you are finished. Reply with one short closing line.`;
   }

@@ -1,14 +1,15 @@
 import type { AgentSummary, Milestones } from '@console/shared';
+import { CLOSED_AT_FINISH_TITLE, milestoneBarTitle, milestoneItems } from '../lib/milestones';
 import { Icon } from './Icon';
 
 /** The thin segmented bar under a node's sprite (mockup: .mbar). Filled = done, pulsing = current (only while the agent is working, as in the mockup). */
 export function MilestoneBar({ milestones, working = false }: { milestones: Milestones | null; working?: boolean }) {
   if (!milestones || milestones.items.length === 0) return null;
-  const done = new Set(milestones.done);
+  const items = milestoneItems(milestones);
   return (
-    <div className="mbar" title={`${milestones.done.length} of ${milestones.items.length} milestones`} role="img" aria-label={`${milestones.done.length} of ${milestones.items.length} milestones done`}>
-      {milestones.items.map((_, i) => (
-        <i key={i} className={done.has(i) ? 'd' : working && milestones.current === i ? 'c' : undefined} />
+    <div className="mbar" title={milestoneBarTitle(milestones)} role="img" aria-label={`${milestones.done.length} of ${milestones.items.length} milestones done`}>
+      {items.map((it, i) => (
+        <i key={i} className={it.state === 'd' ? (it.closed ? 'd x' : 'd') : working && it.state === 'c' ? 'c' : undefined} />
       ))}
     </div>
   );
@@ -24,19 +25,15 @@ export function MilestonesPane({ agent }: { agent: AgentSummary }) {
       </div>
     );
   }
-  const done = new Set(m.done);
   return (
     <ul className="ms">
-      {m.items.map((label, i) => {
-        const state = done.has(i) ? 'd' : m.current === i ? 'c' : 'e';
-        return (
-          <li key={i} className={state}>
-            <span className="box">{state === 'd' && <Icon name="check" />}</span>
-            {label}
-            <span className="m">{state === 'd' ? 'done' : state === 'c' ? 'in progress' : 'pending'}</span>
-          </li>
-        );
-      })}
+      {milestoneItems(m).map(({ label, state, closed }, i) => (
+        <li key={i} className={closed ? 'd x' : state} title={closed ? CLOSED_AT_FINISH_TITLE : undefined}>
+          <span className="box">{state === 'd' && <Icon name="check" />}</span>
+          {label}
+          <span className="m">{closed ? 'closed at finish' : state === 'd' ? 'done' : state === 'c' ? 'in progress' : 'pending'}</span>
+        </li>
+      ))}
     </ul>
   );
 }
