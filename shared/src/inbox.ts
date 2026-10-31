@@ -36,7 +36,14 @@ export interface InboxItem {
   longInput: boolean;
   /** The user accepted or vetoed, but handing the answer to the agent failed. The card offers a retry. */
   deliveryFailed: boolean;
+  /** Questions: the choices the agent offers (2 to MAX_REQUEST_OPTIONS). The user picks one or writes their own answer. Null or missing: free text only. */
+  options?: string[] | null;
+  /** Questions: the user's answer (one of `options`, or their own text). Null until answered. */
+  answer?: string | null;
 }
+
+/** Most choices a question may offer. */
+export const MAX_REQUEST_OPTIONS = 6;
 
 /** Longest input a permission card shows in full. Longer input shows the start and the end, with the size of the cut in between. */
 export const APPROVAL_DISPLAY_LIMIT = 1600;
@@ -53,6 +60,12 @@ export function displayLongInput(input: string): { text: string; long: boolean }
 export interface ResolveInboxRequest {
   decision: InboxDecision;
   comment?: string;
+  /**
+   * Questions: the user's answer, sent with decision 'accept' (one of the item's options, or the user's own text).
+   * The agent receives: `[console] Your question "<title>" was answered: <answer>` (plus `Comment: …` when given).
+   * 'veto' on a question means "don't ask, decide yourself": `[console] The user skipped your question "<title>"; decide yourself.`
+   */
+  answer?: string;
 }
 
 export interface ResolveInboxResponse {
