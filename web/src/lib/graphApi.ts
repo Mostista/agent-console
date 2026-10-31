@@ -3,34 +3,10 @@
  * Same secret handling as api.ts: the per-run UI secret is fetched once from /api/session and sent as x-console-secret;
  * it is fetched again when the server restarted and rejects it.
  */
-import type { AgentMessageRecord, ApiErrorBody, SessionResponse, UpdateAgentResponse } from '@console/shared';
+import type { AgentMessageRecord, ApiErrorBody, UpdateAgentResponse } from '@console/shared';
 import { USER_SECRET_HEADER } from '@console/shared';
 import type { AgentPosition } from '@console/shared';
-import { ApiRequestError } from './api';
-
-let secret: Promise<string> | null = null;
-
-async function fetchSecret(): Promise<string> {
-  let res: Response;
-  try {
-    res = await fetch('/api/session');
-  } catch {
-    throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
-  }
-  if (!res.ok) throw new ApiRequestError('The server did not give this page a session. Reload the page.', res.status, 'no_session');
-  return ((await res.json()) as SessionResponse).secret;
-}
-
-function sessionSecret(refresh = false): Promise<string> {
-  if (refresh || secret === null) {
-    const p = fetchSecret();
-    secret = p;
-    p.catch(() => {
-      if (secret === p) secret = null;
-    });
-  }
-  return secret;
-}
+import { ApiRequestError, isStaleSecret, sessionSecret } from './session';
 
 async function call<T>(method: 'GET' | 'POST' | 'PATCH', url: string, body?: unknown, retried = false): Promise<T> {
   const headers: Record<string, string> = { [USER_SECRET_HEADER]: await sessionSecret(retried) };
@@ -41,15 +17,7 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH', url: string, body?: unk
   } catch {
     throw new ApiRequestError('Cannot reach the server. Is `npm run dev` running?', 0, 'network');
   }
-  if (res.status === 401 && !retried) {
-    let code = '';
-    try {
-      code = ((await res.clone().json()) as ApiErrorBody).error.code;
-    } catch {
-      /* not our error shape */
-    }
-    if (code === 'bad_secret') return call<T>(method, url, body, true);
-  }
+  if (isStaleSecret(res.status) && !retried) return call<T>(method, url, body, true);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     let code = 'http';

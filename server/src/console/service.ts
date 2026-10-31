@@ -25,7 +25,7 @@ import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
 import { LoopGuard, type GuardReason } from './guard.js';
-import { AUTO_APPROVED_COMMENT, isBypass, pendingPermissionPrompts } from './bypass.js';
+import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompts } from './bypass.js';
 import { applyMilestones, milestoneProgress, type MilestoneInput } from './milestones.js';
 import { findRecipient, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
 
@@ -405,9 +405,10 @@ export class ConsoleService {
     this.sweepDecisions();
     const tool = str(input.tool_name) ?? 'a tool';
     const toolInput = typeof input.input === 'object' && input.input !== null && !Array.isArray(input.input) ? (input.input as Record<string, unknown>) : {};
-    if (isBypass(this.agents.permissionMode())) {
+    if (isBypass(this.agents.permissionMode()) || isConsoleTool(tool)) {
       // An agent still running on an older launch (made before the switch went to Bypass) asks anyway: nobody is
-      // meant to be asked, so the answer is "allow" at once and no card is created.
+      // meant to be asked, so the answer is "allow" at once and no card is created. The console's own tools are never
+      // asked about in any mode (Plan mode prompts for them despite --allowedTools).
       const id = shortId();
       const result: PermissionResult = { behavior: 'allow', updatedInput: toolInput };
       this.waiters.set(id, { agentId, input: toolInput, auto: true, result, decidedAt: this.now(), promise: Promise.resolve(result), settle: () => undefined });

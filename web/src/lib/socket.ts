@@ -1,5 +1,6 @@
 import type { ServerMessage } from '@console/shared';
 import { emitServerMessage } from './serverEvents';
+import { sessionSecret } from './session';
 import { backoffMs, wsUrl } from './ws';
 import { useStore } from '../state/store';
 
@@ -30,6 +31,15 @@ export class ConsoleSocket {
     }
   }
 
+  /**
+   * The server may have restarted with a new UI secret (or refused the handshake): fetch the secret again before reconnecting,
+   * so the next action does not go out with the old one. A failed fetch is fine, the next action tries again.
+   */
+  private async reconnect(lost: WebSocket): Promise<void> {
+    await sessionSecret(true).catch(() => undefined);
+    if (!this.stopped && this.ws === lost) this.connect();
+  }
+
   private connect(): void {
     const store = useStore.getState();
     store.setConn('connecting');
@@ -56,7 +66,7 @@ export class ConsoleSocket {
       if (this.stopped || this.ws !== ws) return;
       this.lostBefore = true;
       useStore.getState().setConn('closed');
-      this.timer = setTimeout(() => this.connect(), backoffMs(this.attempt++));
+      this.timer = setTimeout(() => void this.reconnect(ws), backoffMs(this.attempt++));
     };
     ws.onerror = () => ws.close();
   }

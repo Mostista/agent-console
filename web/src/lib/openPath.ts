@@ -5,57 +5,22 @@
  */
 import { useEffect, useState } from 'react';
 import { USER_SECRET_HEADER } from '@console/shared';
-import type { SessionResponse } from '@console/shared';
 import { useStore } from '../state/store';
+import { isStaleSecret, knownSecret, onSecret, sessionSecret } from './session';
 
-// Same scheme as lib/api.ts: the per-run UI secret comes from GET /api/session (same origin), is kept in memory, and is fetched
-// again when the server restarted and rejects it. api.ts keeps its copy private, so this module has its own.
-let secret: Promise<string> | null = null;
-let known: string | null = null;
-const waiting = new Set<(s: string) => void>();
-
-function loadSecret(refresh = false): Promise<string> {
-  if (refresh || secret === null) {
-    const p = (async () => {
-      const res = await fetch('/api/session');
-      if (!res.ok) throw new Error('The server did not give this page a session. Reload the page.');
-      const s = ((await res.json()) as SessionResponse).secret;
-      known = s;
-      for (const fn of waiting) fn(s);
-      waiting.clear();
-      return s;
-    })();
-    secret = p;
-    p.catch(() => {
-      if (secret === p) secret = null;
-    });
-  }
-  return secret;
-}
+// The per-run UI secret is shared with every other call (lib/session.ts): fetched once, fetched again when the server restarted.
 
 /** For tests. */
-export function resetOpenPathSecret(): void {
-  secret = null;
-  known = null;
-  waiting.clear();
-}
+export { resetSessionSecret as resetOpenPathSecret } from './session';
 
 /** The UI secret once it is known (null until then); fetches it on first use. Used to build `/api/file` URLs for <img>. */
 export function useSecret(): string | null {
-  const [s, setS] = useState<string | null>(known);
+  const [s, setS] = useState<string | null>(knownSecret());
   useEffect(() => {
-    if (known !== null) {
-      setS(known);
-      return;
-    }
-    let live = true;
-    const fn = (v: string) => live && setS(v);
-    waiting.add(fn);
-    loadSecret().catch(() => undefined);
-    return () => {
-      live = false;
-      waiting.delete(fn);
-    };
+    // Follows a changed secret too (after a server restart the old one no longer loads images).
+    const off = onSecret(setS);
+    sessionSecret().then(setS, () => undefined);
+    return off;
   }, []);
   return s;
 }
@@ -81,21 +46,18 @@ export async function openPath(path: string, reveal = false, retried = false): P
   try {
     res = await fetch('/api/open', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', [USER_SECRET_HEADER]: await loadSecret(retried) },
+      headers: { 'content-type': 'application/json', [USER_SECRET_HEADER]: await sessionSecret(retried) },
       body: JSON.stringify(reveal ? { path, reveal: true } : { path }),
     });
   } catch {
     return { ok: false, error: 'Cannot reach the server. Is `npm run dev` running?' };
   }
+  if (isStaleSecret(res.status) && !retried) return openPath(path, reveal, true);
   let body: unknown = null;
   try {
     body = await res.clone().json();
   } catch {
     /* not JSON */
-  }
-  if (res.status === 401 && !retried) {
-    const e = (body as { error?: { code?: string } } | null)?.error;
-    if (typeof e === 'object' && e?.code === 'bad_secret') return openPath(path, reveal, true);
   }
   if (!res.ok) return { ok: false, error: errorMessage(body, res.status === 404 ? 'That file or folder does not exist.' : `The server said ${res.status}.`) };
   return { ok: true };
