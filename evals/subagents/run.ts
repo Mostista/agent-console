@@ -180,6 +180,9 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     const files = readWorkFiles(work);
     writeJson(path.join(dir, 'inbox.json'), inbox);
     writeJson(path.join(dir, 'user-log.json'), user.log);
+    // The milestone state as the server showed it over time: what the milestone criteria read (not the agent's tool calls).
+    const milestoneHistory = client.milestoneLog.get(orchId) ?? [];
+    writeJson(path.join(dir, 'milestones.json'), milestoneHistory);
     for (const a of [orchestrator, ...subagents, ...peers]) {
       if (['starting', 'working', 'waiting'].includes(a.status.state)) await client.stop(a.config.id).catch(() => undefined);
     }
@@ -196,7 +199,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     }
     writeJson(path.join(dir, 'outcome.json'), outcome);
 
-    const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers };
+    const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers, milestoneHistory };
     const score = scoreRun(data);
     const result: RunResult = {
       ...base,

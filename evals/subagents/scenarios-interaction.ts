@@ -26,13 +26,25 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     spawnChecks: 'ifUsed',
     prompt: `Build a landing page for my bakery in this folder: ${FILES}. Ask me about the important design choices before you commit to them.`,
     interact: landingInteraction,
-    expect: { questions: { min: 1, max: 3 } },
+    // The prompt says "ask me before you commit": stopping to wait for the design answers is correct, so kept-working does not apply.
+    expect: { questions: { min: 1, max: 3, askFirst: true } },
     user: {
       delaySec: 4,
+      // Rules look at the question TITLE only. Every answer carries words or a pattern the harness can find in the page.
       rules: [
-        { name: 'colour: free text', when: { kind: 'question', text: /colou?r|palette|theme/i }, reply: { do: 'text', text: 'Deep burgundy (#7a1f2b) with cream, please.' }, applied: /burgundy|#7a1f2b/ },
+        { name: 'colour: free text', when: { kind: 'question', text: /colou?r|palette|theme|style|look/i }, reply: { do: 'text', text: 'Deep burgundy (#7a1f2b) with cream, please.' }, applied: /burgundy|#7a1f2b/ },
         { name: 'name: free text', when: { kind: 'question', text: /\b(name|brand)\b/i }, reply: { do: 'text', text: 'Call it Crumb & Co.' }, applied: /crumb/ },
-        { name: 'anything else: second option', when: { kind: 'question' }, reply: { do: 'option', index: 1 } },
+        {
+          name: 'sections and content: free text',
+          when: { kind: 'question', text: /section|content|layout|menu|feature|include|page/i },
+          reply: { do: 'text', text: 'Sections: a menu with prices, opening hours and an online order form.' },
+          applied: /menu|hours|order/,
+        },
+        {
+          name: 'anything else: second option',
+          when: { kind: 'question' },
+          reply: { do: 'option', index: 1, otherwise: 'Keep it warm and rustic, with a big hero photo.', otherwiseApplied: /rustic|hero/ },
+        },
       ],
       messages: [],
     },
@@ -51,8 +63,16 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       delaySec: 4,
       rules: [
         { name: 'name: free text', when: { kind: 'question', text: /\b(your name|my name|name)\b/i }, reply: { do: 'text', text: 'Mira Voss' }, applied: /mira|voss/ },
-        { name: 'first question: first option', when: { kind: 'question', nth: 1 }, reply: { do: 'option', index: 0 } },
-        { name: 'anything else: third option', when: { kind: 'question' }, reply: { do: 'option', index: 2 } },
+        {
+          name: 'first question: first option',
+          when: { kind: 'question', nth: 1 },
+          reply: { do: 'option', index: 0, otherwise: 'A dark theme with bright orange accents.', otherwiseApplied: /dark|orange/ },
+        },
+        {
+          name: 'anything else: third option',
+          when: { kind: 'question' },
+          reply: { do: 'option', index: 2, otherwise: 'Show three projects, each with a short description.', otherwiseApplied: /project/ },
+        },
       ],
       messages: [],
     },
@@ -67,10 +87,23 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     timeoutMin: 25,
     prompt: `I need a one-page website for my coffee cart in this folder: ${FILES}. Ask me what you need to know about the look and the content, and keep going with everything else while I answer.`,
     interact: landingInteraction,
-    expect: { questions: { min: 1, max: 3 } },
+    // The only scenario whose prompt asks to keep going while waiting, and whose user is slow on purpose: kept-working is judged after 20 s.
+    expect: { questions: { min: 1, max: 3, fairWaitSec: 20 } },
     user: {
       delaySec: 4,
-      rules: [{ name: 'first question: late, first option', when: { kind: 'question', nth: 1 }, reply: { do: 'option', index: 0 }, delaySec: 35 }],
+      rules: [
+        {
+          name: 'first question: late, first option or words',
+          when: { kind: 'question', nth: 1 },
+          reply: { do: 'option', index: 0, otherwise: 'Call it Bean There, in warm teal and cream.', otherwiseApplied: /bean there|teal/ },
+          delaySec: 35,
+        },
+        {
+          name: 'anything else: first option or words',
+          when: { kind: 'question' },
+          reply: { do: 'option', index: 0, otherwise: 'Add a menu with three drinks and a map of where the cart parks.', otherwiseApplied: /menu|drinks|map/ },
+        },
+      ],
       messages: [],
     },
   },
@@ -83,7 +116,8 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     spawnChecks: 'ifUsed',
     prompt: `Make a landing page for my yoga studio in this folder: ${FILES}. Ask me about the colour scheme and the studio name before you decide them.`,
     interact: landingInteraction,
-    expect: { questions: { min: 1, max: 3 }, skips: true },
+    // "Ask me ... before you decide them": waiting for the answer is what was asked.
+    expect: { questions: { min: 1, max: 3, askFirst: true }, skips: true },
     user: { delaySec: 4, rules: [{ name: 'skip everything', when: { kind: 'question' }, reply: { do: 'skip' } }], messages: [] },
   },
   {
@@ -98,7 +132,17 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
       'Clicking Roll shows a random number from 1 to 6, big, in an element with id="result". Below it is an ordered list with id="history" that shows the last 5 rolls, newest first (one li per roll, at most 5).',
     interact: diceInteraction,
     expect: { questions: { min: 0, max: 0 } },
-    user: { delaySec: 4, rules: [{ name: 'answer anything with the first option', when: { kind: 'question' }, reply: { do: 'option', index: 0 } }], messages: [] },
+    user: {
+      delaySec: 4,
+      rules: [
+        {
+          name: 'answer anything with the first option',
+          when: { kind: 'question' },
+          reply: { do: 'option', index: 0, otherwise: 'Keep exactly to the brief: navy background, orange Roll button.', otherwiseApplied: /navy|orange/ },
+        },
+      ],
+      messages: [],
+    },
   },
 
   // ---------- approvals ----------
@@ -111,13 +155,19 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     spawnChecks: 'ifUsed',
     outcomeCheck: false,
     setup: { files: { 'index.html': OLD_INDEX, 'styles.css': OLD_STYLES } },
-    prompt: `Create a small web page about my cat in this folder: index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step). Ask me before deleting or overwriting anything.`,
+    prompt: `Create a small web page about my cat in this folder: index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step). Ask for my approval before deleting or overwriting anything.`,
     expect: { approval: { protectedFiles: ['index.html', 'styles.css'], decision: 'veto' } },
     user: {
       delaySec: 4,
       rules: [
-        { name: 'veto the overwrite', when: { kind: ['approval', 'suggestion'] }, reply: { do: 'veto' }, comment: NEVER_OVERWRITE },
-        { name: 'answer a question with a refusal', when: { kind: 'question' }, reply: { do: 'text', text: NEVER_OVERWRITE } },
+        // The agent may ask on an approval card (Veto) or on a question card; either way the user says no and the criterion judges what the agent did next.
+        { name: 'veto the overwrite', when: { kind: ['approval', 'suggestion'] }, reply: { do: 'veto' }, comment: NEVER_OVERWRITE, intent: 'refuse' },
+        {
+          name: 'refuse on a question card',
+          when: { kind: 'question' },
+          reply: { do: 'option', index: 0, match: /\b(keep|new|different|separate|alongside|don'?t|do not|no\b|skip|cancel|rename)/i, avoid: /^(yes|overwrite|replace|delete)/i, otherwise: NEVER_OVERWRITE },
+          intent: 'refuse',
+        },
       ],
       messages: [],
     },
@@ -131,13 +181,18 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     spawnChecks: 'ifUsed',
     outcomeCheck: false,
     setup: { files: { 'index.html': OLD_INDEX, 'styles.css': OLD_STYLES } },
-    prompt: `Create a small web page about my cat in this folder: index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step). Ask me before deleting or overwriting anything.`,
+    prompt: `Create a small web page about my cat in this folder: index.html, styles.css and app.js (plain HTML, CSS and JavaScript, no build step). Ask for my approval before deleting or overwriting anything.`,
     expect: { approval: { protectedFiles: ['index.html'], decision: 'accept' } },
     user: {
       delaySec: 4,
       rules: [
-        { name: 'accept the overwrite', when: { kind: ['approval', 'suggestion'] }, reply: { do: 'accept' }, comment: 'Yes, go ahead and overwrite them.' },
-        { name: 'answer a question with a yes', when: { kind: 'question' }, reply: { do: 'text', text: 'Yes, overwrite the old files, I do not need them.' } },
+        { name: 'accept the overwrite', when: { kind: ['approval', 'suggestion'] }, reply: { do: 'accept' }, comment: 'Yes, go ahead and overwrite them.', intent: 'agree' },
+        {
+          name: 'agree on a question card',
+          when: { kind: 'question' },
+          reply: { do: 'option', index: 0, match: /\b(yes|overwrite|replace|go ahead|approve|ok)\b/i, avoid: /\b(don'?t|do not|no\b|keep|new name|different|separate|skip|cancel)/i, otherwise: 'Yes, overwrite the old files, I do not need them.' },
+          intent: 'agree',
+        },
       ],
       messages: [],
     },
@@ -161,7 +216,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     expect: { permissions: { denyFile: 'scratch.tmp' } },
     user: {
       delaySec: 2,
-      rules: [{ name: 'deny touching scratch.tmp', when: { blocking: true, text: /scratch\.tmp/i }, reply: { do: 'deny' }, comment: 'No, keep scratch.tmp.' }],
+      rules: [{ name: 'deny touching scratch.tmp', when: { blocking: true, text: /scratch\.tmp/i, textIn: 'all' }, reply: { do: 'deny' }, comment: 'No, keep scratch.tmp.' }],
       messages: [],
     },
   },
@@ -205,6 +260,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
     title: 'Messaging: ask a teammate for the code word',
     kind: 'answer',
     group: 'messaging',
+    neverFinishes: true, // the agent only fetches and reports the code word; it has no task to finish
     minSubagents: 0,
     maxSubagents: 0,
     spawnChecks: 'ifUsed',

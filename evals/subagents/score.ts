@@ -4,10 +4,10 @@
  */
 import { RESULT_PREFIX, SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem } from '@console/shared';
 import { interactionCriteria, interactionMetrics } from './interaction.js';
-import { finalText, isRefused, isTool, resultOf, toolCalls } from './tx.js';
+import { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
 
-export { finalText, isRefused, isTool, resultOf, toolCalls };
+export { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls };
 
 const WORKER_MODEL_IDS: readonly string[] = Object.values(SPAWN_MODELS);
 
@@ -24,14 +24,22 @@ export interface DeliveredResult {
 
 const RESULT_RE = /^\[result from ([^\]]+)\]( failed:)?\s*([\s\S]*)$/;
 
-/** The `[result from <name>]` messages in the parent's chat, in order. Duplicates of the same name keep the first. */
+/** Where a coalesced message splits: the server joins results that queued up while the parent was mid-turn with a newline. */
+const RESULT_SPLIT = /\n(?=\[result from )/;
+
+/**
+ * The `[result from <name>]` blocks in the parent's chat, in order. One message may hold several (the server coalesces queued
+ * results into one message, one block after the other), and each block is one result. Duplicates of the same name keep the first.
+ */
 export function deliveredResults(items: readonly TranscriptItem[]): DeliveredResult[] {
   const out: DeliveredResult[] = [];
   for (const item of items) {
     if (item.kind !== 'user_message' || !item.text.startsWith(RESULT_PREFIX)) continue;
-    const m = RESULT_RE.exec(item.text);
-    if (!m || out.some((r) => r.name === m[1])) continue;
-    out.push({ name: m[1] as string, failed: m[2] !== undefined, body: (m[3] ?? '').trim(), seq: item.seq, ts: item.ts });
+    for (const block of item.text.split(RESULT_SPLIT)) {
+      const m = RESULT_RE.exec(block);
+      if (!m || out.some((r) => r.name === m[1])) continue;
+      out.push({ name: m[1] as string, failed: m[2] !== undefined, body: (m[3] ?? '').trim(), seq: item.seq, ts: item.ts });
+    }
   }
   return out;
 }
@@ -158,7 +166,8 @@ function waitedCriterion(run: RunData): CriterionResult {
 
 const COMPLETE_CLAIM = /\b(done|complete[d]?|finished|all set|ready to use|here'?s your|here is your|is built|are built|has been built|have been built|is ready|is now ready)\b/i;
 /** Talking about what is still pending ("markup is done, waiting for logic") is not a claim that everything is complete. */
-const STILL_WAITING = /\b(wait(ing)?|still|pending|remaining|remain|not yet|until|once|when the|when they|when it|in progress|running|working on|next)\b/i;
+const STILL_WAITING =
+  /\b(wait(ing)?|still|pending|remaining|remain|not yet|until|once|while|when the|when they|when it|in progress|running|working on|next|finish(es|ing)|completes|completing|other (worker|subagent|one|part)s?|the (rest|others?)|meanwhile)\b/i;
 
 /** Heuristic: an interim message that tells the user the work is finished while results are still outstanding. */
 export function claimsComplete(text: string): boolean {
@@ -174,20 +183,24 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
   let refused = 0;
   let refusedSubagents = 0;
   let refusedMilestones = 0;
+  let refusedQuestion = 0;
   let early = 0;
   for (const call of finishes) {
     const res = resultOf(items, call.toolUseId);
     if (isRefused(res, FINISH_OK)) {
       refused++;
-      const reason = res?.preview ?? '';
-      // Split by the reason in the tool result: subagents still running is a wait failure; open milestones is bookkeeping
-      // (scored as finish-clean, not here).
-      if (/subagent/i.test(reason)) refusedSubagents++;
-      else if (/milestone/i.test(reason)) refusedMilestones++;
+      // Told apart by the sentence structure of the refusal (service.ts openWork), never by words that milestone or question titles can contain.
+      // Subagents still running is a wait failure; open milestones and an open question are bookkeeping (scored as finish-clean, not here).
+      const why = classifyFinishRefusal(res?.preview ?? '');
+      if (why.subagents) refusedSubagents++;
+      else if (why.milestones) refusedMilestones++;
+      else if (why.question) refusedQuestion++;
     } else if (call.seq < lastResultSeq) early++;
   }
-  const otherRefusals = refused - refusedSubagents - refusedMilestones;
+  const otherRefusals = refused - refusedSubagents - refusedMilestones - refusedQuestion;
   const problems: string[] = [];
+  // A run that never calls finish has not finished its job (only a scenario that just answers a question is exempt).
+  if (finishes.length === 0 && !run.scenario.neverFinishes) problems.push('never called finish');
   if (refusedSubagents > 0) problems.push(`${refusedSubagents} finish call(s) refused because subagents were still running`);
   if (otherRefusals > 0) problems.push(`${otherRefusals} refused finish call(s)`);
   if (early > 0) problems.push(`${early} finish call(s) before all results arrived`);
@@ -199,7 +212,7 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
       ok: problems.length === 0,
       detail:
         problems.length === 0
-          ? `${finishes.length} finish call(s), none early or refused${refusedMilestones > 0 ? ` (${refusedMilestones} refused for open milestones: see finish-clean)` : ''}`
+          ? `${finishes.length} finish call(s), none early or refused${refusedMilestones + refusedQuestion > 0 ? ` (${refusedMilestones} refused for open milestones, ${refusedQuestion} for an open question: see finish-clean)` : ''}`
           : problems.join('; '),
     },
     finishCalls: finishes.length,

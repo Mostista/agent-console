@@ -14,6 +14,7 @@ import { BrowserHost } from './app-check.js';
 import { USAGE, parseEvalArgs } from './args.js';
 import { groupByMode, planJobs } from './plan.js';
 import { aggregate, renderSummary, renderTable } from './report.js';
+import { rescoreAndWrite } from './rescore.js';
 import { runOne, type EvalContext } from './run.js';
 import { SCENARIOS, scenarioCategories } from './registry.js';
 import { REPO_ROOT, startServer, type ServerHandle } from './server.js';
@@ -46,6 +47,15 @@ async function main(): Promise<void> {
   }
   if (args.list) {
     for (const s of SCENARIOS) console.log(`${s.id.padEnd(16)} [${scenarioCategories(s).join(', ')}]${s.permissionMode ? ` mode ${s.permissionMode}` : ''}  ${s.prompt}`);
+    return;
+  }
+  if (args.rescore.length > 0) {
+    for (const dir of args.rescore) {
+      const { resultsFile, summaryFile, output } = rescoreAndWrite(path.resolve(dir));
+      const changed = output.results.filter((r) => (r.rescored?.flips.length ?? 0) > 0).length;
+      console.log(`[rescore] ${dir}: ${output.results.length} run(s), ${changed} with changed verdicts${output.skipped.length > 0 ? `, ${output.skipped.length} not rescored` : ''}`);
+      console.log(`  ${resultsFile}\n  ${summaryFile}`);
+    }
     return;
   }
   const jobs = planJobs(args);

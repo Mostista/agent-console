@@ -1,0 +1,157 @@
+/**
+ * `npm run eval:subagents -- --rescore <runDir>`: scores a stored run folder again with the CURRENT scoring code, without
+ * running any agent. Everything scoring needs is on disk (transcripts, inbox, user log, work folder, outcome, the websocket
+ * event log for the milestone history), so a scoring fix can be applied to old data.
+ *
+ * Writes results.rescored.json and summary.rescored.md next to the originals (which are never touched), with, per run, which
+ * verdicts changed against the stored score.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
+import { readWorkFiles } from './files.js';
+import { historyFromEvents } from './milestones.js';
+import { aggregate, renderSummary, shortModel, type SummaryMeta } from './report.js';
+import { scenarioById } from './registry.js';
+import { scoreRun } from './score.js';
+import { CRITERION_CATEGORY, CRITERION_LABEL, type CriterionId, type MilestoneSnapshot, type OutcomeCheck, type RunData, type RunResult, type RunScore, type UserAction } from './types.js';
+
+type Flip = NonNullable<RunResult['rescored']>['flips'][number];
+
+function readJson<T>(file: string): T | null {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** The run-folder name -> forward slashes (results.json was written on Windows with backslashes). */
+const relDir = (dir: string): string => dir.replace(/\\/g, '/');
+
+interface StoredTranscript {
+  agent: AgentSummary;
+  items: TranscriptItem[];
+}
+
+/** Lines of the batch's ws-events.jsonl, parsed once. */
+function readEvents(batchDir: string): { t?: string; type?: string; agent?: AgentSummary }[] {
+  const file = path.join(batchDir, 'ws-events.jsonl');
+  if (!fs.existsSync(file)) return [];
+  const out: { t?: string; type?: string; agent?: AgentSummary }[] = [];
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (line === '' || !line.includes('"agent.updated"')) continue;
+    try {
+      out.push(JSON.parse(line) as { t?: string; type?: string; agent?: AgentSummary });
+    } catch {
+      /* a torn last line */
+    }
+  }
+  return out;
+}
+
+/** Rebuilds the RunData of one stored run from its folder. Null when the run has no stored score (it broke) or its scenario is gone. */
+export function loadRunData(batchDir: string, result: RunResult, events: { t?: string; type?: string; agent?: AgentSummary }[] = []): RunData | null {
+  const scenario = scenarioById(result.scenario);
+  if (!scenario || result.error !== undefined || result.score === null) return null;
+  const dir = path.join(batchDir, ...relDir(result.dir).split('/'));
+  const tdir = path.join(dir, 'transcripts');
+  if (!fs.existsSync(tdir)) return null;
+  const stored: StoredTranscript[] = fs
+    .readdirSync(tdir)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => readJson<StoredTranscript>(path.join(tdir, f)))
+    .filter((t): t is StoredTranscript => t !== null && t.agent !== undefined);
+  const runName = `${result.scenario}-${shortModel(result.orchestrator)}-${result.run}`;
+  const orchestrator = stored.find((t) => t.agent.config.name === runName)?.agent ?? stored.find((t) => !t.agent.config.spawnedBy && !/-peer\d+$/.test(t.agent.config.name))?.agent;
+  if (!orchestrator) return null;
+  const transcripts: Record<string, TranscriptItem[]> = {};
+  for (const t of stored) transcripts[t.agent.config.id] = t.items;
+  const subagents = stored.filter((t) => t.agent.config.spawnedBy === orchestrator.config.id).map((t) => t.agent);
+  const peers = stored.filter((t) => /-peer\d+$/.test(t.agent.config.name) && !t.agent.config.spawnedBy).map((t) => t.agent);
+  const outcome = result.outcome ?? readJson<OutcomeCheck>(path.join(dir, 'outcome.json'));
+  const milestoneHistory = readJson<MilestoneSnapshot[]>(path.join(dir, 'milestones.json')) ?? historyFromEvents(events, orchestrator.config.id);
+  return {
+    scenario,
+    orchestrator,
+    subagents,
+    transcripts,
+    outcome,
+    wallMs: result.score.metrics.wallMs,
+    timedOut: result.timedOut,
+    inbox: readJson<InboxItem[]>(path.join(dir, 'inbox.json')) ?? [],
+    userLog: readJson<UserAction[]>(path.join(dir, 'user-log.json')) ?? result.userLog ?? [],
+    files: readWorkFiles(path.join(dir, 'work')),
+    peers,
+    milestoneHistory,
+  };
+}
+
+/** Which criterion verdicts differ between the stored score and the new one (added and dropped criteria included). */
+export function flipsOf(previous: RunScore | null, now: RunScore): Flip[] {
+  const flips: Flip[] = [];
+  const ids = new Set<CriterionId>([...(previous?.criteria ?? []).map((c) => c.id), ...now.criteria.map((c) => c.id)]);
+  for (const id of ids) {
+    const was = previous?.criteria.find((c) => c.id === id);
+    const is = now.criteria.find((c) => c.id === id);
+    if ((was?.ok ?? null) === (is?.ok ?? null)) continue;
+    flips.push({ criterion: id, was: was?.ok ?? null, now: is?.ok ?? null, detail: (is ?? was)?.detail ?? '' });
+  }
+  return flips;
+}
+
+export interface RescoreOutput {
+  meta: SummaryMeta & { rescoredAt: string; source: string };
+  results: RunResult[];
+  /** Runs that could not be rescored (kept with their stored score). */
+  skipped: string[];
+}
+
+/** Rescores every run of a run folder in memory. */
+export function rescoreBatch(batchDir: string): RescoreOutput {
+  const original = readJson<{ meta: SummaryMeta; runs: RunResult[] }>(path.join(batchDir, 'results.json'));
+  if (!original) throw new Error(`no results.json in ${batchDir}`);
+  const events = readEvents(batchDir);
+  const results: RunResult[] = [];
+  const skipped: string[] = [];
+  for (const run of original.runs) {
+    const data = loadRunData(batchDir, run, events);
+    if (!data) {
+      if (run.error === undefined) skipped.push(relDir(run.dir));
+      results.push(run);
+      continue;
+    }
+    const score = scoreRun(data);
+    results.push({ ...run, score, rescored: { previousPass: run.score?.pass ?? null, flips: flipsOf(run.score, score) } });
+  }
+  return { meta: { ...original.meta, rescoredAt: new Date().toISOString(), source: path.basename(batchDir) }, results, skipped };
+}
+
+const verdictWord = (ok: boolean | null): string => (ok === null ? 'n/a' : ok ? 'pass' : 'FAIL');
+
+/** summary.rescored.md: the normal summary plus the list of verdicts that changed. */
+export function renderRescoredSummary(out: RescoreOutput): string {
+  const changed = out.results.filter((r) => (r.rescored?.flips.length ?? 0) > 0);
+  const lines: string[] = [];
+  lines.push(`> Rescored from ${out.meta.source} at ${out.meta.rescoredAt} with the current scoring code; nothing was run again. The stored results.json and summary.md are unchanged.`, '');
+  lines.push(`## Verdicts that changed (${changed.length} of ${out.results.length} runs)`, '');
+  if (changed.length === 0) lines.push('None.', '');
+  for (const r of changed) {
+    const before = r.rescored?.previousPass === null ? '?' : r.rescored?.previousPass ? 'pass' : 'FAIL';
+    lines.push(`### ${r.scenario} / ${shortModel(r.orchestrator)} / run ${r.run}: ${before} -> ${r.score?.pass ? 'pass' : 'FAIL'}`);
+    for (const f of r.rescored?.flips ?? []) lines.push(`- [${CRITERION_CATEGORY[f.criterion]}] ${CRITERION_LABEL[f.criterion]}: ${verdictWord(f.was)} -> ${verdictWord(f.now)}: ${f.detail}`);
+    lines.push('');
+  }
+  if (out.skipped.length > 0) lines.push(`Not rescored (kept the stored score): ${out.skipped.join(', ')}`, '');
+  return `${renderSummary(out.results, out.meta)}\n${lines.join('\n')}`;
+}
+
+/** Rescores a run folder and writes results.rescored.json and summary.rescored.md into it. */
+export function rescoreAndWrite(batchDir: string): { resultsFile: string; summaryFile: string; output: RescoreOutput } {
+  const output = rescoreBatch(batchDir);
+  const resultsFile = path.join(batchDir, 'results.rescored.json');
+  const summaryFile = path.join(batchDir, 'summary.rescored.md');
+  fs.writeFileSync(resultsFile, JSON.stringify({ meta: output.meta, groups: aggregate(output.results), runs: output.results, skipped: output.skipped }, null, 2));
+  fs.writeFileSync(summaryFile, renderRescoredSummary(output));
+  return { resultsFile, summaryFile, output };
+}

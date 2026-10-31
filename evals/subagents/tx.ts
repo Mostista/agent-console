@@ -36,3 +36,28 @@ export function isRefused(result: ToolResultItem | undefined, accepted: RegExp):
 
 /** Lower-case, whitespace collapsed: for comparing titles and texts. */
 export const norm = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** Why the server refused a `finish` (service.ts openWork): the sentence parts it joins, told apart by their structure. */
+export interface FinishRefusal {
+  /** "N milestone(s) still open (...)". */
+  milestones: boolean;
+  /** "N subagent(s) is/are still running (...)". */
+  subagents: boolean;
+  /** "your question ... is still open" / an unanswered question. */
+  question: boolean;
+  /** Refused, but for none of the three. */
+  other: boolean;
+}
+
+/**
+ * Classifies a refused `finish` by the refusal's sentence structure, not by loose words: the quoted titles inside the sentence
+ * (milestone titles, question titles) are removed first, so a milestone called "Spawn subagents" is not read as a subagent wait.
+ */
+export function classifyFinishRefusal(preview: string): FinishRefusal {
+  const text = preview.replace(/"[^"]*"?/g, '""');
+  const milestones = /\b\d+\s+milestones?\s+still\s+open\b/i.test(text);
+  const subagents = /\b\d+\s+subagents?\s+(is|are)\s+still\s+running\b/i.test(text);
+  const question =
+    /\bquestions?\b[^.:]{0,40}\b(is|are|still|remains?)\b[^.:]{0,15}\b(open|unanswered|pending|waiting)\b/i.test(text) || /\b(unanswered|open|pending)\s+questions?\b/i.test(text);
+  return { milestones, subagents, question, other: !milestones && !subagents && !question };
+}

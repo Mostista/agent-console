@@ -254,7 +254,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
     const m = r.score?.metrics;
     const verdict = r.error ? 'ERROR' : r.score?.pass ? 'pass' : 'FAIL';
     const workers = r.workers.map((w) => `${w.name}:${shortModel(w.model)}`).join(', ') || 'none';
-    out.push(`- ${r.scenario} / ${shortModel(r.orchestrator)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns, ${m.questions} question(s), ${m.prompts} prompt(s)` : ''}, workers: ${workers}`);
+    out.push(`- ${r.scenario} / ${shortModel(r.orchestrator)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns, ${m.questions} question(s)${m.questionsViaRequest !== undefined ? ` (${m.questionsViaRequest} via request, ${m.questionsAuto ?? 0} auto-card)` : ''}, ${m.prompts} prompt(s)` : ''}, workers: ${workers}`);
   }
   out.push('');
   return out.join('\n');
