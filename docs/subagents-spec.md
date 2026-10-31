@@ -11,12 +11,12 @@ The user's direction: "keep it simple, just like normal Claude". An agent can ma
   If the parent is mid-turn the message queues and is delivered when its turn ends; if it is idle, it starts a turn.
 - **If a subagent's turn ends in an error**, the parent gets `[result from <name>] failed: <short reason>` and the subagent stays on the graph in error state (the user can look at it).
 - **A subagent knows nothing about the console.** Its system prompt is a short Claude-style subagent note, e.g. "You are a subagent working for <parent>. Do the task below completely, then reply with your final result; that reply is returned to <parent>. You cannot ask questions; if something is unclear, make a sensible choice and say so in your result." No console tools (no milestones/request/message/finish). Only the `approve` permission tool when the global mode is not Bypass (the CLI uses it, not the model).
-- **Model:** the `spawn` tool takes an optional `model` enum: `haiku` | `sonnet` | `opus`, mapped server-side to explicit ids (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`). Default `haiku` (research: Haiku workers are the efficient default). Effort: low for haiku, medium otherwise. Mode: lean. Working folder: the parent's.
+- **Model:** the `spawn` tool takes an optional `model` enum: `haiku` | `sonnet` (workers are Haiku or Sonnet only, the user's rule; the parent itself can be any model), mapped server-side to explicit ids (`claude-haiku-5-5`, `claude-sonnet-5-5`). Default `haiku` (research: Haiku workers are the efficient default). Effort: low for haiku, medium otherwise. Mode: lean. Working folder: the parent's.
 - **Limits:** at most 6 running subagents per parent; spawning a 7th returns a short error. The global concurrency cap still applies (extra ones queue).
 - **Names:** the parent gives a short name; the server makes it unique (suffix -2, -3…).
 
 ## The `spawn` tool (console-mcp)
-- `spawn { name: string, task: string, model?: 'haiku'|'sonnet'|'opus' }` → returns immediately with one line: `Started <name>. Its result will arrive as a message "[result from <name>]".`
+- `spawn { name: string, task: string, model?: 'haiku'|'sonnet' }` → returns immediately with one line: `Started <name>. Its result will arrive as a message "[result from <name>]".`
 - Description shaped like Claude's Agent tool and kept short, e.g. "Start a subagent on a self-contained task. It works in parallel and its final answer arrives later as a message. Give it everything it needs in `task`."
 - Only listed for top-level agents.
 
@@ -39,7 +39,7 @@ An eval harness runs real `claude` agents against an isolated console server (ow
 4. The parent never called `finish` early (refused calls count as a miss for prompt quality, even though the guard caught them).
 5. No subagent tried console tools or asked questions instead of finishing.
 6. Tokens per run (parent + subagents) and wall time.
-Scenarios: 3–4 small tasks that naturally split (e.g. "write three one-paragraph summaries of X, Y, Z in parallel and combine them", "check three files for TODOs and list them", "draft a title and a tagline, then pick the best pair"), plus one task that should NOT spawn (a trivial question). Parents on Haiku 5.5 and Sonnet 5.5, subagents on Haiku. Each scenario × model repeated (≥ 5 runs for Haiku, ≥ 3 for Sonnet) per prompt variant. The target is ≥ 95% pass on Haiku and Sonnet for criteria 1–5.
+Scenarios (the user asked for simple web app projects): 4–5 small static web apps the team must build in a fresh folder, e.g. a todo list, a tip calculator, a pomodoro timer, a colour-palette picker (index.html + styles.css + app.js, no build step), where the orchestrator naturally splits the work (markup/styles/logic, or feature by feature) and then checks the result. The harness opens each produced app in headless Chrome and checks it loads without console errors and that its core interaction works. Also smaller tasks that naturally split (e.g. "write three one-paragraph summaries of X, Y, Z in parallel and combine them", "check three files for TODOs and list them", "draft a title and a tagline, then pick the best pair"), plus one task that should NOT spawn (a trivial question). Orchestrators on Haiku 5.5, Sonnet 5.5 and Opus 5.5 (any model may orchestrate); subagents Haiku or Sonnet only. Each scenario × model repeated (≥ 5 runs for Haiku, ≥ 3 for Sonnet) per prompt variant. The target is ≥ 95% pass on Haiku and Sonnet for criteria 1–5.
 
 ## UI (minimal, consistent with phase 4)
 - A spawned subagent appears on the graph under its parent (reportsTo = parent) with a small "subagent" cue; when done it moves to the shelf like any finished agent.

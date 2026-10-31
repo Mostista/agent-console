@@ -110,11 +110,11 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
 };
 
 /** Subagents (docs/subagents-spec.md). The `spawn` tool's model choice, mapped server-side to explicit ids. */
-export type SpawnModel = 'haiku' | 'sonnet' | 'opus';
+/** Workers are Haiku or Sonnet only (the user's rule); the orchestrator itself can be any model. */
+export type SpawnModel = 'haiku' | 'sonnet';
 export const SPAWN_MODELS: Record<SpawnModel, string> = {
   haiku: 'claude-haiku-5-5',
   sonnet: 'claude-sonnet-5-5',
-  opus: 'claude-opus-5-5',
 };
 /** Most subagents one parent may have running at once. */
 export const MAX_RUNNING_SUBAGENTS = 6;
