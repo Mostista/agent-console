@@ -17,6 +17,8 @@ export const config = {
   dataDir: process.env.CONSOLE_DATA_DIR ?? path.join(repoRoot, 'data'),
   /** Read-guard hook script, referenced by every lean/ultra agent's settings file. */
   readGuardHook: path.join(repoRoot, 'server', 'hooks', 'read-guard-hook.mjs'),
+  /** PostToolUse hook that ends an agent's turn right after an accepted `finish` (no closing-line API call). */
+  finishStopHook: path.join(repoRoot, 'server', 'hooks', 'finish-stop-hook.mjs'),
   spritesFile: path.join(repoRoot, 'assets', 'sprites.json'),
 } as const;
 
