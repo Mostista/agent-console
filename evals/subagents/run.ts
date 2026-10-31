@@ -193,7 +193,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     try {
       if (scenario.kind === 'answer') outcome = checkAnswer(finalAnswer, scenario.answer as RegExp);
       else if (scenario.kind === 'files') outcome = { ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] };
-      else outcome = await checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'));
+      else outcome = await checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'), { minWords: scenario.minWords });
     } catch (err) {
       outcome = { ok: false, detail: `outcome check crashed: ${err instanceof Error ? err.message : String(err)}`, steps: [], consoleErrors: [] };
     }

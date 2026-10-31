@@ -71,9 +71,15 @@ const CLIPBOARD_STUB = `
   }, true);
 `;
 
-export type Interaction = (page: Page, steps: Steps) => Promise<void>;
+/** Per-scenario knobs an interaction check may read. */
+export interface InteractionContext {
+  /** The fewest words the landing page's 'has real content' step wants (default DEFAULT_MIN_WORDS). */
+  minWords?: number;
+}
 
-export async function checkApp(host: BrowserHost, workDir: string, interact: Interaction, screenshot?: string): Promise<OutcomeCheck> {
+export type Interaction = (page: Page, steps: Steps, ctx?: InteractionContext) => Promise<void>;
+
+export async function checkApp(host: BrowserHost, workDir: string, interact: Interaction, screenshot?: string, ctx: InteractionContext = {}): Promise<OutcomeCheck> {
   const files = {
     index: fs.existsSync(path.join(workDir, 'index.html')),
     styles: fs.existsSync(path.join(workDir, 'styles.css')),
@@ -97,7 +103,7 @@ export async function checkApp(host: BrowserHost, workDir: string, interact: Int
     const loaded = await steps.run('page loads', async () => {
       await page.goto(pathToFileURL(path.join(workDir, 'index.html')).href, { waitUntil: 'load', timeout: 15_000 });
     });
-    if (loaded) await interact(page, steps);
+    if (loaded) await interact(page, steps, ctx);
     await steps.run('no console errors', async () => {
       if (consoleErrors.length > 0) throw new Error(consoleErrors.slice(0, 3).join(' | '));
     });

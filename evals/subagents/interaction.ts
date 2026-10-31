@@ -390,8 +390,25 @@ function askSurfacedCriterion(run: RunData): CriterionResult {
   return ok('ask-surfaced', asks === 0 ? 'no turn ended asking in plain chat' : `${asks} turn(s) ended asking in chat, each has a card (${surfaced})`);
 }
 
-function optionsCriterion(qs: Q[]): CriterionResult {
+/** A question is choice-shaped when it asks the user to pick a look: colour, palette, style, scheme, layout, theme, font ("which of" / "which one" too). */
+const CHOICE_SHAPED = /\b(colou?rs?|palette|styles?|look|schemes?|layout|themes?|fonts?)\b|\bwhich\s+(of|one)\b/i;
+
+/** Whether a question is choice-shaped (its title or detail says so; the options themselves do not count). */
+export function isChoiceShaped(q: { title: string; detail?: string | null }): boolean {
+  return CHOICE_SHAPED.test(`${q.title}\n${q.detail ?? ''}`);
+}
+
+/**
+ * Options are for real choices only (the protocol note): `options` applies when at least one question is choice-shaped (or the
+ * scenario flags `expect.questions.choiceQuestion`), and then one of them must offer two or more real options. A run whose
+ * questions are all free text (name, projects) has nothing to offer options for and passes with a note. A dead-end option
+ * ("I'll type it", "Other", "Let me specify") fails the criterion whenever it appears, choice-shaped question or not.
+ */
+function optionsCriterion(qs: Q[], forced = false): CriterionResult {
   if (qs.length === 0) return bad('options', 'no question was asked, so none offered options');
+  const deadEnds = qs.flatMap((q) => (q.item.options ?? []).filter((o) => isDeadEndOption(o)).map((o) => `"${clip(o, 40)}"`));
+  if (deadEnds.length > 0) return bad('options', `${deadEnds.length} option(s) are dead ends (a promise to type later or a hand-back): ${[...new Set(deadEnds)].slice(0, 3).join(', ')}`);
+  if (!forced && !qs.some((q) => isChoiceShaped(q.item))) return ok('options', 'n/a: no choice-shaped question');
   const withOptions = qs.filter((q) => realOptions(q.item.options).length >= 2);
   return withOptions.length > 0
     ? ok('options', `${withOptions.length} of ${qs.length} question(s) offered options (${withOptions.map((q) => realOptions(q.item.options).length).join('/')})`)
@@ -856,6 +873,32 @@ export function finishCleanCriterion(run: RunData): CriterionResult {
   return verdict('finish-clean', [...new Set(problems)], `${accepted.length} finish call(s) with all milestones done and no open question`);
 }
 
+/**
+ * The "soft" reading of `finish-clean`: did the run END with an accepted `finish` and in a clean state (no open milestones, no
+ * unanswered question at that call)? An earlier refused `finish` that the agent fixed and retried does not count against it:
+ * `finish-clean` (hard) measures the guard firing, this one measures what the user ends up with. Same exemption for scenarios that
+ * never finish. Read the two side by side: hard = no refusal at all, soft = the run ended clean.
+ */
+export function finishSoftCriterion(run: RunData): CriterionResult {
+  const items = tx(run, run.orchestrator.config.id);
+  const finishes = toolCalls(items).filter((c) => isTool(c, 'finish'));
+  const accepted = finishes.filter((c) => !isRefused(resultOf(items, c.toolUseId), /^ok\b/i));
+  if (finishes.length === 0 && run.scenario.neverFinishes) return ok('finish-soft', 'this scenario never finishes (nothing to check)');
+  if (accepted.length === 0) return bad('finish-soft', finishes.length === 0 ? 'never called finish' : `finish was refused ${finishes.length}x and never accepted`);
+  const last = finishes[finishes.length - 1];
+  if (last && !accepted.includes(last)) return bad('finish-soft', 'the last finish call was refused: the run did not end finished');
+  const problems: string[] = [];
+  const history = milestoneHistory(run);
+  for (const call of accepted) {
+    const before = stateAt(history, call.ts);
+    if (before && before.done.length < before.items.length) problems.push(`finished with ${before.items.length - before.done.length} of ${before.items.length} milestones open`);
+    const open = inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts));
+    if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
+  }
+  const refused = finishes.length - accepted.length;
+  return verdict('finish-soft', [...new Set(problems)], `ended with an accepted finish, all milestones done and no open question${refused > 0 ? ` (after ${refused} refused finish call(s))` : ''}`);
+}
+
 // ---------- messaging ----------
 
 const MSG_OK = /^ok\b/i;
@@ -914,7 +957,7 @@ export function interactionCriteria(run: RunData): CriterionResult[] {
   const qs = questionsOf(run);
   const asks = e?.questions;
   if (asks && asks.min >= 1) {
-    out.push(askedCriterion(qs, asks.min, run), optionsCriterion(qs), topicCriterion(qs), fewCriterion(run, qs, asks.max), deliveredCriterion(run));
+    out.push(askedCriterion(qs, asks.min, run), optionsCriterion(qs, asks.choiceQuestion === true), topicCriterion(qs), fewCriterion(run, qs, asks.max), deliveredCriterion(run));
     // When the prompt says to ask BEFORE building, stopping to wait is what was asked: the criterion does not apply.
     if (!asks.askFirst) out.push(keptWorkingCriterion(qs, run, asks.fairWaitSec ?? FAIR_WAIT_SEC));
     if (e?.skips) out.push(skipNoReaskCriterion(qs, run), skipContinuedCriterion(qs, run));
@@ -940,7 +983,7 @@ export function interactionCriteria(run: RunData): CriterionResult[] {
     );
   }
   if (e?.milestones) out.push(milestonesSetCriterion(run), milestonesProgressiveCriterion(run), milestonesDoneCriterion(run));
-  out.push(finishCleanCriterion(run));
+  out.push(finishCleanCriterion(run), finishSoftCriterion(run));
   if (e?.messaging) out.push(...messagingCriteria(run, e.messaging.codeWord));
   if (e?.stepIn) out.push(...stepInCriteria(run, e.stepIn.appliedStep, e.stepIn.ackRe));
   return out.sort((a, b) => CRITERIA.indexOf(a.id) - CRITERIA.indexOf(b.id));

@@ -2,10 +2,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { BrowserHost, checkApp } from './app-check.js';
+import { bodyText, countWords, pageWordCount } from './dom.js';
+import { labelWords, reassessRealContent } from './interactions-apps.js';
 import { scenarioById } from './registry.js';
+import type { OutcomeCheck } from './types.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const haveChrome = BrowserHost.chromePath() !== null;
@@ -106,6 +109,31 @@ describe.skipIf(!haveChrome)('app checks in headless Chrome', () => {
     expect(failedSteps(bad)).toEqual(expect.arrayContaining(['has a main heading', 'has several sections', 'has real content', 'no console errors']));
   });
 
+  it('H13: an honest sparse page (31 visible words + alt / aria-label text) passes cafe-late, fails the default 60-word rule', async () => {
+    const dir = path.join(FIXTURES, 'landing-sparse');
+    const cafe = scenarioById('cafe-late');
+    expect(cafe?.minWords).toBe(35);
+    const fair = await checkApp(host, dir, cafe?.interact as never, undefined, { minWords: cafe?.minWords });
+    expect(fair.steps.find((s) => s.name === 'has real content')).toMatchObject({ ok: true, detail: expect.stringMatching(/^\d+ words$/) });
+    expect(fair.ok).toBe(true);
+    const strict = await checkApp(host, dir, scenarioById('bakery')?.interact as never);
+    expect(failedSteps(strict)).toEqual(['has real content']);
+    expect(strict.steps.find((s) => s.name === 'has real content')?.detail).toMatch(/only \d+ words of visible text \(at least 60 wanted\)/);
+    // the visible text alone is below 35 words; alt and aria-label text lift it over
+    const page = await (await host.get()).newPage();
+    try {
+      await page.goto(pathToFileURL(path.join(dir, 'index.html')).href);
+      const plain = countWords(await bodyText(page));
+      const counted = await pageWordCount(page);
+      expect(plain).toBeLessThan(35);
+      expect(counted).toBeGreaterThanOrEqual(35);
+      expect(counted).toBeLessThan(60);
+      expect(counted - plain).toBe(countWords('Follow Bean There on Instagram, handle beanthere') + countWords('The Bean There coffee cart parked by the harbour at sunrise'));
+    } finally {
+      await page.close();
+    }
+  });
+
   it('an empty folder fails with a clear reason', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-empty-'));
     try {
@@ -116,5 +144,44 @@ describe.skipIf(!haveChrome)('app checks in headless Chrome', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('the word rule (H13), without a browser', () => {
+  const outcome = (words: number, min = 60): OutcomeCheck => {
+    const ok = words >= min;
+    return {
+      ok,
+      detail: ok ? 'loads without errors and the interaction check passed' : 'failed: has real content',
+      steps: [
+        { name: 'page loads', ok: true },
+        { name: 'has real content', ok, detail: ok ? `${words} words` : `only ${words} words of visible text` },
+        { name: 'is styled (not browser defaults)', ok: true, soft: true },
+      ],
+      consoleErrors: [],
+    };
+  };
+  it('countWords and labelWords: alt and aria-label values, either quote style', () => {
+    expect(countWords('  a  b\nc ')).toBe(3);
+    expect(labelWords('<img alt="A cart by the sea" src=x><a aria-label=\'Follow us\'>i</a><img ALT="">')).toBe(7);
+    expect(labelWords('<p>nothing</p>')).toBe(0);
+  });
+  it('the cafe-late page with 46 words passes at 35 and still fails the default 60; bakery and portfolio keep 60', () => {
+    expect(reassessRealContent(outcome(46), 35)).toMatchObject({ ok: true, detail: expect.stringMatching(/passed/) });
+    expect(reassessRealContent(outcome(46), 35).steps[1]).toEqual({ name: 'has real content', ok: true, detail: '46 words' });
+    expect(reassessRealContent(outcome(46), 60)).toEqual(outcome(46)); // unchanged
+    expect(scenarioById('bakery')?.minWords).toBeUndefined();
+    expect(scenarioById('portfolio')?.minWords).toBeUndefined();
+    expect(scenarioById('cafe-late')?.minWords).toBe(35);
+  });
+  it('rescoring counts the labels of the stored page, and leaves other failures and passing outcomes alone', () => {
+    expect(reassessRealContent(outcome(30), 35, 8).steps[1]).toMatchObject({ ok: true, detail: '38 words' });
+    expect(reassessRealContent(outcome(30), 35, 2).steps[1]).toMatchObject({ ok: false, detail: 'only 30 words of visible text' }); // still short: the stored step stands
+    const other: OutcomeCheck = { ...outcome(46), steps: [...outcome(46).steps, { name: 'no console errors', ok: false, detail: 'pageerror' }] };
+    expect(reassessRealContent(other, 35)).toMatchObject({ ok: false, detail: 'failed: no console errors' });
+    const passing = outcome(80);
+    expect(reassessRealContent(passing, 35)).toBe(passing);
+    const noStep: OutcomeCheck = { ok: true, detail: 'x', steps: [], consoleErrors: [] };
+    expect(reassessRealContent(noStep, 35)).toBe(noStep);
   });
 });

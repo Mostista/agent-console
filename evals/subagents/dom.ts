@@ -8,6 +8,29 @@ export const bodyText = (page: Page): Promise<string> => page.evaluate(() => doc
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** Words in a text (whitespace separated). */
+export const countWords = (text: string): number => text.split(/\s+/).filter(Boolean).length;
+
+/**
+ * Words a visitor can read or hear on the page: the visible text plus the `alt` and `aria-label` text of visible elements (an
+ * image described for a screen reader, an icon link named for one). A label that only repeats the element's own text counts once.
+ */
+export async function pageWordCount(page: Page): Promise<number> {
+  const { text, extra } = await page.evaluate(() => {
+    const extra: string[] = [];
+    for (const el of Array.from(document.body.querySelectorAll('[alt], [aria-label]'))) {
+      if (el.getClientRects().length === 0) continue;
+      const own = ((el as HTMLElement).innerText ?? '').trim();
+      for (const attr of ['alt', 'aria-label']) {
+        const v = (el.getAttribute(attr) ?? '').trim();
+        if (v !== '' && v !== own) extra.push(v);
+      }
+    }
+    return { text: document.body.innerText, extra };
+  });
+  return countWords([text, ...extra].join(' '));
+}
+
 /** A visible button (or button-like control) whose name or text matches. Searches `scope` first when given. */
 export async function findButton(page: Page, re: RegExp, scope?: Locator): Promise<Locator | null> {
   const roots: (Page | Locator)[] = scope ? [scope, page] : [page];
