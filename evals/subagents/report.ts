@@ -9,6 +9,8 @@ const zero = (): Counts => Object.fromEntries(CRITERIA.map((c) => [c, 0])) as Co
 export interface GroupRow {
   scenario: string;
   orchestrator: string;
+  /** A `--plain` row (bare claude, no console): labelled "(plain)" in every table. */
+  plain: boolean;
   /** 'messaging' scenarios are reported apart from the core criteria. */
   group: 'core' | 'messaging';
   runs: number;
@@ -37,12 +39,15 @@ export function shortModel(id: string): string {
   return family ?? id;
 }
 
+/** The orchestrator column: the short model, "(plain)" appended for a no-console run. */
+export const orchLabel = (id: string, plain: boolean | undefined): string => `${shortModel(id)}${plain ? ' (plain)' : ''}`;
+
 const avg = (xs: number[]): number => (xs.length === 0 ? 0 : xs.reduce((a, b) => a + b, 0) / xs.length);
 
 export function aggregate(results: readonly RunResult[]): GroupRow[] {
   const groups = new Map<string, RunResult[]>();
   for (const r of results) {
-    const key = `${r.scenario}\u0000${r.orchestrator}`;
+    const key = `${r.scenario}\u0000${r.orchestrator}\u0000${r.plain === true}`;
     const list = groups.get(key) ?? [];
     list.push(r);
     groups.set(key, list);
@@ -62,6 +67,7 @@ export function aggregate(results: readonly RunResult[]): GroupRow[] {
     rows.push({
       scenario: first.scenario,
       orchestrator: first.orchestrator,
+      plain: first.plain === true,
       group: first.group ?? 'core',
       runs: list.length,
       errored: list.length - scored.length,
@@ -78,7 +84,7 @@ export function aggregate(results: readonly RunResult[]): GroupRow[] {
       avgPrompts: avg(scored.map((r) => r.score?.metrics.prompts ?? 0)),
     });
   }
-  return rows.sort((a, b) => a.scenario.localeCompare(b.scenario) || a.orchestrator.localeCompare(b.orchestrator));
+  return rows.sort((a, b) => a.scenario.localeCompare(b.scenario) || a.orchestrator.localeCompare(b.orchestrator) || Number(a.plain) - Number(b.plain));
 }
 
 /**
@@ -87,10 +93,12 @@ export function aggregate(results: readonly RunResult[]): GroupRow[] {
  */
 export function totalsByOrchestrator(rows: readonly GroupRow[]): GroupRow[] {
   const out: GroupRow[] = [];
-  const orchestrators = [...new Set(rows.map((r) => r.orchestrator))].sort();
-  for (const orchestrator of orchestrators) {
+  const orchestrators = [...new Set(rows.map((r) => `${r.orchestrator}\u0000${r.plain}`))].sort();
+  for (const key of orchestrators) {
+    const [orchestrator = '', plainText] = key.split('\u0000');
+    const plain = plainText === 'true';
     for (const group of ['core', 'messaging'] as const) {
-      const list = rows.filter((r) => r.orchestrator === orchestrator && r.group === group);
+      const list = rows.filter((r) => r.orchestrator === orchestrator && r.plain === plain && r.group === group);
       if (list.length === 0) continue;
       const scored = list.reduce((n, r) => n + r.scored, 0);
       const weighted = (pick: (r: GroupRow) => number): number => (scored === 0 ? 0 : list.reduce((n, r) => n + pick(r) * r.scored, 0) / scored);
@@ -103,6 +111,7 @@ export function totalsByOrchestrator(rows: readonly GroupRow[]): GroupRow[] {
       out.push({
         scenario: group === 'core' ? 'ALL' : 'MESSAGING',
         orchestrator,
+        plain,
         group,
         runs: list.reduce((n, r) => n + r.runs, 0),
         errored: list.reduce((n, r) => n + r.errored, 0),
@@ -153,7 +162,7 @@ function categorySection(category: Category, rows: readonly GroupRow[]): Section
   const criteria = categoryCriteria(category, rows);
   if (criteria.length === 0) return null;
   const used = rows.filter((r) => criteria.some((c) => r.applicable[c] > 0));
-  const cellsOf = (r: GroupRow): string[] => [r.scenario, shortModel(r.orchestrator), runsCell(r), ...criteria.map((c) => cell(r.passes[c], r.applicable[c]))];
+  const cellsOf = (r: GroupRow): string[] => [r.scenario, orchLabel(r.orchestrator, r.plain), runsCell(r), ...criteria.map((c) => cell(r.passes[c], r.applicable[c]))];
   const totals = totalsByOrchestrator(used).filter((t) => criteria.some((c) => t.applicable[c] > 0));
   const title = category === 'messaging' ? 'messaging (reported separately)' : category;
   return { title, header: ['scenario', 'orch', 'runs', ...criteria.map((c) => CRITERION_LABEL[c])], body: [...used.map(cellsOf), ...totals.map(cellsOf)] };
@@ -162,7 +171,7 @@ function categorySection(category: Category, rows: readonly GroupRow[]): Section
 function overviewSection(rows: readonly GroupRow[]): Section {
   const cellsOf = (r: GroupRow): string[] => [
     r.scenario,
-    shortModel(r.orchestrator),
+    orchLabel(r.orchestrator, r.plain),
     runsCell(r),
     cell(r.allPass, r.scored),
     cell(r.allPassSoft, r.scored),
@@ -213,6 +222,8 @@ export interface SummaryMeta {
   scenarios: string[];
   runsPerCell: number;
   fake: boolean;
+  /** A `--plain` batch. */
+  plain?: boolean;
   categories?: string[];
 }
 
@@ -234,6 +245,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   out.push(`- orchestrators: ${meta.orchestrators.map(shortModel).join(', ')}; scenarios: ${meta.scenarios.join(', ')}; runs per cell: ${meta.runsPerCell}`);
   if (meta.categories && meta.categories.length > 0) out.push(`- categories: ${meta.categories.join(', ')}`);
   out.push(`- protocol variant: ${meta.variant ?? 'default (server wording)'}`);
+  if (meta.plain) out.push('- PLAIN: the orchestrator is a bare claude process (no console MCP, no protocol note, no chat-question cards); the simulated user answers questions in chat. Only app-works, finish-soft (the last turn ended with the task done), tokens, time and questions are scored; every console criterion is n/a.');
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
   out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
   for (const s of sections(rows)) out.push(mdTable(s), '');
@@ -241,7 +253,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   out.push(`## Failures (${bad.length} of ${results.length} runs)`, '');
   if (bad.length === 0) out.push('None.', '');
   for (const r of bad) {
-    out.push(`### ${r.scenario} / ${shortModel(r.orchestrator)} / run ${r.run}  (${r.dir})`);
+    out.push(`### ${r.scenario} / ${orchLabel(r.orchestrator, r.plain)} / run ${r.run}  (${r.dir})`);
     if (r.error) out.push(`- run error: ${r.error}`);
     for (const c of r.score?.criteria ?? []) if (!c.ok) out.push(`- [${CRITERION_CATEGORY[c.id]}] ${CRITERION_LABEL[c.id]}: ${c.detail}`);
     if (r.outcome && !r.outcome.ok) {
@@ -259,7 +271,8 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
     const m = r.score?.metrics;
     const verdict = r.error ? 'ERROR' : r.score?.pass ? 'pass' : 'FAIL';
     const workers = r.workers.map((w) => `${w.name}:${shortModel(w.model)}`).join(', ') || 'none';
-    out.push(`- ${r.scenario} / ${shortModel(r.orchestrator)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns, ${m.questions} question(s)${m.questionsViaRequest !== undefined ? ` (${m.questionsViaRequest} via request, ${m.questionsAuto ?? 0} auto-card)` : ''}, ${m.prompts} prompt(s)` : ''}, workers: ${workers}`);
+    const askNote = m?.questionsViaRequest !== undefined ? ` (${m.questionsViaRequest} via request, ${m.questionsAuto ?? 0} auto-card)` : r.plain ? ' in chat' : '';
+    out.push(`- ${r.scenario} / ${orchLabel(r.orchestrator, r.plain)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns, ${m.questions} question(s)${askNote}${r.plain ? '' : `, ${m.prompts} prompt(s)`}` : ''}, workers: ${workers}`);
   }
   out.push('');
   return out.join('\n');

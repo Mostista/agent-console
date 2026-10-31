@@ -80,7 +80,7 @@ async function main(): Promise<void> {
   }
 
   log(`run folder ${runRoot}`);
-  log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}`);
+  log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}${args.plain ? '; PLAIN (bare claude, no console)' : ''}`);
   log(`isolated server on 127.0.0.1:${args.serverPort} (web port ${args.webPort} for the session secret only)`);
 
   const server: ServerHandle = await startServer({
@@ -90,6 +90,7 @@ async function main(): Promise<void> {
     logFile: path.join(runRoot, 'server.log'),
     fake: args.fake,
     variantFile: args.variant ?? undefined,
+    plain: args.plain,
   });
   const browser = new BrowserHost();
   const results: RunResult[] = [];
@@ -104,6 +105,7 @@ async function main(): Promise<void> {
       categories: args.categories ?? undefined,
       runsPerCell: args.runs,
       fake: args.fake,
+      plain: args.plain,
     };
     fs.writeFileSync(path.join(runRoot, 'results.json'), JSON.stringify({ meta, groups: aggregate(results), runs: results }, null, 2));
     fs.writeFileSync(path.join(runRoot, 'summary.md'), renderSummary(results, meta));
@@ -130,6 +132,7 @@ async function main(): Promise<void> {
       settleMs: args.settleSec * 1000,
       stuckMs: args.stuckSec * 1000,
       effort: args.effort,
+      plain: args.plain,
       log,
     };
     // The permission mode is a global setting: scenarios that need different modes run one mode after the other.

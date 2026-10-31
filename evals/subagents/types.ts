@@ -282,6 +282,8 @@ export interface RunScore {
   /** Every applicable criterion passed. */
   pass: boolean;
   metrics: RunMetrics;
+  /** Plain (no-console) runs: the criteria that do not apply because they judge the console (reported as n/a, never as fails). */
+  notApplicable?: CriterionId[];
 }
 
 /** One finished run as written to results.json. */
@@ -291,6 +293,8 @@ export interface RunResult {
   group?: 'core' | 'messaging';
   /** Explicit model id of the orchestrator. */
   orchestrator: string;
+  /** True for a `--plain` run: the orchestrator was a bare `claude` process (no console MCP, no protocol note, no chat-question cards). */
+  plain?: boolean;
   /** 1-based repetition number. */
   run: number;
   /** Folder under the run root, relative to it. */

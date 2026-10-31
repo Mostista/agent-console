@@ -230,6 +230,14 @@ export function toResolve(item: Pick<InboxItem, 'blocking' | 'options'>, reply: 
   }
 }
 
+/** What the user types into the agent's chat for a decision made on a question: the console's own wording for a chat question card. */
+export function chatReplyText(body: ResolveInboxRequest): string {
+  if (body.decision === 'veto') return 'Skip that question and decide yourself.';
+  const answer = body.answer?.trim() || 'Yes, go ahead.';
+  return body.comment ? `${answer}
+${body.comment}` : answer;
+}
+
 /** The harness side the user acts through. */
 export interface UserEnv {
   resolve(id: string, body: ResolveInboxRequest): Promise<unknown>;
@@ -309,6 +317,41 @@ export class SimulatedUser {
           latencySec: Math.max(0, Math.round((Date.parse(entry.at) - Date.parse(item.createdAt)) / 100) / 10),
         });
         await this.attempt(entry, () => this.env.resolve(item.id, call.body));
+      },
+    });
+  }
+
+  /**
+   * Plain (no-console) runs: a question the agent asked in plain chat, as a synthetic question item (see plain.ts). Decided by the same
+   * script as a card would be, but answered the way a person answers in chat: the answer is sent as a chat message to the agent.
+   */
+  observeChat(item: InboxItem): void {
+    if (this.seen.has(item.id)) return;
+    this.seen.add(item.id);
+    const decision = decide(item, this.script, this.counters);
+    const call = toResolve(item, decision.reply, decision.comment);
+    if (!call) return;
+    const text = chatReplyText(call.body);
+    const applied = call.fallback ? (call.fallback.applied ?? decision.applied) : decision.applied;
+    this.due.push({
+      at: this.clock() + decision.delaySec * 1000,
+      run: async () => {
+        const entry = this.entry('message', decision.rule);
+        Object.assign(entry, {
+          agentId: item.agentId,
+          text,
+          itemKind: item.kind,
+          title: item.title,
+          detail: clip(item.detail, 200),
+          options: item.options ?? null,
+          decision: call.body.decision as InboxDecision,
+          ...(call.body.answer !== undefined ? { answer: call.body.answer } : {}),
+          ...(call.picked !== undefined ? { picked: call.picked } : {}),
+          ...(decision.intent ? { intent: decision.intent } : {}),
+          ...(applied ? { expect: applied.source } : {}),
+          latencySec: Math.max(0, Math.round((Date.parse(entry.at) - Date.parse(item.createdAt)) / 100) / 10),
+        });
+        await this.attempt(entry, () => this.env.send(item.agentId, text));
       },
     });
   }
