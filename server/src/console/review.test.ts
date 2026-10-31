@@ -156,7 +156,12 @@ describe('6. milestone counts', () => {
     expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [0, 1, 2] });
     expect(svc.milestones(w1, { completed: 4 })).toMatch(/^error: completed must be a whole number from 0 to 3/);
     expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [0, 1, 2] });
-    expect(svc.milestones(w1, { done: 1 })).toMatch(/^error: use completed:/);
+    expect(svc.milestones(w1, { done: 1 })).toMatch(/^error: done must be a list of 0-based indexes/);
+    // out of order, additive; the reply stays the progress line
+    expect(svc.milestones(w1, { completed: 0 })).toBe('ok 0/3, open: a; b; c');
+    expect(svc.milestones(w1, { done: [2] })).toBe('ok 1/3, open: a; b');
+    expect(svc.milestones(w1, { done: [0] })).toBe('ok 2/3, open: b');
+    expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [0, 2], current: 1 });
   });
 });
 

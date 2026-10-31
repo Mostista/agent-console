@@ -4,7 +4,7 @@ export interface MilestoneInput {
   set?: unknown;
   completed?: unknown;
   current?: unknown;
-  /** The old argument (an index). Never applied: its presence only produces an error that explains `completed`. */
+  /** 0-based indexes to mark done, in any order (for work that finishes out of order). Additive: it never un-marks an item. */
   done?: unknown;
 }
 
@@ -30,17 +30,19 @@ function nextOpen(count: number, done: ReadonlySet<number>, from: number): numbe
  *   add to it. An agent says "I have finished 2 of them" the same way every time, so there is no index to get wrong
  *   (round 2 evals: `done: N` read as an index by Haiku and as a count by Sonnet). Out of range is an error, never clamped.
  *   The first open item becomes current.
+ * - `done: [i, ...]` (0-based indexes, any order) marks those items done and keeps the rest as they are, so parallel work that finishes out
+ *   of order can be recorded. A bare number is refused (that was the old, ambiguous argument: an index to one model, a count to another).
  * - `current` (an index, not offered in the tool schema any more) moves the marker.
  * Several fields in one call apply in that order. `closeAtFinish` (only `finish` passes it, never the agent) records every item this
  * call newly marks done in `closedAtFinish`, so the panel can show them as "not ticked by the agent"; a later update drops any index
  * that is no longer done, and `set` starts clean. Returns an error text instead of throwing, because the text goes back to the agent.
  */
 export function applyMilestones(prev: Milestones | null, input: MilestoneInput, options: { closeAtFinish?: boolean } = {}): MilestoneResult {
-  if (input.done !== undefined && input.completed === undefined) {
-    return { ok: false, error: 'use completed: <how many milestones are finished, counting from the first>' };
+  if (input.done !== undefined && !Array.isArray(input.done)) {
+    return { ok: false, error: 'done must be a list of 0-based indexes, e.g. done: [1]; or use completed: <how many are finished, counting from the first>' };
   }
-  if (input.set === undefined && input.completed === undefined && input.current === undefined) {
-    return { ok: false, error: 'give set or completed' };
+  if (input.set === undefined && input.completed === undefined && input.done === undefined && input.current === undefined) {
+    return { ok: false, error: 'give set, completed or done' };
   }
   let items: string[];
   let done = new Set<number>();
@@ -70,6 +72,13 @@ export function applyMilestones(prev: Milestones | null, input: MilestoneInput, 
     }
     done = new Set(Array.from({ length: n }, (_, i) => i));
     current = nextOpen(items.length, done, 0);
+  }
+  if (input.done !== undefined) {
+    const list = input.done as unknown[];
+    const bad = list.find((i) => !isIndex(i) || i >= items.length);
+    if (bad !== undefined) return { ok: false, error: `done must be indexes from 0 to ${items.length - 1} (indexes start at 0; got ${typeof bad === 'string' ? `"${bad}"` : String(bad)})` };
+    for (const i of list as number[]) done.add(i);
+    if (current !== null && done.has(current)) current = nextOpen(items.length, done, current);
   }
   if (input.current !== undefined) {
     if (!isIndex(input.current) || input.current >= items.length) return { ok: false, error: `current must be an index 0-${items.length - 1} (indexes start at 0)` };

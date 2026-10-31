@@ -40,6 +40,8 @@ Every call carries `x-agent-id` and `x-agent-token`; a wrong pair is `401`. Each
 # milestones: set 3-7, then update how many are done (counting from the first)
 c -X POST $B/api/console/milestones -d '{"set":["Read the spec","Build it","Test it"]}'
 c -X POST $B/api/console/milestones -d '{"completed":1}'
+# out of order (parallel work): done = 0-based indexes, additive
+c -X POST $B/api/console/milestones -d '{"done":[2]}'
 
 # request: ask the user (never blocks). kind = approval | question | suggestion; options only for question.
 # The answer arrives later in the queue as "[console] Your request "..." was ACCEPTED. ..." (see pending).
@@ -51,10 +53,13 @@ c -X POST $B/api/console/message -d '{"to":"scout","text":"Also add a README."}'
 # spawn: a worker on a full brief. model = haiku | sonnet (default haiku). Its result arrives in the queue.
 c -X POST $B/api/console/spawn -d '{"name":"scout","task":"Goal, files, how to verify, what to report.","model":"haiku"}'
 
+# team: one line per worker (state, reports, tokens, seconds in the current turn); cheap to poll, no push
+c -X POST $B/api/console/team -d '{}'
+
 # handoff_note: only when asked
 c -X POST $B/api/console/handoff-note -d '{"text":"State of the work ..."}'
 
-# finish: the whole task is done. Refused while a spawned worker has not reported or a question is unanswered.
+# finish: the whole task is done. Refused while a spawned worker has not reported or a question is unanswered (a question unanswered for 10 min no longer blocks it: it is skipped and listed under decisions).
 c -X POST $B/api/console/finish -d '{"outcome":"One or two sentences.","decisions":["kept it simple"]}'
 ```
 
