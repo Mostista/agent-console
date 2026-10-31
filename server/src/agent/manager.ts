@@ -24,6 +24,7 @@ import type {
   AgentStatus,
   AgentSummary,
   CreateAgentRequest,
+  ExternalQueueItem,
   ImageInput,
   NewTranscriptItem,
   PauseAllResponse,
@@ -60,6 +61,8 @@ import {
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
 export const DEFAULT_MAX_CONCURRENT = 4;
+/** Longest an external agent's `pending` long-poll waits. */
+export const MAX_EXTERNAL_WAIT_MS = 25_000;
 
 /**
  * Everything that is baked into a running process's command line or env. When this differs between the config
@@ -218,6 +221,8 @@ export class AgentManager {
   private consoleHooks: ConsoleHooks | null = null;
   private readonly journal: Journal;
   private shuttingDown = false;
+  /** Long-polls of external agents (GET /api/console/pending) waiting for a message; woken when one is queued. */
+  private readonly externalWaiters = new Map<string, Set<() => void>>();
 
   constructor(options: ManagerOptions) {
     this.opts = options;
@@ -360,7 +365,8 @@ export class AgentManager {
   }
 
   createAgent(req: CreateAgentRequest): AgentSummary {
-    const role = req.role ?? 'worker';
+    // An external agent is normally an orchestrator: it spawns workers and gets their results.
+    const role = req.role ?? (req.external ? 'orchestrator' : 'worker');
     const defaults = ROLE_DEFAULTS[role];
     this.checkNameFree(req.name, null);
     if (req.customRole && role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
@@ -381,10 +387,13 @@ export class AgentManager {
       reportsTo: req.reportsTo ?? null,
       cwd: null,
       position: null,
+      ...(req.external ? { external: true } : {}),
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
     this.checkReportsTo(config.id, config.reportsTo);
-    return this.addAgent(config);
+    const created = this.addAgent(config);
+    if (config.external) this.writeExternalAccess(this.mustGet(config.id));
+    return created;
   }
 
   /** Stores a validated config, creates its runtime and tells the UI. */
@@ -599,6 +608,7 @@ export class AgentManager {
   /** Hands a message to a running agent, starts it if a slot is free, or queues it for a slot. */
   private route(rt: Runtime, msg: Outgoing): { queued: boolean; agent: AgentSummary } {
     const id = rt.config.id;
+    if (rt.config.external) return this.queueForExternal(rt, msg);
     if (this.isActive(rt) || this.hasFreeSlot()) {
       this.dispatch(rt, msg);
       return { queued: false, agent: this.summary(rt) };
@@ -780,6 +790,7 @@ export class AgentManager {
       systemPrompt: c.systemPrompt,
       // A subagent's boss is whoever spawned it, not necessarily an orchestrator; a copy is a normal agent with nobody above it.
       reportsTo: c.spawnedBy != null ? null : c.reportsTo,
+      external: c.external,
     });
     return c.cwd ? this.setCwd(copy.config.id, c.cwd).agent : copy;
   }
@@ -800,6 +811,7 @@ export class AgentManager {
     this.store.archiveAgent(id, nowIso);
     this.store.expirePendingForAgent(id, nowIso);
     this.runtimes.delete(id);
+    this.wakeExternal(id);
     for (const item of open) {
       const after = this.store.getInboxItem(item.id);
       if (after) this.opts.broadcast({ type: 'inbox.updated', item: after });
@@ -883,7 +895,9 @@ export class AgentManager {
   ): Promise<void> {
     const id = rt.config.id;
     rt.pendingFinish = null;
-    const hadQueue = this.pending.some((p) => p.agentId === id) || rt.held.length > 0 || rt.deferred.length > 0;
+    // An external agent's unfetched messages are dropped like the ones a process would never read.
+    const hadQueue =
+      this.pending.some((p) => p.agentId === id) || rt.held.length > 0 || rt.deferred.length > 0 || (rt.config.external === true && this.store.takeExternal(id, this.iso()).length > 0);
     await this.stop(id);
     if (rt.finished || !this.runtimes.has(id)) return;
     rt.paused = false;
@@ -897,7 +911,7 @@ export class AgentManager {
       if (after) this.opts.broadcast({ type: 'inbox.updated', item: after });
     }
 
-    const start = this.store.firstStartedAt(id);
+    const start = this.store.firstStartedAt(id) ?? (rt.config.external ? this.store.getAgent(id)?.createdAt : undefined);
     const info: FinishedInfo = {
       at: nowIso,
       durationMs: Math.max(0, this.now() - (start ? Date.parse(start) : this.now())),
@@ -953,6 +967,7 @@ export class AgentManager {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true; // processes stopped now are not failures: subagents must not report to parents that are going down too
+    for (const id of [...this.externalWaiters.keys()]) this.wakeExternal(id);
     this.pending = [];
     for (const rt of this.runtimes.values()) {
       rt.token++;
@@ -992,6 +1007,99 @@ export class AgentManager {
         };
       }),
     };
+  }
+
+  // ---- external agents (docs/external-agent.md) ----
+
+  isExternal(id: string): boolean {
+    return this.runtimes.get(id)?.config.external === true;
+  }
+
+  /** Throws a clear 409 when the agent is external: it has no process to start, stop, restart or hand off. `what` is the refused action. */
+  refuseIfExternal(id: string, what: string): void {
+    const rt = this.mustGet(id);
+    if (rt.config.external) {
+      throw new ApiError(409, 'external_agent', `${rt.config.name} is an external agent: it has no process, so it cannot be ${what}. It is driven over HTTP with its agent token (docs/external-agent.md)`);
+    }
+  }
+
+  private mustExternal(id: string): Runtime {
+    const rt = this.mustGet(id);
+    if (!rt.config.external) throw new ApiError(409, 'not_external', `${rt.config.name} is not an external agent`);
+    return rt;
+  }
+
+  /**
+   * The external agent's console token (the one console-mcp would get), also written to <dataDir>/agents/<id>/mcp.json as for any
+   * agent. Tokens live in memory only: after a server restart this issues a new one.
+   */
+  externalToken(id: string): string {
+    const rt = this.mustExternal(id);
+    if (!this.consoleHooks) throw new ApiError(503, 'console_unavailable', 'the console service is not attached');
+    this.writeExternalAccess(rt);
+    return this.consoleHooks.tokenFor(id);
+  }
+
+  private writeExternalAccess(rt: Runtime): void {
+    this.writeMcpConfig(rt, path.join(this.opts.dataDir, 'agents', rt.config.id), false);
+  }
+
+  /**
+   * Instead of a process's stdin: appends the text to the agent's queue (persisted), shows it in its chat like a delivered user
+   * message, and wakes a waiting long-poll. Images cannot travel over this channel: a note says how many were left out.
+   */
+  private queueForExternal(rt: Runtime, msg: Outgoing): { queued: boolean; agent: AgentSummary } {
+    const id = rt.config.id;
+    const dropped = msg.images?.length ?? 0;
+    const note = dropped > 0 ? `[console: ${dropped} attached image${dropped === 1 ? '' : 's'} could not be delivered to an external agent]` : '';
+    const text = [msg.text, note].filter((t) => t !== '').join('\n');
+    const item = this.store.enqueueExternal(id, this.iso(), text);
+    this.record(rt, [{ kind: 'user_message', ts: item.ts, text }]);
+    this.emitAgent(rt);
+    this.wakeExternal(id);
+    return { queued: false, agent: this.summary(rt) };
+  }
+
+  private wakeExternal(id: string): void {
+    const waiters = this.externalWaiters.get(id);
+    if (!waiters) return;
+    this.externalWaiters.delete(id);
+    for (const wake of waiters) wake();
+  }
+
+  /**
+   * GET /api/console/pending: the messages queued for an external agent, oldest first, marked delivered. Waits up to `waitMs`
+   * (at most MAX_EXTERNAL_WAIT_MS) for one to arrive when there is none. If `aborted()` is true when the wait ends (the caller
+   * hung up), nothing is taken, so no message is lost to a dead connection.
+   */
+  async externalPending(id: string, waitMs: number, aborted: () => boolean = () => false): Promise<ExternalQueueItem[]> {
+    const rt = this.mustExternal(id);
+    const take = () => {
+      const items = this.store.takeExternal(id, this.iso());
+      if (items.length > 0) this.emitAgent(rt);
+      return items;
+    };
+    const first = take();
+    const ms = Math.min(Math.max(0, Number.isFinite(waitMs) ? waitMs : 0), MAX_EXTERNAL_WAIT_MS);
+    if (first.length > 0 || ms === 0 || this.shuttingDown) return first;
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.externalWaiters.get(id)?.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      const set = this.externalWaiters.get(id) ?? new Set<() => void>();
+      set.add(done);
+      this.externalWaiters.set(id, set);
+    });
+    return aborted() || !this.runtimes.has(id) ? [] : take();
+  }
+
+  /** POST /api/console/say: the external agent writes a chat message; it appears in its panel like any assistant text. */
+  externalSay(id: string, text: string): void {
+    const rt = this.mustExternal(id);
+    this.record(rt, [{ kind: 'assistant_text', ts: this.iso(), messageId: `ext-${crypto.randomUUID()}`, blockIndex: 0, text }]);
   }
 
   // ---- internals: scheduling ----
@@ -1475,7 +1583,7 @@ export class AgentManager {
       tokensThisGen: rt.session?.tokensUsed ?? 0,
       costUsd: totals.costUsd,
       fastMode: rt.fastMode,
-      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length + rt.held.length,
+      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length + rt.held.length + (rt.config.external ? this.store.countExternal(rt.config.id) : 0),
       paused: rt.paused,
       milestones: rt.milestones,
       error: rt.error,

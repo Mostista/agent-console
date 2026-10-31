@@ -37,6 +37,8 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
     const detail = state === 'working' || state === 'starting' ? 'finishing turn' : '';
     return { tone: 'paused', label: 'Paused', detail: queued > 0 ? `${detail ? detail + ' · ' : ''}${queued} held` : detail, waiting: false };
   }
+  // An external agent has no process: it stays "idle" for good and is driven over HTTP (docs/external-agent.md).
+  if (agent.config.external && state === 'idle') return { tone: 'idle', label: 'External', detail: queued > 0 ? `${queued} queued` : '', waiting: false };
   // A persistent worker that delivered its report and sits idle under its parent, awaiting follow-ups.
   if (agent.reported === true && (state === 'idle' || state === 'waiting') && !waiting) {
     return { tone: 'idle', label: 'Reported', detail: queued > 0 ? `${queued} queued` : '', waiting: false };
