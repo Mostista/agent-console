@@ -21,6 +21,7 @@ const GROUP: Record<TimelineKind, Exclude<TimelineFilter, 'all'>> = {
   handoff: 'lifecycle',
   finished: 'lifecycle',
   revived: 'lifecycle',
+  spawned: 'lifecycle',
   error: 'errors',
 };
 
