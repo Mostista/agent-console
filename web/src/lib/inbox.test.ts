@@ -92,8 +92,8 @@ describe('inbox wording', () => {
   });
 
   it('tags', () => {
-    expect(statusTag({ kind: 'question', status: 'accepted' })).toEqual({ label: 'Accepted', tone: 'ok' });
-    expect(statusTag({ kind: 'question', status: 'vetoed' })).toEqual({ label: 'Vetoed', tone: 'no' });
+    expect(statusTag({ kind: 'suggestion', status: 'accepted' })).toEqual({ label: 'Accepted', tone: 'ok' });
+    expect(statusTag({ kind: 'suggestion', status: 'vetoed' })).toEqual({ label: 'Vetoed', tone: 'no' });
     expect(statusTag({ kind: 'approval', status: 'denied' }).tone).toBe('no');
     expect(statusTag({ kind: 'approval', status: 'expired' })).toEqual({ label: 'Expired', tone: 'muted' });
     expect(statusTag({ kind: 'system', status: 'expired' })).toEqual({ label: 'Note', tone: 'muted' });
