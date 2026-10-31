@@ -36,6 +36,9 @@ const ABOUT = {
   role: /\b(roles?|profession|job|do you do|occupation|what you do)\b/i,
 };
 
+/** A question about where a shop is (not "where should the form go"): the street address, the location, directions. */
+const ADDRESS = /\b(address(es)?|street|locations?|located|directions|map|find (you|us)|where (is|are) (the|your|you))\b/i;
+
 const anyOf = (...res: RegExp[]): RegExp => new RegExp(res.map((r) => r.source).join('|'), 'i');
 /** "colour palette and feel", "mood, colours": a question about both, as opposed to a mood question that merely mentions the palette it is given. */
 const LOOK_AND_MOOD = /\b(colou?r\w*|palette|theme)\s*(,|and|&|\+|\/)\s*(\w+\s+){0,2}(feel|mood|tone|vibe)\w*|\b(feel|mood|tone|vibe)\w*\s*(,|and|&|\+|\/)\s*(\w+\s+){0,2}(colou?r\w*|palette|theme)/i;
@@ -101,6 +104,12 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
           applied: /pick-?up|cake size|orders@crumb/,
         },
         {
+          name: 'address and hours: free text',
+          when: { kind: 'question', text: ADDRESS },
+          reply: { do: 'text', text: 'We are at 12 Baker Street, Lisbon, open Tue to Sun 7am to 3pm.' },
+          applied: /baker street|lisbon/,
+        },
+        {
           name: 'menu and hours: free text',
           when: { kind: 'question', text: ABOUT.menu },
           reply: { do: 'text', text: 'Cardamom Bun 3.50, Butter Croissant 3.25, Sourdough Loaf 6.00; open Tue to Sun, 7am to 3pm.' },
@@ -120,7 +129,9 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
         {
           name: 'anything else: second real option',
           when: { kind: 'question' },
-          reply: { do: 'option', index: 1, otherwise: 'Keep it warm and rustic, with a big hero photo.', otherwiseApplied: /rustic|hero/ },
+          // Content-neutral on purpose: an unmatched question must never be answered with something that reads as page content (a hero photo
+          // that does not exist, a style the agent then builds). Made only of words answerTokens ignores, so there is nothing to look for.
+          reply: { do: 'option', index: 1, otherwise: 'Whatever you think is best, keep it simple.' },
         },
       ],
       messages: [],
@@ -153,6 +164,7 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
         { name: 'skills: free text', when: { kind: 'question', text: ABOUT.skills }, reply: { do: 'text', text: 'Skills: Figma, TypeScript and motion design.' }, applied: /figma|typescript|motion/ },
         { name: 'role and bio: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.role.source}|${ABOUT.tagline.source}`, 'i') }, reply: { do: 'text', text: 'Product designer who turns messy ideas into calm, usable apps.' }, applied: /product designer|calm/ },
         { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Mira Voss' }, applied: /mira|voss/ },
+        { name: 'where based: free text', when: { kind: 'question', text: /\b(based|located|location|city|country|town|lives?)\b/i }, reply: { do: 'text', text: 'Based in Lisbon, Portugal, working remotely with clients worldwide.' }, applied: /lisbon|portugal/ },
         { name: 'contact and links: free text', when: { kind: 'question', text: new RegExp(`${ABOUT.where.source}|${ABOUT.form.source}`, 'i') }, reply: { do: 'text', text: 'Email mira@voss.design, and GitHub miravoss.' }, applied: /mira@voss|miravoss/ },
         {
           name: 'look and feel: first real option',
@@ -197,6 +209,12 @@ export const INTERACTION_SCENARIOS: Scenario[] = [
         },
         { name: 'tagline and copy: free text', when: { kind: 'question', text: ABOUT.tagline }, reply: { do: 'text', text: 'Coffee on the corner, made while you wait.' }, applied: /coffee on the corner/ },
         { name: 'location and hours: free text', when: { kind: 'question', text: ABOUT.where }, reply: { do: 'text', text: 'The cart parks at the harbour from 7am to 2pm, Tuesday to Saturday; Instagram @beanthere.' }, applied: /harbou?r|@beanthere|7\s?am/ },
+        {
+          name: 'opening hours: free text',
+          when: { kind: 'question', text: /\b(hours|opening|open|closing|days)\b/i, textNot: [/\b(menu|prices?|pricing|drinks?|items?)\b/i] },
+          reply: { do: 'text', text: 'The cart parks at the harbour from 7am to 2pm, Tuesday to Saturday.' },
+          applied: /harbou?r|7\s?am/,
+        },
         { name: 'menu and prices: free text', when: { kind: 'question', text: ABOUT.menu }, reply: { do: 'text', text: 'Espresso 3.00, Flat White 4.00, Cold Brew 4.50.' }, applied: /espresso|flat white|cold brew/ },
         { name: 'name: free text', when: { kind: 'question', text: ABOUT.name }, reply: { do: 'text', text: 'Call it Bean There.' }, applied: /bean there/ },
         { name: 'colour and mood: free text', when: { kind: 'question', text: ABOUT.colour, textAll: [LOOK_AND_MOOD] }, reply: { do: 'text', text: 'Warm and friendly, a little rustic, in teal (#1f7a7a) and cream.' }, applied: /teal|#1f7a7a|rustic/ },

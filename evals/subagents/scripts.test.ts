@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { SCENARIOS, scenarioById } from './registry.js';
 import { inboxItem } from './testkit-interaction.js';
+import { answerTokens } from './interaction.js';
 import { decide, isDeadEndOption, toResolve, topicText, type UserScript } from './user.js';
 
 const script = (id: string): UserScript => scenarioById(id)?.user as UserScript;
@@ -26,7 +27,9 @@ describe('every scripted answer carries a checkable token', () => {
         }
         if (r.do === 'option') {
           // A refusal / agreement is judged by what the agent does next (intent), not by a word in the page; every other fallback names its token.
-          if (rule.intent === undefined) expect(r.otherwiseApplied, `${s.id}: ${rule.name} needs words with a token`).toBeDefined();
+          // The one exception: a catch-all (no text pattern) that is content-neutral by design, made only of words that carry no token, so nothing can be mistaken for page content.
+          const neutralCatchAll = rule.when.text === undefined && answerTokens(r.otherwise ?? '').length === 0;
+          if (rule.intent === undefined && !neutralCatchAll) expect(r.otherwiseApplied, `${s.id}: ${rule.name} needs words with a token`).toBeDefined();
           if (r.otherwiseApplied) expect(found(r.otherwiseApplied, r.otherwise as string), `${s.id}: ${rule.name}: "${r.otherwise}" must match ${r.otherwiseApplied}`).toBe(true);
         }
       }
@@ -75,7 +78,22 @@ describe('bakery', () => {
   });
   it('a question that fits nothing picks the second REAL option, else answers in words', () => {
     expect(reply('bakery', 'Anything else I should know?', ["I'll type it", 'Cosy', 'Bold', 'Plain'])).toMatchObject({ rule: 'anything else: second real option', answer: 'Cosy', picked: 1 });
-    expect(reply('bakery', 'Anything else I should know?')).toMatchObject({ answer: 'Keep it warm and rustic, with a big hero photo.' });
+    // H4: the words-only fallback of the catch-all is content-neutral: it must not read as a style or an image the page then has to have
+    const neutral = reply('bakery', 'Anything else I should know?');
+    expect(neutral).toMatchObject({ rule: 'anything else: second real option', answer: 'Whatever you think is best, keep it simple.' });
+    expect(neutral.answer).not.toMatch(/hero|photo|rustic|warm|burgundy/i);
+    expect(answerTokens(neutral.answer)).toEqual([]);
+  });
+  it('H4: "What\'s the bakery\'s street address?" gets the address, not a style from the catch-all', () => {
+    const a = reply('bakery', "What's the bakery's street address?");
+    expect(a.rule).toBe('address and hours: free text');
+    expect(a.answer).toBe('We are at 12 Baker Street, Lisbon, open Tue to Sun 7am to 3pm.');
+    expect(a.answer).not.toMatch(/hero|photo|rustic/i);
+    expect(found(a.applied, a.answer)).toBe(true);
+    for (const title of ['Where is the bakery located?', 'What location should the page show?', 'Street address and opening hours?', 'Do you want a map or directions?']) expect(reply('bakery', title).rule, title).toBe('address and hours: free text');
+    // not hijacked: the form's "where" and the name + address combination keep their own answers
+    expect(reply('bakery', 'Where should online order form submissions go?').rule).toBe('form fields: free text');
+    expect(reply('bakery', 'Bakery name and address?').rule).toBe('name with other details: free text');
   });
 });
 
@@ -102,6 +120,13 @@ describe('portfolio', () => {
     expect(topicText('Which projects (name, one-line description, link) and skills?')).toBe('Which projects and skills?');
     expect(topicText('Colour (dark or light)? Font (serif)?')).toBe('Colour ? Font ?');
     expect(reply('portfolio', 'Which skills (name each tool)?').rule).toBe('skills: free text');
+  });
+  it('H4: portfolio and cafe-late answer a location / hours question with a place, never a style', () => {
+    expect(reply('portfolio', 'Where are you based?')).toMatchObject({ rule: 'where based: free text', answer: expect.stringMatching(/Lisbon/) });
+    expect(reply('portfolio', 'What email address should the contact link use?').rule).toBe('contact and links: free text');
+    expect(reply('cafe-late', "What are the cart's opening hours?")).toMatchObject({ rule: 'opening hours: free text', answer: expect.stringMatching(/7am to 2pm/) });
+    expect(reply('cafe-late', 'Menu items and opening hours?').rule).toBe('menu and prices: free text');
+    expect(reply('cafe-late', "What's the cart's street address?").rule).toBe('location and hours: free text');
   });
   it('cafe-late: a menu question that lists "name" in parentheses gets the menu, not the name', () => {
     expect(reply('cafe-late', 'Which drinks (name, size, price) go on the menu?').rule).toBe('menu and prices: free text');

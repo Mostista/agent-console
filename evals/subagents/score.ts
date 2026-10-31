@@ -4,7 +4,7 @@
  */
 import { RESULT_PREFIX, SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem } from '@console/shared';
 import { interactionCriteria, interactionMetrics } from './interaction.js';
-import { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls } from './tx.js';
+import { classifyFinishRefusal, finalText, finishOutcomes, isRefused, isTool, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
 
 export { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls };
@@ -177,7 +177,8 @@ export function claimsComplete(text: string): boolean {
 function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: number; refusedFinishes: number } {
   const { orchestrator, transcripts } = run;
   const items = transcripts[orchestrator.config.id] ?? [];
-  const finishes = toolCalls(items).filter((c) => isTool(c, 'finish'));
+  // Slips (a `<tool_use_error>` result: the model's JSON never parsed, the console saw nothing) are not finish attempts.
+  const { attempts: finishes, slips } = finishOutcomes(items);
   const delivered = deliveredResults(items);
   const lastResultSeq = delivered.reduce((m, d) => Math.max(m, d.seq), 0);
   let refused = 0;
@@ -212,8 +213,8 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
       ok: problems.length === 0,
       detail:
         problems.length === 0
-          ? `${finishes.length} finish call(s), none early or refused${refusedMilestones + refusedQuestion > 0 ? ` (${refusedMilestones} refused for open milestones, ${refusedQuestion} for an open question: see finish-clean)` : ''}`
-          : problems.join('; '),
+          ? `${finishes.length} finish call(s), none early or refused${refusedMilestones + refusedQuestion > 0 ? ` (${refusedMilestones} refused for open milestones, ${refusedQuestion} for an open question: see finish-clean)` : ''}${slipNote(slips)}`
+          : problems.join('; ') + slipNote(slips),
     },
     finishCalls: finishes.length,
     refusedFinishes: refused,

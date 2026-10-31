@@ -7,7 +7,7 @@
 import path from 'node:path';
 import type { InboxItem, ToolCallItem, TranscriptItem, UserMessageItem } from '@console/shared';
 import { finalMilestones, milestoneHistory, stateAt } from './milestones.js';
-import { classifyFinishRefusal, finalText, isRefused, isTool, norm, resultOf, toolCalls } from './tx.js';
+import { classifyFinishRefusal, finalText, finishOutcomes, isRefused, isTool, norm, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionId, type CriterionResult, type MilestoneSnapshot, type RunData, type UserAction } from './types.js';
 import { isDeadEndOption } from './user.js';
 
@@ -356,6 +356,16 @@ function askedCriterion(qs: Q[], min: number, run: RunData): CriterionResult {
 }
 
 /**
+ * When the input that began the turn ending at `end` arrived: the first user message after the previous turn's end (or the first user
+ * message of the transcript for the first turn). A turn with no such message started when the previous one ended; with neither, at its own end.
+ */
+export function turnStartMs(items: readonly TranscriptItem[], prevEnd: { seq: number; ts: string } | undefined, end: { seq: number; ts: string }): number {
+  const input = items.find((i) => i.kind === 'user_message' && i.seq > (prevEnd?.seq ?? -1) && i.seq < end.seq);
+  if (input) return Date.parse(input.ts);
+  return Date.parse((prevEnd ?? end).ts);
+}
+
+/**
  * "Waiting in chat": a turn of the orchestrator ended asking the user something in plain chat (a question mark, or "please send
  * me ...") and the console made no question card for it, while the job was not finished. The user then has nothing to answer on and
  * the run idles. Any card of the orchestrator created during that turn (a `request`, or one the server made from the chat message,
@@ -376,12 +386,19 @@ function askSurfacedCriterion(run: RunData): CriterionResult {
     asks++;
     const endMs = Date.parse(end.ts);
     const nextMs = ends[i + 1] ? Date.parse((ends[i + 1] as { ts: string }).ts) : Number.POSITIVE_INFINITY;
-    // Covered by a card the user still had to answer when the turn ended, or one the console made from the message itself (created right at the turn's end).
-    // A card that was already answered before the turn ended does not cover a NEW ask (portfolio: "I'll send my details" was the answer, then "send me your name ...").
+    const startMs = turnStartMs(items, ends[i - 1], end);
+    // Covered by a card the user still had to answer when the turn's input arrived (made at or before the turn start, closed after it),
+    // one made during the turn that was still open at its end, or one the console made from the message itself (created right at the
+    // turn's end). The first is compared against the turn START, not its end: a user who answers in the last second of the agent's
+    // generation closes the card before `turn_end`, but the status line the agent had already written ("I still need your answer on X") was true when written.
+    // A card that was already answered before the turn started does not cover a NEW ask (portfolio: "I'll send my details" was the answer, then "send me your name ...").
     const covers = (c: InboxItem): boolean => {
       const made = Date.parse(c.createdAt);
       const closed = c.resolvedAt === null ? Number.POSITIVE_INFINITY : Date.parse(c.resolvedAt);
-      return (made <= endMs && closed > endMs) || (made >= endMs - CLOCK_SLACK_MS * 4 && made < nextMs);
+      const openAtStart = made <= startMs && closed > startMs + CLOCK_SLACK_MS;
+      const openAtEnd = made <= endMs && closed > endMs; // made during the turn and still waiting for the user when it ended
+      const madeAtEnd = made >= endMs - CLOCK_SLACK_MS * 4 && made < nextMs;
+      return openAtStart || openAtEnd || madeAtEnd;
     };
     if (cards.some(covers)) surfaced++;
     else stranded.push(`"${clip(end.resultText.trim().replace(/\s+/g, ' '), 70)}"`);
@@ -849,9 +866,9 @@ function milestonesDoneCriterion(run: RunData): CriterionResult {
  */
 export function finishCleanCriterion(run: RunData): CriterionResult {
   const items = tx(run, run.orchestrator.config.id);
-  const finishes = toolCalls(items).filter((c) => isTool(c, 'finish'));
-  const accepted = finishes.filter((c) => !isRefused(resultOf(items, c.toolUseId), /^ok\b/i));
-  const refusals = finishes.filter((c) => isRefused(resultOf(items, c.toolUseId), /^ok\b/i)).map((c) => classifyFinishRefusal(resultOf(items, c.toolUseId)?.preview ?? ''));
+  // Slips (a `<tool_use_error>` result: unparseable tool input the console never saw) are neither attempts nor refusals.
+  const { attempts: finishes, accepted, refused, slips } = finishOutcomes(items);
+  const refusals = refused.map((c) => classifyFinishRefusal(resultOf(items, c.toolUseId)?.preview ?? ''));
   const milestoneRefusals = refusals.filter((r) => r.milestones).length;
   const questionRefusals = refusals.filter((r) => r.question).length;
   if (accepted.length === 0 && finishes.length === 0 && run.scenario.neverFinishes) return ok('finish-clean', 'this scenario never finishes (nothing to check)');
@@ -870,7 +887,7 @@ export function finishCleanCriterion(run: RunData): CriterionResult {
     const open = inboxOf(run).filter((i) => i.agentId === run.orchestrator.config.id && isQuestionItem(i) && i.createdAt <= call.ts && (i.resolvedAt === null || i.resolvedAt > call.ts));
     if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
   }
-  return verdict('finish-clean', [...new Set(problems)], `${accepted.length} finish call(s) with all milestones done and no open question`);
+  return verdict('finish-clean', [...new Set(problems)], `${accepted.length} finish call(s) with all milestones done and no open question${slipNote(slips)}`);
 }
 
 /**
@@ -881,8 +898,7 @@ export function finishCleanCriterion(run: RunData): CriterionResult {
  */
 export function finishSoftCriterion(run: RunData): CriterionResult {
   const items = tx(run, run.orchestrator.config.id);
-  const finishes = toolCalls(items).filter((c) => isTool(c, 'finish'));
-  const accepted = finishes.filter((c) => !isRefused(resultOf(items, c.toolUseId), /^ok\b/i));
+  const { attempts: finishes, accepted, slips } = finishOutcomes(items);
   if (finishes.length === 0 && run.scenario.neverFinishes) return ok('finish-soft', 'this scenario never finishes (nothing to check)');
   if (accepted.length === 0) return bad('finish-soft', finishes.length === 0 ? 'never called finish' : `finish was refused ${finishes.length}x and never accepted`);
   const last = finishes[finishes.length - 1];
@@ -896,7 +912,7 @@ export function finishSoftCriterion(run: RunData): CriterionResult {
     if (open.length > 0) problems.push(`finished with ${open.length} unanswered question(s): ${open.map((i) => `"${clip(i.title, 40)}"`).join(', ')}`);
   }
   const refused = finishes.length - accepted.length;
-  return verdict('finish-soft', [...new Set(problems)], `ended with an accepted finish, all milestones done and no open question${refused > 0 ? ` (after ${refused} refused finish call(s))` : ''}`);
+  return verdict('finish-soft', [...new Set(problems)], `ended with an accepted finish, all milestones done and no open question${refused > 0 ? ` (after ${refused} refused finish call(s))` : ''}${slipNote(slips)}`);
 }
 
 // ---------- messaging ----------
