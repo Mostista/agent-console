@@ -17,9 +17,51 @@ export interface ResultBlock {
   name: string;
   /** `[result from X] failed: ...` */
   failed: boolean;
+  /** What the worker wrote: the text after the prefix WITHOUT the console's footer line. */
   body: string;
+  /** The footer line `(<name>: 82k tokens, 23k context, 2 turn(s))`, parsed; null when the result has none (older servers). */
+  footer: ResultFooter | null;
   seq: number;
   ts: string;
+}
+
+// ---- the result footer ----
+
+/** The footer line the console puts at the end of each `[result from <name>]`: `(<name>: 82k tokens, 23k context, 2 turn(s))`. */
+export interface ResultFooter {
+  name: string;
+  /** All tokens the worker has used so far. */
+  tokens: number;
+  /** The worker's context size now. */
+  context: number;
+  /** Its turns so far. */
+  turns: number;
+}
+
+const COUNT = '(\\d[\\d.,]*)\\s*([kKmM]?)';
+/** The last line of a result body. "turn(s)" is the server's wording; "turn" and "turns" are read too. */
+const FOOTER_RE = new RegExp(`(?:^|\\n)[ \\t]*\\(([^\\n]+?): ${COUNT} tokens?, ${COUNT} context, (\\d+) turns?(?:\\(s\\))?\\)[ \\t]*$`);
+
+/** "82k" is 82000, "1.2m" 1200000, "950" 950, "1,234" 1234. */
+export function parseCount(num: string, suffix: string): number {
+  const n = Number(num.replace(/,/g, ''));
+  if (!Number.isFinite(n)) return 0;
+  const f = suffix.toLowerCase() === 'm' ? 1_000_000 : suffix.toLowerCase() === 'k' ? 1000 : 1;
+  return Math.round(n * f);
+}
+
+/** The footer at the end of a result body, parsed; null without one. */
+export function parseResultFooter(body: string): ResultFooter | null {
+  const m = FOOTER_RE.exec(body.trimEnd());
+  if (!m) return null;
+  return { name: m[1] as string, tokens: parseCount(m[2] as string, m[3] as string), context: parseCount(m[4] as string, m[5] as string), turns: Number(m[6]) };
+}
+
+/** The body without its footer line (and the blank line before it): what the worker wrote. Compare and size THIS, never the raw text. */
+export function stripResultFooter(body: string): string {
+  const t = body.trimEnd();
+  const m = FOOTER_RE.exec(t);
+  return m ? t.slice(0, m.index).trim() : body.trim();
 }
 
 const RESULT_RE = /^\[result from ([^\]]+)\]( failed:)?\s*([\s\S]*)$/;
@@ -34,7 +76,7 @@ export function resultBlocks(items: readonly TranscriptItem[]): ResultBlock[] {
     if (item.kind !== 'user_message' || !item.text.startsWith(RESULT_PREFIX)) continue;
     for (const block of item.text.split(RESULT_SPLIT)) {
       const m = RESULT_RE.exec(block);
-      if (m) out.push({ name: m[1] as string, failed: m[2] !== undefined, body: (m[3] ?? '').trim(), seq: item.seq, ts: item.ts });
+      if (m) out.push({ name: m[1] as string, failed: m[2] !== undefined, body: stripResultFooter(m[3] ?? ''), footer: parseResultFooter(m[3] ?? ''), seq: item.seq, ts: item.ts });
     }
   }
   return out;
@@ -151,6 +193,26 @@ export function workerEnd(sub: AgentSummary, hasResult: boolean): WorkerEnd {
   if (reported || reports > 0) return { ok: true, kind: 'idle-reported' };
   if (hasResult && (state === 'waiting' || state === 'idle')) return { ok: true, kind: 'idle-reported' };
   return wrong;
+}
+
+/** Each worker's LAST result footer, by worker name (a later report carries the worker's figures at that later time). */
+export function lastFooters(run: RunData): Map<string, ResultFooter> {
+  const out = new Map<string, ResultFooter>();
+  for (const b of resultBlocks(parentItems(run))) if (b.footer) out.set(b.name, b.footer);
+  return out;
+}
+
+/**
+ * Tokens per worker: the server's count (`tokensUsedTotal`); a worker without one (a stored run whose summaries lost it, a run with no
+ * tokens.json to take it from) falls back to the figure in its last result footer.
+ */
+export function workerTokenList(run: RunData): { name: string; tokens: number; fromFooter: boolean }[] {
+  const footers = lastFooters(run);
+  return run.subagents.map((s) => {
+    const own = s.status.tokensUsedTotal;
+    const footer = footers.get(s.config.name);
+    return own > 0 || !footer ? { name: s.config.name, tokens: own, fromFooter: false } : { name: s.config.name, tokens: footer.tokens, fromFooter: true };
+  });
 }
 
 /** The accepted `spawn` call that started a worker (by name), for its brief. */
