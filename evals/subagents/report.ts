@@ -398,6 +398,8 @@ export const METRIC_DEFS: readonly MetricDef[] = [
   { id: 'bounces', group: 'D', label: 'guard bounces', value: (r) => r.metrics.d.bounces.total, agg: 'mean', fmt: one, cell: true, target: { text: '<= 1', ok: (v) => v <= 1 } },
   { id: 'touches', group: 'D', label: 'human touches needed', value: (r) => r.metrics.d.humanTouches.total, agg: 'mean', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
   { id: 'prompts', group: 'D', label: 'permission prompts', value: (r) => r.metrics.d.permissions.prompts, agg: 'mean', fmt: one, cell: true },
+  // (metrics.d.staleQuestionsDecided is absent in metrics stored before version 3: read as not measured)
+  { id: 'staleDecided', group: 'D', label: 'questions the agent decided itself at finish (no answer after 10 min)', value: (r) => r.metrics.d.staleQuestionsDecided ?? null, agg: 'sum', fmt: one, cell: true },
   // E. delivery and stability
   { id: 'truncated', group: 'E', label: 'truncated results', value: (r) => r.metrics.e.results.truncated, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
   { id: 'delay', group: 'E', label: 'result delivery delay (worst)', value: (r) => r.metrics.e.results.maxDelayMs, agg: 'max', fmt: millis, cell: true, target: { text: '< 2 s', ok: (v) => v < 2000 } },
@@ -415,6 +417,10 @@ export const METRIC_DEFS: readonly MetricDef[] = [
   { id: 'stuck', group: 'E', label: 'stuck or crashed runs', value: (r) => (r.metrics.e.stability.stuck || r.metrics.e.stability.serverErrors > 0 ? 1 : 0), agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
   // F. subagents
   { id: 'workerShare', group: 'F', label: 'worker token share', value: (r) => r.metrics.f.workerTokenShare, agg: 'mean', fmt: pct, cell: true },
+  // Worker tokens, context and turns as the result footers reported them to the parent (also the source when the server has no count, or the run no tokens.json).
+  { id: 'workerTokens', group: 'F', label: 'worker tokens (all workers)', value: (r) => (r.metrics.f.workers === 0 ? null : r.metrics.f.workerTokens), agg: 'mean', fmt: kTok, cell: true },
+  { id: 'workerContext', group: 'F', label: 'worker context at its last report (largest)', value: (r) => ((r.metrics.f.footers ?? []).length === 0 ? null : Math.max(...(r.metrics.f.footers ?? []).map((f) => f.context))), agg: 'mean', fmt: kTok, cell: true },
+  { id: 'workerTurns', group: 'F', label: 'worker turns (all workers, from the footers)', value: (r) => ((r.metrics.f.footers ?? []).length === 0 ? null : (r.metrics.f.footers ?? []).reduce((n, f) => n + f.turns, 0)), agg: 'mean', fmt: one, cell: true },
   {
     id: 'badSpawns',
     group: 'F',
