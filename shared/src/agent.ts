@@ -45,7 +45,7 @@ export interface AgentConfig {
   systemPrompt: string;
   /** Where the user dragged it on the graph; null or missing: auto layout (phase 4). */
   position?: AgentPosition | null;
-  /** Set for a subagent: the agent that spawned it (one-shot, auto-finished after its result; see docs/subagents-spec.md). Null or missing: created by the user. */
+  /** Set for a worker (subagent): the agent that spawned it. It stays alive after each report until the parent finishes (docs/workers-spec.md). Null or missing: created by the user. */
   spawnedBy?: string | null;
 }
 
@@ -94,4 +94,11 @@ export interface AgentSummary {
   status: AgentStatus;
   /** Set when the agent finished: it sits on the Completed shelf instead of the graph. Null or missing: active (phase 4). */
   finished?: FinishedInfo | null;
+  /**
+   * Workers (docs/workers-spec.md): true once the worker has delivered at least one result to its parent and is idle again
+   * (not working on a follow-up). Missing: false. A worker stays alive after reporting until its parent finishes.
+   */
+  reported?: boolean;
+  /** Workers: how many results (`[result from <name>]`) it has delivered so far. Missing: 0. */
+  reports?: number;
 }

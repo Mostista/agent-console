@@ -14,7 +14,7 @@ export interface ConsoleMcpOptions {
   token: string;
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
-  /** A subagent: it gets NO console tools (not even `spawn`), only `approve` when includeApprove is set. */
+  /** A worker (spawned subagent): it gets NO console tools (not even `spawn`), only `approve` when includeApprove is set. */
   subagent?: boolean;
   fetch?: typeof fetch;
   /** Wait per long-poll request while a permission prompt is open. */
@@ -48,10 +48,18 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'spawn',
-    description: 'Start a subagent on a self-contained task (give it everything it needs). Its final answer arrives later as a message.',
+    description: 'Start a worker on a full brief.',
     inputSchema: {
       type: 'object',
-      properties: { name: str, task: str, model: { type: 'string', enum: ['haiku', 'sonnet'] } },
+      properties: {
+        name: str,
+        task: {
+          type: 'string',
+          description:
+            'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
+        },
+        model: { type: 'string', enum: ['haiku', 'sonnet'] },
+      },
       required: ['name', 'task'],
     },
   },

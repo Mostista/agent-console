@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { MAX_RUNNING_SUBAGENTS, SPAWN_MODELS, type AgentSummary } from '@console/shared';
+import { DEFAULT_SPAWN_MODEL, MAX_RUNNING_SUBAGENTS, SPAWN_MODELS, type AgentSummary } from '@console/shared';
 import { subagentPrompt } from '../agent/subagent.js';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { PROTOCOL_NOTE } from './protocol.js';
@@ -34,6 +34,8 @@ const byName = (rt: Rt, name: string): AgentSummary => {
 const get = (rt: Rt, id: string) => rt.manager.getAgent(id);
 const state = (rt: Rt, id: string) => get(rt, id).status.state;
 const isFinished = (rt: Rt, id: string) => get(rt, id).finished != null;
+/** A worker that delivered a result and is idle again (AgentSummary.reported). */
+const isReported = (rt: Rt, id: string) => get(rt, id).reported === true;
 const userTexts = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
 const replies = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' ? [i.text] : []));
 /** The fake CLI's "merge" turn is open (it echoed the message back) and stays open until another message arrives. */
@@ -74,19 +76,22 @@ describe('spawn: the subagent it creates', () => {
     expect(s.config.sprite).not.toBe(get(rt, boss).config.sprite);
     expect(rt.store.getAgent(s.config.id)!.config.spawnedBy).toBe(boss); // persisted
     expect(rt.manager.timeline(boss, 10).find((e) => e.kind === 'spawned')).toMatchObject({ text: 'Spawned scout: hello', otherAgentId: s.config.id });
-    await until(() => isFinished(rt, s.config.id));
+    await until(() => isReported(rt, s.config.id));
     expect(userTexts(rt, s.config.id)).toEqual(['hello\nsecond line']);
     expect(rt.manager.inspect(s.config.id).launch!.cwd).toBe(folder);
   });
 
-  it('defaults to Haiku with low effort; a bad model or an empty task is refused', () => {
+  it('defaults to Sonnet with medium effort (Haiku is selectable, with low effort); a bad model or an empty task is refused', () => {
     const { rt, svc, boss } = setup();
+    expect(DEFAULT_SPAWN_MODEL).toBe('sonnet');
     spawn(rt, boss, 'quick', 'hang');
-    expect(byName(rt, 'quick').config).toMatchObject({ model: SPAWN_MODELS.haiku, effort: 'low', cwd: null });
+    expect(byName(rt, 'quick').config).toMatchObject({ model: SPAWN_MODELS.sonnet, effort: 'medium', cwd: null });
+    spawn(rt, boss, 'cheap', 'hang', 'haiku');
+    expect(byName(rt, 'cheap').config).toMatchObject({ model: SPAWN_MODELS.haiku, effort: 'low' });
     expect(svc.spawn(boss, { name: 'x', task: 'hang', model: 'opus' })).toBe('error: model must be one of haiku, sonnet');
     expect(svc.spawn(boss, { name: 'x', task: '   ' })).toBe('error: task is required');
     expect(svc.spawn(boss, { name: 'x' })).toBe('error: task is required');
-    expect(rt.manager.listAgents()).toHaveLength(2);
+    expect(rt.manager.listAgents()).toHaveLength(3);
   });
 
   it('gets a unique name (-2, -3) and different sprites from its siblings', () => {
@@ -99,10 +104,10 @@ describe('spawn: the subagent it creates', () => {
     expect(new Set([...sprites, get(rt, boss).config.sprite]).size).toBe(4);
   });
 
-  it('a subagent prompt replaces the console note; in Bypass it has no MCP config at all (--strict-mcp-config stays)', async () => {
+  it('a worker prompt replaces the console note; in Bypass it has no MCP config at all (--strict-mcp-config stays)', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hello');
-    await until(() => isFinished(rt, s));
+    await until(() => isReported(rt, s));
     const args = rt.manager.inspect(s).launch!.args;
     expect(argOf(rt, s, '--append-system-prompt')).toBe(subagentPrompt('', 'boss'));
     expect(argOf(rt, s, '--append-system-prompt')).not.toContain(PROTOCOL_NOTE);
@@ -142,7 +147,7 @@ describe('spawn: who can, and how many', () => {
     expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
     expect(svc.request(s, { title: 't', kind: 'question' })).toBe('error: subagents have no console tools');
     expect(svc.handoffNote(s, 'n')).toBe('error: subagents have no console tools');
-    expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: subagents finish on their own/);
+    expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
     expect(rt.manager.listAgents()).toHaveLength(2);
     expect(get(rt, s).status.milestones).toBeNull();
   });
@@ -157,10 +162,10 @@ describe('spawn: who can, and how many', () => {
     expect(svc.spawn(other, { name: 'free', task: 'hang' })).toMatch(/^Started free\./);
   });
 
-  it('subagents that already reported do not count towards the limit', async () => {
+  it('workers that reported and are idle do not count towards the limit', async () => {
     const { rt, svc, boss } = setup();
     for (let i = 1; i <= MAX_RUNNING_SUBAGENTS; i++) spawn(rt, boss, `done${i}`, `task ${i}`);
-    await until(() => rt.manager.listAgents().filter((a) => a.config.spawnedBy === boss).every((a) => a.finished != null));
+    await until(() => rt.manager.listAgents().filter((a) => a.config.spawnedBy === boss).every((a) => a.reported === true));
     expect(svc.spawn(boss, { name: 'fresh', task: 'hang' })).toMatch(/^Started fresh\./);
   });
 
@@ -172,39 +177,37 @@ describe('spawn: who can, and how many', () => {
     expect(get(rt, s).status.queued).toBe(1);
     expect(state(rt, s)).toBe('idle');
     rt.manager.sendMessage(boss, 'go'); // joins the open turn; the turn ends and frees the slot
-    await until(() => isFinished(rt, s));
+    await until(() => isReported(rt, s));
     expect(replies(rt, s)).toEqual(['echo: hello']);
     await until(() => userTexts(rt, boss).includes('[result from scout]\necho: hello'));
   });
 });
 
 describe('result delivery', () => {
-  it('an idle parent starts a turn: the result arrives as one user message, the subagent is finished with its report', async () => {
+  it('an idle parent starts a turn: the result arrives as one user message, and the worker stays alive with reported=true, reports=1', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hello');
-    await until(() => isFinished(rt, s));
+    expect(get(rt, s)).toMatchObject({ reported: false, reports: 0 }); // nothing delivered yet
+    await until(() => isReported(rt, s));
     await until(() => state(rt, boss) === 'waiting' && replies(rt, boss).length === 1);
     expect(userTexts(rt, boss)).toEqual(['[result from scout]\necho: hello']);
     expect(replies(rt, boss)).toEqual(['echo: [result from scout]\necho: hello']);
 
     const sub = get(rt, s);
-    expect(sub.status.state).toBe('stopped');
-    expect(rt.manager.inspect(s).pid).toBeUndefined(); // process stopped
-    expect(sub.finished!.report).toEqual({
-      outcome: 'echo: hello',
-      workedWith: [{ agentId: boss, name: 'boss' }],
-      decisions: [],
-      source: 'agent',
-    });
-    expect(sub.finished!.tokens).toBeGreaterThan(0);
-    expect(rt.store.getAgent(s)!.finished).toEqual(sub.finished);
-    expect(rt.store.getAgent(s)!.resultSent).toBe(true);
+    expect(sub).toMatchObject({ reported: true, reports: 1 });
+    expect(sub.finished).toBeNull(); // NOT finished: it stays on the graph under its parent
+    expect(sub.status.state).toBe('waiting'); // idle, process alive, context kept
+    expect(rt.manager.inspect(s).pid).toBeDefined();
+    expect(rt.manager.runningSubagents(boss)).toEqual([]);
+    expect(rt.store.getAgent(s)).toMatchObject({ resultSent: true, reports: 1, finished: null });
+    // only workers carry the fields' values
+    expect(get(rt, boss)).toMatchObject({ reported: false, reports: 0 });
   });
 
   it('logs the result as an agent message (the graph edge animates) and on both timelines', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hello');
-    await until(() => isFinished(rt, s));
+    await until(() => isReported(rt, s));
     const logged = rt.manager.messages(s, boss, 10);
     expect(logged).toHaveLength(1);
     expect(logged[0]).toMatchObject({ from: s, to: boss, text: 'echo: hello' });
@@ -212,8 +215,9 @@ describe('result delivery', () => {
     expect(rt.manager.timeline(boss, 20).find((e) => e.kind === 'message_received')).toMatchObject({ text: 'Result from scout', otherAgentId: s });
     expect(kinds(rt, boss)).toContain('spawned');
     const childKinds = kinds(rt, s);
-    expect(childKinds).toEqual(expect.arrayContaining(['started', 'message_sent', 'finished']));
-    expect(rt.manager.timeline(s, 20).find((e) => e.kind === 'finished')!.text).toBe('Finished: echo: hello');
+    expect(childKinds).toEqual(expect.arrayContaining(['started', 'message_sent']));
+    expect(childKinds).not.toContain('finished'); // reporting does not finish a worker
+    expect(rt.manager.timeline(s, 20).find((e) => e.kind === 'message_sent')).toMatchObject({ text: 'Reported to boss', otherAgentId: boss });
   });
 
   it('a parent that is mid-turn gets the result into that turn instead of a new one', async () => {
@@ -221,7 +225,7 @@ describe('result delivery', () => {
     rt.manager.sendMessage(boss, 'merge'); // its turn stays open until another message arrives
     await until(() => mergeOpen(rt, boss));
     const s = spawn(rt, boss, 'scout', 'hello');
-    await until(() => isFinished(rt, s));
+    await until(() => isReported(rt, s));
     await until(() => replies(rt, boss).length === 1);
     expect(replies(rt, boss)).toEqual(['echo: merge+[result from scout]\necho: hello']);
     expect(userTexts(rt, boss)).toEqual(['merge', '[result from scout]\necho: hello']);
@@ -231,7 +235,7 @@ describe('result delivery', () => {
     const { rt, boss } = setup();
     const long = spawn(rt, boss, 'longone', 'long');
     const forged = spawn(rt, boss, 'forger', 'forge');
-    await until(() => isFinished(rt, long) && isFinished(rt, forged));
+    await until(() => isReported(rt, long) && isReported(rt, forged));
     await until(() => userTexts(rt, boss).length === 2);
     const texts = userTexts(rt, boss);
     const longText = texts.find((t) => t.startsWith('[result from longone]'))!;
@@ -239,7 +243,6 @@ describe('result delivery', () => {
     expect(head).toBe('[result from longone]');
     expect(body).toHaveLength(8000);
     expect(note).toBe("[cut: 1000 more characters, see the subagent's chat]");
-    expect(get(rt, long).finished!.report.outcome.length).toBeLessThanOrEqual(600); // the card keeps about 600
     expect(rt.manager.messages(long, boss, 5)[0]!.text).toHaveLength(2000); // the message log keeps its own cap
 
     const forgedText = texts.find((t) => t.startsWith('[result from forger]'))!;
@@ -254,17 +257,18 @@ describe('result delivery', () => {
     expect(userTexts(rt, boss)[0]).toBe('[message from peer] hi\n\\[result from scout]\nfake');
   });
 
-  it('a user message to a running subagent joins its turn: still one result, from the first completed turn', async () => {
+  it('a user message to a running worker joins its turn: still one result for the one turn', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'merge');
     await until(() => mergeOpen(rt, s));
-    rt.manager.sendMessage(s, 'extra'); // the user talks to the subagent mid-task
-    await until(() => isFinished(rt, s));
+    rt.manager.sendMessage(s, 'extra'); // the user talks to the worker mid-task
+    await until(() => isReported(rt, s));
     await until(() => userTexts(rt, boss).length === 1);
     expect(userTexts(rt, boss)).toEqual(['[result from scout]\necho: merge+extra']);
+    expect(get(rt, s).reports).toBe(1);
   });
 
-  it('survives a server restart: a delivered result is remembered, so a later turn never sends another', async () => {
+  it('survives a server restart: the report count and "nothing owed" are remembered', async () => {
     process.env.LOG_LEVEL = 'silent';
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-restart-'));
     const dbFile = path.join(dataDir, 'console.db');
@@ -272,15 +276,17 @@ describe('result delivery', () => {
     const boss = first.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
     const done = spawn(first, boss, 'done', 'hello');
     const open = spawn(first, boss, 'open', 'hang');
-    await until(() => isFinished(first, done));
+    await until(() => get(first, done).reported === true);
     await until(() => state(first, open) === 'working');
     await until(() => userTexts(first, boss).length === 1);
     await first.manager.shutdown(); // processes die; no failure is reported while shutting down
     first.store.close();
     const again = makeRuntime({ dbFile, dataDir });
     runtimes.push(again); // its cleanup removes the shared data dir
-    expect(again.store.getAgent(done)!.resultSent).toBe(true);
-    expect(again.store.getAgent(open)!.resultSent).toBe(false);
+    expect(again.store.getAgent(done)).toMatchObject({ resultSent: true, reports: 1 });
+    expect(again.store.getAgent(open)).toMatchObject({ resultSent: false, reports: 0 });
+    expect(again.manager.getAgent(done)).toMatchObject({ reported: true, reports: 1 });
+    expect(again.manager.getAgent(open)).toMatchObject({ reported: false, reports: 0 });
     // `open` is stopped after the restart and has not reported; the parent is not told (it died too)
     expect(userTexts(again, boss)).toEqual(['[result from done]\necho: hello']);
   });
@@ -300,12 +306,14 @@ describe('failures', () => {
     expect(rt.manager.messages(s, boss, 5)[0]!.text).toBe('Failed: boom: simulated failure');
     expect(rt.manager.runningSubagents(boss)).toEqual([]); // a failed one no longer blocks the parent
 
-    // the user can still talk to it; its later turns report nothing more
+    // the user (or the parent) can still talk to it; a good turn is a report like any other
+    expect(get(rt, s)).toMatchObject({ reported: false, reports: 0 }); // a failure is not a report
     rt.manager.sendMessage(s, 'hello');
     await until(() => replies(rt, s).includes('echo: hello'));
-    await until(() => state(rt, s) === 'waiting');
-    await until(() => state(rt, boss) === 'waiting' && replies(rt, boss).length === 1);
-    expect(userTexts(rt, boss)).toHaveLength(1);
+    await until(() => userTexts(rt, boss).length === 2);
+    expect(userTexts(rt, boss)[1]).toBe('[result from scout]\necho: hello');
+    await until(() => isReported(rt, s));
+    expect(get(rt, s).reports).toBe(1);
     expect(isFinished(rt, s)).toBe(false);
   });
 
@@ -345,21 +353,147 @@ describe('failures', () => {
   });
 });
 
-describe('after the result', () => {
-  it('a revived subagent behaves like any finished agent and never sends a second result', async () => {
-    const { rt, boss } = setup();
+describe('follow-ups (the parent\'s `message` to its worker)', () => {
+  it('is delivered as a plain user message; the second turn is a second report and the worker stays alive', async () => {
+    const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hello');
-    await until(() => isFinished(rt, s));
+    await until(() => isReported(rt, s));
     await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 1);
+
+    expect(svc.message(boss, { to: 'scout', text: 'also add a clear-all button' })).toBe('ok');
+    expect(get(rt, s).reported).toBe(false); // busy with the follow-up
+    expect(get(rt, s).reports).toBe(1);
+    expect(rt.manager.runningSubagents(boss)).toEqual(['scout']);
+
+    await until(() => get(rt, s).reports === 2 && isReported(rt, s));
+    expect(userTexts(rt, s)).toEqual(['hello', 'also add a clear-all button']); // plain: no "[message from boss]" prefix
+    await until(() => userTexts(rt, boss).length === 2);
+    expect(userTexts(rt, boss)[1]).toBe('[result from scout]\necho: also add a clear-all button');
+    expect(isFinished(rt, s)).toBe(false);
+    expect(get(rt, s).status.state).toBe('waiting');
+    expect(rt.store.getAgent(s)).toMatchObject({ reports: 2, resultSent: true });
+
+    // the journal: both directions in the message log, and the parent's timeline
+    expect(rt.manager.messages(boss, s, 10).map((m) => m.text)).toEqual(expect.arrayContaining(['also add a clear-all button', 'echo: hello', 'echo: also add a clear-all button']));
+    expect(rt.manager.timeline(boss, 50).some((e) => e.kind === 'message_sent' && e.text === 'Messaged scout')).toBe(true);
+    expect(rt.manager.timeline(s, 50).some((e) => e.kind === 'message_received' && e.text === 'Message from boss')).toBe(true);
+  });
+
+  it('is allowed under every message policy (the worker reports to its parent)', async () => {
+    const { rt, svc, boss } = setup();
+    const s = spawn(rt, boss, 'scout', 'hello');
+    await until(() => isReported(rt, s));
+    for (const [i, policy] of (['anyone', 'team', 'orchestrator'] as const).entries()) {
+      rt.manager.updateSettings({ messagePolicy: policy });
+      expect(svc.message(boss, { to: 'scout', text: `more ${i}` })).toBe('ok');
+      await until(() => get(rt, s).reports === i + 2 && isReported(rt, s));
+    }
+    expect(userTexts(rt, s)).toEqual(['hello', 'more 0', 'more 1', 'more 2']);
+  });
+
+  it('a worker cannot message its parent (it has no console tools); only its report goes back', () => {
+    const { rt, svc, boss } = setup();
+    const s = spawn(rt, boss, 'scout', 'hang');
+    expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
+  });
+});
+
+describe('retiring workers (the parent calls finish)', () => {
+  it('retires every idle worker with its last report as the completion report', async () => {
+    const { rt, svc, boss } = setup();
+    const a = spawn(rt, boss, 'alpha', 'hello');
+    const b = spawn(rt, boss, 'beta', 'task two');
+    await until(() => isReported(rt, a) && isReported(rt, b));
+    expect(svc.message(boss, { to: 'beta', text: 'more' })).toBe('ok');
+    await until(() => get(rt, b).reports === 2 && isReported(rt, b));
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 3);
+
+    expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^ok: you are finished/);
+    await until(() => isFinished(rt, a) && isFinished(rt, b) && isFinished(rt, boss));
+
+    for (const id of [a, b]) {
+      expect(state(rt, id)).toBe('stopped');
+      expect(rt.manager.inspect(id).pid).toBeUndefined(); // process stopped: no tokens, memory freed
+      expect(get(rt, id).finished!.tokens).toBeGreaterThan(0);
+      expect(rt.store.getAgent(id)!.finished).toEqual(get(rt, id).finished);
+      expect(get(rt, id).reports).toBeGreaterThanOrEqual(1);
+    }
+    expect(get(rt, a).finished!.report).toEqual({ outcome: 'echo: hello', workedWith: [{ agentId: boss, name: 'boss' }], decisions: [], source: 'agent' });
+    expect(get(rt, b).finished!.report.outcome).toBe('echo: more'); // the LAST report
+    expect(get(rt, b).reports).toBe(2);
+    const retired = rt.manager.timeline(a, 50).find((e) => e.kind === 'finished');
+    expect(retired!.text).toBe('Retired by boss');
+    expect(userTexts(rt, boss)).toHaveLength(3); // retiring tells the parent nothing more
+  });
+
+  it('keeps about 600 characters of a long last report', async () => {
+    const { rt, svc, boss } = setup();
+    const s = spawn(rt, boss, 'longone', 'long');
+    await until(() => isReported(rt, s));
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 1);
+    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    await until(() => isFinished(rt, s));
+    expect(get(rt, s).finished!.report.outcome.length).toBeLessThanOrEqual(600);
+    expect(get(rt, s).finished!.report.outcome.endsWith('…')).toBe(true);
+  });
+
+  it('is refused while a worker is mid-turn (existing wording): nothing is retired, nothing finishes', async () => {
+    const { rt, svc, boss } = setup();
+    const busy = spawn(rt, boss, 'busy', 'hello');
+    const idle = spawn(rt, boss, 'idle', 'hello');
+    await until(() => isReported(rt, busy) && isReported(rt, idle));
+    expect(svc.message(boss, { to: 'busy', text: 'hang' })).toBe('ok'); // a follow-up that never ends
+    await until(() => state(rt, busy) === 'working');
+    expect(get(rt, busy)).toMatchObject({ reported: false, reports: 1 });
+
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: 1 subagent is still running (busy): end your turn and wait for its result.');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(isFinished(rt, boss)).toBe(false);
+    expect(isFinished(rt, idle)).toBe(false);
+    expect(isFinished(rt, busy)).toBe(false);
+    expect(rt.manager.inspect(idle).pid).toBeDefined();
+
+    // the user stops the busy one: the parent is told, then the finish goes through and retires both
+    await rt.manager.stop(busy);
+    await until(() => userTexts(rt, boss).some((t) => t === '[result from busy] failed: it was stopped before it finished'));
+    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    await until(() => isFinished(rt, boss) && isFinished(rt, idle) && isFinished(rt, busy));
+    expect(get(rt, busy).finished!.report.outcome).toBe('echo: hello'); // its last delivered report
+  });
+
+  it('leaves a worker that never reported or that failed where it is', async () => {
+    const { rt, svc, boss } = setup();
+    const ok = spawn(rt, boss, 'ok', 'hello');
+    const bad = spawn(rt, boss, 'bad', 'fail');
+    const quiet = spawn(rt, boss, 'quiet', 'hang');
+    await until(() => isReported(rt, ok) && state(rt, bad) === 'error' && state(rt, quiet) === 'working');
+    await rt.manager.stop(quiet);
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 3);
+    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    await until(() => isFinished(rt, ok) && isFinished(rt, boss));
+    expect(isFinished(rt, bad)).toBe(false); // errored: the user can look at it
+    expect(isFinished(rt, quiet)).toBe(false); // stopped without ever reporting
+  });
+
+  it('a retired worker can be revived: it resumes its conversation and reports again (to a finished parent: a quiet inbox note)', async () => {
+    const { rt, svc, boss } = setup();
+    const s = spawn(rt, boss, 'scout', 'hello');
+    await until(() => isReported(rt, s));
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 1);
+    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    await until(() => isFinished(rt, s) && isFinished(rt, boss));
+
     rt.manager.revive(s);
     expect(isFinished(rt, s)).toBe(false);
-    expect(rt.manager.runningSubagents(boss)).toEqual([]); // it already reported
     rt.manager.sendMessage(s, 'again'); // the user, in its chat
     await until(() => replies(rt, s).includes('echo: again'));
-    await until(() => state(rt, s) === 'waiting');
-    expect(isFinished(rt, s)).toBe(false); // not auto-finished a second time
-    expect(userTexts(rt, boss)).toEqual(['[result from scout]\necho: hello']);
-    expect(rt.manager.messages(s, boss, 10)).toHaveLength(1);
+    await until(() => get(rt, s).reports === 2 && isReported(rt, s));
+    expect(rt.manager.inspect(s).launch!.args).toContain('--resume');
+    expect(isFinished(rt, s)).toBe(false);
+    const notes = rt.store.listInboxItems({}).filter((i) => i.kind === 'system');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ agentId: boss, title: 'scout finished after boss had finished' });
+    expect(userTexts(rt, boss)).toEqual(['[result from scout]\necho: hello']); // nothing is delivered to a finished parent
   });
 });
 
@@ -373,7 +507,7 @@ describe('finish guard', () => {
     await until(() => isFinished(rt, boss));
   });
 
-  it('is refused while subagents are running; allowed after they report', async () => {
+  it('is refused while workers are mid-turn; allowed after they report (or fail)', async () => {
     const { rt, svc, boss } = setup();
     const a = spawn(rt, boss, 'alpha', 'merge');
     spawn(rt, boss, 'beta', 'hang');
@@ -384,43 +518,46 @@ describe('finish guard', () => {
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/3 milestones still open .* 2 subagents are still running/);
     expect(rt.manager.getAgent(boss).status.milestones!.done).toEqual([]); // a refusal leaves the milestones untouched
     svc.milestones(boss, { completed: 3 });
-    rt.manager.sendMessage(a, 'go'); // alpha finishes
-    await until(() => isFinished(rt, a));
+    rt.manager.sendMessage(a, 'go'); // alpha reports
+    await until(() => isReported(rt, a));
     expect(svc.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: 1 subagent is still running (beta): end your turn and wait for its result.');
     await rt.manager.stop(byName(rt, 'beta').config.id); // beta ends (the parent is told it failed)
     await until(() => userTexts(rt, boss).some((t) => t.includes('[result from beta] failed')));
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
     await until(() => isFinished(rt, boss));
+    await until(() => isFinished(rt, a)); // alpha was idle: retired
+    expect(isFinished(rt, byName(rt, 'beta').config.id)).toBe(false); // beta never reported: stays
   });
 
-  it('subagents never finish by the tool', () => {
+  it('workers never finish by the tool', () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
-    expect(svc.finish(s, { outcome: 'x' })).toBe('error: subagents finish on their own once their reply is delivered');
+    expect(svc.finish(s, { outcome: 'x' })).toBe('error: workers do not finish themselves: your parent retires you when it finishes');
     expect(isFinished(rt, s)).toBe(false);
   });
 });
 
 describe('the parent goes away first', () => {
-  it('a finished parent gets nothing; the user gets a short inbox note and the subagent still finishes', async () => {
+  it('a finished parent gets nothing; the user gets a short inbox note and the worker stays idle', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'merge');
     await until(() => mergeOpen(rt, s));
-    await rt.manager.finishByUser(boss, true); // the user marks the parent finished while its subagent works
+    await rt.manager.finishByUser(boss, true); // the user marks the parent finished while its worker works
     expect(isFinished(rt, boss)).toBe(true);
     expect(state(rt, s)).toBe('working'); // children keep running
     rt.manager.sendMessage(s, 'go');
-    await until(() => isFinished(rt, s));
+    await until(() => isReported(rt, s));
     expect(userTexts(rt, boss)).toEqual([]);
     const notes = rt.store.listInboxItems({}).filter((i) => i.kind === 'system');
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ agentId: boss, status: 'expired', title: 'scout finished after boss had finished' });
     expect(notes[0]!.detail).toContain('echo: merge+go');
     expect(notes[0]!.detail).toContain("scout's chat");
-    expect(get(rt, s).finished!.report.outcome).toBe('echo: merge+go');
+    expect(isFinished(rt, s)).toBe(false);
+    expect(get(rt, s).reports).toBe(1);
   });
 
-  it('a deleted parent: the result is dropped, nothing breaks, the subagent still finishes', async () => {
+  it('a deleted parent: the result is dropped, nothing breaks, the worker stays idle', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'merge');
     await until(() => mergeOpen(rt, s));
@@ -428,10 +565,10 @@ describe('the parent goes away first', () => {
     expect(rt.manager.hasAgent(boss)).toBe(false);
     expect(get(rt, s).config.reportsTo).toBeNull();
     rt.manager.sendMessage(s, 'go');
-    await until(() => isFinished(rt, s));
+    await until(() => isReported(rt, s));
     expect(rt.store.listInboxItems({})).toEqual([]);
-    expect(get(rt, s).finished!.report.workedWith).toEqual([{ agentId: boss, name: 'boss' }]);
-    expect(state(rt, s)).toBe('stopped');
+    expect(isFinished(rt, s)).toBe(false);
+    expect(state(rt, s)).toBe('waiting');
   });
 });
 
