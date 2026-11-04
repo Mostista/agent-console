@@ -48,7 +48,7 @@ function agent(id: string, name: string, o: { reportsTo?: string | null; spawned
       fastMode: null,
       queued: 0,
       paused: false,
-      milestones: null,
+      board: null,
       error: o.state === 'error' ? 'turn failed: error_max_turns' : null,
       updatedAt: at(0),
     } as AgentSummary['status'],

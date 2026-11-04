@@ -20,7 +20,7 @@ const now = () => new Date().toISOString();
 
 const agent = (id: string, name: string, sprite: string, over: Partial<AgentSummary['status']> = {}, reportsTo: string | null = null): AgentSummary => ({
   config: { id, name, role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'medium', fallbackModel: null, fastMode: false, mode: 'lean', handoffThreshold: 150000, reportsTo, sprite, cwd: null, systemPrompt: '' },
-  status: { agentId: id, state: 'waiting', generation: 1, sessionId: null, contextTokens: 1200, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 5000, tokensThisGen: 5000, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: now(), ...over },
+  status: { agentId: id, state: 'waiting', generation: 1, sessionId: null, contextTokens: 1200, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 5000, tokensThisGen: 5000, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: now(), ...over },
 });
 
 const usage = (five: number, seven = 0.2): UsageSummary => ({

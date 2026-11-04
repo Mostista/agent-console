@@ -230,10 +230,10 @@ async function scenarioA(page: Page): Promise<void> {
   );
   const items = await turnAfter(worker.config.id, before, 'worker sets milestones');
   check(usedTool(items, 'milestones'), 'worker called the milestones tool');
-  const ms = (await agent(worker.config.id)).status.milestones;
-  if (ms === null) throw new Error('worker has no milestones after its turn');
+  const ms = (await agent(worker.config.id)).status.board;
+  if (ms === null) throw new Error('worker has no board after its turn');
   check(ms.items.length === 3, 'worker set three milestones');
-  check(ms.done.includes(0), 'the first milestone is marked done');
+  check(ms.items[0]?.status === 'done', 'the first milestone is marked done');
 
   await openWeb(page);
   const node = page.locator(SEL.graphNode(worker.config.id));

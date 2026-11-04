@@ -11,7 +11,7 @@ import type {
   InboxItem,
   InboxKind,
   InboxStatus,
-  Milestones,
+  Board,
   AgentMode,
   AgentRole,
   AgentState,
@@ -21,9 +21,10 @@ import type {
   TranscriptItem,
 } from '@console/shared';
 import type { TokenRecord } from './agent/parser.js';
+import { boardFromMilestones } from './console/board.js';
 
 /** Ordered, append-only list of migrations. Later phases add entries; never edit old ones. */
-export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }> = [
+export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; /** Runs after `sql` in the same transaction, for conversions SQL cannot express. */ after?: (db: DatabaseSync) => void }> = [
   {
     id: 1,
     name: 'init',
@@ -254,12 +255,34 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string }
       );
     `,
   },
+  {
+    id: 13,
+    name: 'board',
+    // docs/looping-plan.md 3.1 (T8). board: the agent's work items as JSON ({ items: [{id, title, status, owner?, note?}], next }).
+    // Existing milestones are converted into board rows by `after` (the old column stays, unread). Agents without milestones keep null.
+    sql: `
+      ALTER TABLE agents ADD COLUMN board TEXT;
+    `,
+    after: (db) => {
+      const rows = db.prepare('SELECT id, milestones FROM agents WHERE milestones IS NOT NULL').all() as Array<{ id: string; milestones: string }>;
+      const update = db.prepare('UPDATE agents SET board = ? WHERE id = ?');
+      for (const r of rows) {
+        let board: Board | null = null;
+        try {
+          board = boardFromMilestones(JSON.parse(r.milestones));
+        } catch {
+          board = null;
+        }
+        if (board) update.run(JSON.stringify(board), r.id);
+      }
+    },
+  },
 ];
 
 export interface AgentRow {
   config: AgentConfig;
   finished: FinishedInfo | null;
-  milestones: Milestones | null;
+  board: Board | null;
   state: AgentState;
   error: string | null;
   createdAt: string;
@@ -326,6 +349,7 @@ export class Store {
       this.db.exec('BEGIN');
       try {
         this.db.exec(m.sql);
+        m.after?.(this.db);
         this.db
           .prepare('INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)')
           .run(m.id, m.name, new Date().toISOString());
@@ -532,8 +556,8 @@ export class Store {
     this.run(`UPDATE inbox_items SET status = 'expired', resolved_at = ? WHERE agent_id = ? AND status = 'pending'`, resolvedAt, agentId);
   }
 
-  setMilestones(id: string, milestones: Milestones | null): void {
-    this.run('UPDATE agents SET milestones = ? WHERE id = ?', milestones ? JSON.stringify(milestones) : null, id);
+  setBoard(id: string, board: Board | null): void {
+    this.run('UPDATE agents SET board = ? WHERE id = ?', board ? JSON.stringify(board) : null, id);
   }
 
   setAgentState(id: string, state: AgentState, error: string | null): void {
@@ -809,7 +833,7 @@ function toAgentRow(r: Row): AgentRow {
       ...(Number(r.external ?? 0) === 1 ? { external: true } : {}),
     },
     finished: parseFinished(r),
-    milestones: parseMilestones(r.milestones),
+    board: parseBoard(r.board),
     state: String(r.state) as AgentState,
     error: r.error === null ? null : String(r.error),
     createdAt: String(r.created_at),
@@ -827,11 +851,11 @@ function parseFinished(r: Row): FinishedInfo | null {
   }
 }
 
-function parseMilestones(raw: unknown): Milestones | null {
+function parseBoard(raw: unknown): Board | null {
   if (typeof raw !== 'string' || raw === '') return null;
   try {
-    const m = JSON.parse(raw) as Milestones;
-    return Array.isArray(m.items) ? m : null;
+    const b = JSON.parse(raw) as Board;
+    return Array.isArray(b.items) ? { items: b.items, next: Number.isInteger(b.next) ? b.next : b.items.length + 1 } : null;
   } catch {
     return null;
   }

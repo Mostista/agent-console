@@ -33,7 +33,7 @@ describe('milestones: done:[indexes] ticks in any order', () => {
   const ms = (t: Tx, sec: number, input: Record<string, unknown>) => t.tool(sec, 'mcp__console__milestones', input, { text: 'ok 1/5' });
   const runOf = (t: Tx): RunData => {
     const base = designRun();
-    return { ...base, scenario: spec, inbox: [], userLog: [], transcripts: { o: t.items }, orchestrator: { ...base.orchestrator, status: { ...base.orchestrator.status, milestones: null } } };
+    return { ...base, scenario: spec, inbox: [], userLog: [], transcripts: { o: t.items }, orchestrator: { ...base.orchestrator, status: { ...base.orchestrator.status, board: null } } };
   };
   const fin = (t: Tx): Tx => t.tool(100, 'mcp__console__finish', { outcome: 'done' }, { text: 'ok: you are finished.' });
 
@@ -399,7 +399,7 @@ describe('the team tool is a console-only call and never waste', () => {
     t.tool(2, 'mcp__console__team', {}, { text: STATUS }).tool(3, 'mcp__console__milestones', { done: [0] }, { text: 'ok 1/3' });
     t.tool(4, 'mcp__console__team', {}, { text: STATUS }).tool(5, 'mcp__console__milestones', { done: [1] }, { text: 'ok 2/3' });
     const base = designRun();
-    const run: RunData = { ...base, scenario: spec, inbox: [], userLog: [], transcripts: { o: t.items }, orchestrator: { ...base.orchestrator, status: { ...base.orchestrator.status, milestones: null } } };
+    const run: RunData = { ...base, scenario: spec, inbox: [], userLog: [], transcripts: { o: t.items }, orchestrator: { ...base.orchestrator, status: { ...base.orchestrator.status, board: null } } };
     expect(crit(run, 'milestones-progressive')?.ok).toBe(false);
     t.tool(6, 'Write', { file_path: 'x' }, { text: 'ok' }).tool(7, 'mcp__console__milestones', { done: [2] }, { text: 'ok 3/3' });
     expect(crit({ ...run, transcripts: { o: t.items } }, 'milestones-progressive')?.ok).toBe(false); // still one tick after real work

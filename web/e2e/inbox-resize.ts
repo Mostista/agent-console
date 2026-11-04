@@ -19,7 +19,7 @@ const LONG = 'research-assistant-for-literature-review';
 
 const agent = (id: string, name: string, sprite: string, over: Record<string, unknown> = {}): AgentSummary => ({
   config: { id, name, role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'medium', fallbackModel: null, fastMode: false, mode: 'normal', handoffThreshold: 150000, reportsTo: null, sprite, cwd: null, systemPrompt: '', ...over } as unknown as AgentSummary['config'],
-  status: { agentId: id, state: 'stopped', generation: 1, sessionId: null, contextTokens: 12000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 40000, tokensThisGen: 40000, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: ts },
+  status: { agentId: id, state: 'stopped', generation: 1, sessionId: null, contextTokens: 12000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 40000, tokensThisGen: 40000, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: ts },
 });
 
 const item = (id: string, agentId: string, over: Partial<InboxItem>): InboxItem => ({

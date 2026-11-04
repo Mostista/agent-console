@@ -6,6 +6,7 @@ import { parseEvalArgs } from './args.js';
 import { flipsOf, loadRunData, renderRescoredSummary, rescoreAndWrite, rescoreBatch } from './rescore.js';
 import { scenarioById } from './registry.js';
 import { scoreRun } from './score.js';
+import { boardFromSnapshot } from './milestones.js';
 import { agent } from './testkit.js';
 import { designRun } from './testkit-interaction.js';
 import type { CriterionResult, OutcomeCheck, RunData, RunResult, RunScore } from './types.js';
@@ -56,8 +57,8 @@ function storedBatch(over: { score?: RunScore; milestoneEvents?: boolean } = {})
     runs: [result],
   });
   if (over.milestoneEvents) {
-    const m = { items: ['a', 'b', 'c'], done: [0], current: 1 };
-    fs.writeFileSync(path.join(root, 'ws-events.jsonl'), [{ t: at(2), type: 'agent.updated', agent: { ...orchestrator, status: { ...orchestrator.status, milestones: m } } }, { t: at(3), type: 'hello' }].map((e) => JSON.stringify(e)).join('\n') + '\n');
+    const m = boardFromSnapshot({ items: ['a', 'b', 'c'], done: [0], current: 1 });
+    fs.writeFileSync(path.join(root, 'ws-events.jsonl'), [{ t: at(2), type: 'agent.updated', agent: { ...orchestrator, status: { ...orchestrator.status, board: m } } }, { t: at(3), type: 'hello' }].map((e) => JSON.stringify(e)).join('\n') + '\n');
   }
   return { root, data, result };
 }

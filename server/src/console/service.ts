@@ -10,7 +10,8 @@ import {
   type InboxItem,
   type InboxKind,
   type InboxStatus,
-  type Milestones,
+  type Board,
+  boardCounts,
   type MessagePolicy,
   type PermissionMode,
   type ServerMessage,
@@ -26,7 +27,7 @@ import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
 import { LoopGuard, type GuardReason } from './guard.js';
 import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompts } from './bypass.js';
-import { applyMilestones, milestoneProgress, type MilestoneInput } from './milestones.js';
+import { applyBoard, applyMilestones, boardProgress, closeOpenItems, openItems, positionOf, type BoardInput, type BoardResult, type MilestoneInput } from './board.js';
 import { findRecipient, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
 
 /** How a message reaches an agent. `automated` marks everything the console or another agent writes (not the user's own chat). */
@@ -39,7 +40,7 @@ export interface ConsoleAgents {
   listAgents(): AgentSummary[];
   hasAgent(id: string): boolean;
   sendMessage(id: string, text: string, options?: DeliveryOptions): unknown;
-  setMilestones(id: string, milestones: Milestones): void;
+  setBoard(id: string, board: Board): void;
   /** The global permission switch as it is now. */
   permissionMode(): PermissionMode;
   /** Who agents may message (default 'anyone' when absent). */
@@ -202,27 +203,46 @@ export class ConsoleService {
     return this.agents.hasAgent(agentId);
   }
 
-  // ---- milestones ----
+  // ---- board (docs/looping-plan.md 3.1; `milestones` is the alias) ----
 
-  milestones(agentId: string, input: MilestoneInput): string {
-    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
-    return this.updateMilestones(agentId, input, false);
+  /**
+   * The `board` tool: add / update / drop / order on the agent's own board. A worker works on its PARENT's board and may only
+   * update the items it owns (console/board.ts). Replies with the one-line progress ("ok 2/5, 1 blocked: b4 Tests (no fixture), open: b3 Write").
+   */
+  board(agentId: string, input: BoardInput): string {
+    const target = this.boardTarget(agentId);
+    if (!target) return SUBAGENT_DENIED;
+    const res = applyBoard(this.agentById(target.ownerId)?.board ?? null, input, { actor: target.actor, agents: this.agentNames() });
+    return this.storeBoard(target.ownerId, res, { ids: true });
   }
 
-  /** `closeAtFinish`: the update comes from `finish`, which closes the open items itself; they are recorded in `closedAtFinish` and journaled as such. */
-  private updateMilestones(agentId: string, input: MilestoneInput, closeAtFinish: boolean): string {
-    const current = this.agentById(agentId)?.milestones ?? null;
-    const res = applyMilestones(current, input, { closeAtFinish });
+  /** The `milestones` alias: `set`, `completed`, `done` mapped onto the board; replies name the open items by title, as before. */
+  milestones(agentId: string, input: MilestoneInput): string {
+    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
+    const res = applyMilestones(this.agentById(agentId)?.board ?? null, input, { agents: this.agentNames() });
+    return this.storeBoard(agentId, res, { ids: false });
+  }
+
+  /** Whose board a call touches: the agent's own, or for a worker its parent's (as a worker that may only update what it owns). Null for a worker without a parent. */
+  private boardTarget(agentId: string): { ownerId: string; actor?: { name: string; ownerOnly: boolean } } | null {
+    const a = this.agentList().find((x) => x.config.id === agentId);
+    if (!a) return { ownerId: agentId };
+    if (a.config.spawnedBy == null) return { ownerId: agentId };
+    if (!this.agents.hasAgent(a.config.spawnedBy)) return null;
+    return { ownerId: a.config.spawnedBy, actor: { name: a.config.name, ownerOnly: true } };
+  }
+
+  private agentNames(): string[] {
+    return this.agentList().map((a) => a.config.name);
+  }
+
+  /** Persists a successful result, journals every item newly done ("Reached milestone 2 of 3: Write body"), and returns the reply line. */
+  private storeBoard(ownerId: string, res: BoardResult, options: { ids: boolean }): string {
     if (!res.ok) return `error: ${res.error}`;
-    this.agents.setMilestones(agentId, res.milestones);
-    // A new list starts from nothing; otherwise every item that is done now and was not before is a milestone reached.
-    const before = new Set(input.set === undefined ? (current?.done ?? []) : []);
-    for (const i of res.milestones.done) {
-      if (before.has(i)) continue;
-      const line = closeAtFinish ? `Milestone ${i + 1} of ${res.milestones.items.length} closed at finish` : `Reached milestone ${i + 1} of ${res.milestones.items.length}`;
-      this.journal.event(agentId, 'milestone', `${line}: ${res.milestones.items[i]}`);
-    }
-    return `ok ${milestoneProgress(res.milestones)}`;
+    this.agents.setBoard(ownerId, res.board);
+    const total = boardCounts(res.board).total;
+    for (const item of res.changed.done) this.journal.event(ownerId, 'milestone', `Reached milestone ${positionOf(res.board, item)} of ${total}: ${item.title}`);
+    return `ok ${boardProgress(res.board, options)}`;
   }
 
   // ---- request ----
@@ -395,8 +415,8 @@ export class ConsoleService {
     // Level 1 fix (docs/mcp-reliability-plan.md; round 4, docs/evals/round4-haiku-sonnet.md): 11 of the 15 refused first `finish`
     // calls involved only open milestones, and the refusal never changed anything (the agent just set completed: n and finished
     // again). So open milestones alone no longer block: calling `finish` closes them all. Questions and running subagents still do.
-    const m = this.agentById(agentId)?.milestones;
-    const openCount = m ? m.items.filter((_, i) => !m.done.includes(i)).length : 0;
+    const board = this.agentById(agentId)?.board ?? null;
+    const openCount = openItems(board).length;
     // Questions the user never answered: once every one of them is older than STALE_QUESTION_MS they no longer hold the finish up; they are
     // skipped below and listed in the report as the agent's own decisions (a CLI agent in the same spot would sit idle for hours).
     const stale = this.staleQuestions(agentId);
@@ -412,8 +432,13 @@ export class ConsoleService {
     // Accepted: its idle workers (all of them, the guard above saw none mid-turn) go to the shelf with their last report.
     void this.agents.retireWorkers?.(agentId)?.catch((err) => this.log(`could not retire the workers of ${agentId}: ${err instanceof Error ? err.message : String(err)}`));
     this.expireChatCards(agentId);
-    // Only after finish was accepted, so a refusal never changes the plan. Goes through `milestones` for the same progress update and journal line.
-    if (m && openCount > 0) this.updateMilestones(agentId, { completed: m.items.length }, true);
+    // Only after finish was accepted, so a refusal never changes the board. The closed items are marked `closedAtFinish` and journaled as such.
+    if (openCount > 0) {
+      const { board: closedBoard, closed } = closeOpenItems(board);
+      this.agents.setBoard(agentId, closedBoard);
+      const total = boardCounts(closedBoard).total;
+      for (const item of closed) this.journal.event(agentId, 'milestone', `Milestone ${positionOf(closedBoard, item)} of ${total} closed at finish: ${item.title}`);
+    }
     const marked = openCount === 0 ? '' : openCount === 1 ? 'Marked the last milestone done. ' : `Marked ${openCount} open milestones done. `;
     return `${marked}ok: you are finished. Reply with one short closing line.`;
   }
@@ -735,13 +760,10 @@ export class ConsoleService {
   /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. `ignoreMilestones`: the caller (finish) closes open milestones itself and only wants the other blockers. */
   private openWork(agentId: string, ignoreMilestones = false, ignoreQuestions = false): string | null {
     const parts: string[] = [];
-    const m = ignoreMilestones ? null : this.agentById(agentId)?.milestones;
-    if (m) {
-      const open = m.items.filter((_, i) => !m.done.includes(i));
-      if (open.length > 0) {
-        const shown = open.slice(0, 3).map((s) => `"${clip(s, 40)}"`).join(', ');
-        parts.push(`${open.length} milestone${open.length === 1 ? '' : 's'} still open (${shown}${open.length > 3 ? ', ...' : ''}): finish ${open.length === 1 ? 'it' : 'them'}, then set completed: ${m.items.length}.`);
-      }
+    const open = ignoreMilestones ? [] : openItems(this.agentById(agentId)?.board ?? null);
+    if (open.length > 0) {
+      const shown = open.slice(0, 3).map((i) => `"${clip(i.title, 40)}"`).join(', ');
+      parts.push(`${open.length} milestone${open.length === 1 ? '' : 's'} still open (${shown}${open.length > 3 ? ', ...' : ''}): finish ${open.length === 1 ? 'it' : 'them'}, then mark ${open.length === 1 ? 'it' : 'them'} done on the board.`);
     }
     // A question the user has not answered: finishing would throw the answer away (chat-made cards resolve themselves, so they do not count).
     const asked = ignoreQuestions ? [] : this.openRequests(agentId).filter((i) => i.source !== 'chat');
@@ -802,9 +824,9 @@ export class ConsoleService {
     return this.agentList().some((a) => a.config.id === id && a.finished != null);
   }
 
-  private agentById(id: string): { milestones: Milestones | null } | undefined {
+  private agentById(id: string): { board: Board | null } | undefined {
     const a = this.agentList().find((x) => x.config.id === id);
-    return a ? { milestones: a.status.milestones } : undefined;
+    return a ? { board: a.status.board } : undefined;
   }
 
   private routingAgents(): RoutingAgent[] {

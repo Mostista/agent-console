@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { APPROVE_TOOL, TOOLS, createServer, type ConsoleMcpOptions } from './server.js';
+import { APPROVE_TOOL, BOARD_TOOL, TOOLS, WORKER_BOARD_TOOL, createServer, type ConsoleMcpOptions } from './server.js';
 
 interface Seen {
   method: string;
@@ -50,25 +50,46 @@ async function connect(baseUrl: string, extra: Partial<ConsoleMcpOptions> = {}) 
 const textOf = (r: unknown): string => ((r as { content: Array<{ text: string }> }).content[0] as { text: string }).text;
 
 describe('console-mcp tools', () => {
-  it('lists the six agent tools, plus approve only when asked', async () => {
+  it('lists the eight agent tools (board first, milestones as its alias), plus approve only when asked', async () => {
     const plain = await connect('http://127.0.0.1:1');
-    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish']);
+    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['board', 'milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish']);
     const withApprove = await connect('http://127.0.0.1:1', { includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish', 'approve']);
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['board', 'milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish', 'approve']);
   });
 
-  it('a subagent sees no console tools: nothing, or only approve; and cannot call them either', async () => {
-    const c = await fakeConsole(() => ({ json: { text: 'ok' } }));
+  it('a subagent sees only the worker board tool (update what it owns), plus approve when asked; every other console tool is refused locally', async () => {
+    const c = await fakeConsole(() => ({ json: { text: 'ok 1/2, open: b2 Review' } }));
     closers.push(c.close);
     const plain = await connect(c.url, { subagent: true });
-    expect((await plain.listTools()).tools).toEqual([]);
+    expect((await plain.listTools()).tools).toEqual([WORKER_BOARD_TOOL]);
     const withApprove = await connect(c.url, { subagent: true, includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['approve']);
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['board', 'approve']);
     for (const name of ['spawn', 'team', 'finish', 'milestones', 'message', 'request', 'handoff_note']) {
       const res = await plain.callTool({ name, arguments: { name: 'a', task: 't' } });
       expect(res.isError).toBe(true);
     }
     expect(c.seen).toEqual([]); // nothing reached the console server
+    expect(textOf(await plain.callTool({ name: 'board', arguments: { update: [{ id: 'b1', status: 'done' }] } }))).toBe('ok 1/2, open: b2 Review');
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/board', body: { update: [{ id: 'b1', status: 'done' }] } });
+    expect(WORKER_BOARD_TOOL.description!.length).toBeLessThan(110);
+    expect(JSON.stringify(WORKER_BOARD_TOOL).length).toBeLessThan(330); // about 80 tokens in every worker's context when it has an MCP server
+  });
+
+  it('board takes add, update, drop and order in a flat schema, and posts to its endpoint', async () => {
+    const board = TOOLS.find((t) => t.name === 'board')!;
+    expect(board).toBe(BOARD_TOOL);
+    expect(Object.keys(board.inputSchema.properties as object)).toEqual(['add', 'update', 'drop', 'order']);
+    const props = board.inputSchema.properties as Record<string, { type: string; items: { type: string; description?: string } }>;
+    expect(props.add).toEqual({ type: 'array', items: { type: 'string' } });
+    expect(props.update!.items).toEqual({ type: 'object', description: '{id, status?, owner?: agent name, note?: one line}' });
+    expect(board.description).toMatch(/^Your work items\. add: titles any time; update: \{id,status,owner,note\}/);
+    expect(JSON.stringify(board).length).toBeLessThan(520);
+    const c = await fakeConsole(() => ({ json: { text: 'ok 1/3, 1 blocked: b2 Test (no fixture), open: b3 Ship' } }));
+    closers.push(c.close);
+    const client = await connect(c.url);
+    const args = { add: ['Ship'], update: [{ id: 'b2', status: 'blocked', note: 'no fixture' }] };
+    expect(textOf(await client.callTool({ name: 'board', arguments: args }))).toBe('ok 1/3, 1 blocked: b2 Test (no fixture), open: b3 Ship');
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/board', body: args });
   });
 
   it('request takes optional options for questions, in one short clause of its description', () => {
@@ -97,11 +118,11 @@ describe('console-mcp tools', () => {
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/spawn', body: { name: 'a', task: 'do it', model: 'sonnet' } });
   });
 
-  it('milestones takes done: [i] for out-of-order items next to completed, in one short clause', async () => {
+  it('milestones (the alias) keeps set, completed and done: [i], and still posts to its own endpoint', async () => {
     const m = TOOLS.find((t) => t.name === 'milestones')!;
     expect(Object.keys(m.inputSchema.properties as object)).toEqual(['set', 'completed', 'done']);
     expect((m.inputSchema.properties as Record<string, unknown>).done).toEqual({ type: 'array', items: { type: 'integer' } });
-    expect(m.description).toMatch(/or done: \[i\] for out-of-order ones\.$/);
+    expect(m.description).toMatch(/^Old name for board: set 3-7 titles .* done: \[i\] out of order\.$/);
     const c = await fakeConsole(() => ({ json: { text: 'ok 1/3, open: a; b' } }));
     closers.push(c.close);
     const client = await connect(c.url);
@@ -126,8 +147,9 @@ describe('console-mcp tools', () => {
       expect(t.description!.length).toBeLessThan(150); // was 120 before the milestones clause for out-of-order items
       for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
     }
-    // Rough budget guard (about 4 characters per token): the seven agent tools stay under 515 tokens of JSON (was 425 for six, 330 for five, before `spawn`).
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(2050); // was 1850 before `team` (about 100 characters) and milestones `done` (about 100); 1700 before the spawn brief hint
+    // Rough budget guard (about 4 characters per token): the eight agent tools stay under 630 tokens of JSON (was 515 for seven, 425 for six, 330 for five, before `spawn`).
+    // `board` adds about 480 characters for one release while `milestones` stays as its alias (T8, docs/looping-plan.md); T12 drops the alias.
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(2500); // was 2050 before `board`; 1850 before `team` and milestones `done`; 1700 before the spawn brief hint
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
     // (was 230; the outcome's "1-2 short sentences" hint adds about 37 characters, round 5: 3 Sonnet runs sent unparseable JSON for a long outcome.)

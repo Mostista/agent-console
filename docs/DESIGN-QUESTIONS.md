@@ -381,6 +381,13 @@ The lead resolves entries and updates the mockup.
 - Options I see: a different glyph (a dash or a clock) instead of the muted check; a warning tint instead of muted; showing the list on the node's tooltip too.
 - Status: open
 
+### Board tab and bar (T8, docs/looping-plan.md 3.1)
+- Phase / file: looping T8 / MilestonesPane.tsx, GraphCanvas.tsx, inbox.css, lib/board.ts
+- What the mockup doesn't cover: the Milestones tab and bar show a fixed list that only fills up. The board adds items at any time, has blocked and dropped items, a one-line note per item and an owner (the agent or one of its workers).
+- What I did meanwhile (closest mockup pattern): the tab is labelled "Board" (the mockup says "Milestones"; same tab, same place). The list keeps the mockup's rows (round box, title, mono label on the right) and adds: a muted mono summary line above it ("2 of 5 done, 1 blocked"); a blocked row in --accent (amber, the colour the mockup already uses for "waiting on the user") with an amber dot in its box and its note under the title in 11.5px; the owner as a 16px sprite plus name in --muted before the label (the chip pattern of the report popover); a dropped row muted with the title struck through and a dashed box, kept at its place as history. The node bar gets one segment per active item (dropped items take none), so it can grow; a blocked segment is --accent; done, current and closed-at-finish segments look as before. The bar's hover text reads "2 of 5 done, 1 blocked".
+- Options I see: a separate "Dropped" group at the bottom instead of struck-through rows in place; a small amber count on the node when something is blocked; a timeline kind for blocked items so the Timeline tab shows them.
+- Status: open
+
 ### Reported and retired workers
 - Phase / file: phase 5 part 1 (docs/workers-spec.md) / lib/agentView.ts, lib/shelfLogic.ts, CompletedShelf.tsx, GraphCanvas.tsx, AgentPanel.tsx
 - What the mockup doesn't cover: how a persistent worker that delivered a report and sits idle looks, where its report count shows, and how a worker retired by its parent differs from a finished agent on the shelf.

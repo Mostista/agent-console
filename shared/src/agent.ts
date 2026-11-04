@@ -1,5 +1,5 @@
 import type { AgentPosition, FinishedInfo } from './graph.js';
-import type { Milestones } from './inbox.js';
+import type { Board } from './inbox.js';
 
 /** Agent configuration and live status types. Later phases extend these. */
 
@@ -87,8 +87,8 @@ export interface AgentStatus {
   queued: number;
   /** Paused by the user: the current turn finishes, then every incoming message is held until Resume. */
   paused: boolean;
-  /** The agent's own progress markers; null until it sets some. */
-  milestones: Milestones | null;
+  /** The agent's board (its work items, the `board` tool); null until it adds some. */
+  board: Board | null;
   /** Stderr tail or message when state is "error". */
   error: string | null;
   /** ISO timestamp of the last change. */

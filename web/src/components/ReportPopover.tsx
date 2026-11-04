@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentSummary, FinishedInfo } from '@console/shared';
 import { menuActions, reviveAgent } from '../lib/agentActions';
-import { closedAtFinishTitles } from '../lib/milestones';
+import { closedAtFinishTitles } from '../lib/board';
 import { clampLeft, reportMeta } from '../lib/shelfLogic';
 import { useShelf } from '../state/shelfStore';
 import { useStore } from '../state/store';
@@ -30,7 +30,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
   const report = agent.finished.report;
   const workedWith = report.workedWith ?? [];
   const decisions = report.decisions ?? [];
-  const closedAtFinish = closedAtFinishTitles(agent.status.milestones);
+  const closedAtFinish = closedAtFinishTitles(agent.status.board);
   const close = useShelf((s) => s.closeReport);
   const reviving = useShelf((s) => id in s.busy);
   const ref = useRef<HTMLDivElement>(null);

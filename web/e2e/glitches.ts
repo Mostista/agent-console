@@ -39,7 +39,7 @@ async function section(name: string, fn: () => Promise<void>): Promise<void> {
 
 const agent = (id: string, name: string, sprite: string, reportsTo: string | null): AgentSummary => ({
   config: { id, name, role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'medium', fallbackModel: null, fastMode: false, mode: 'normal', handoffThreshold: 150000, reportsTo, sprite, cwd: null, systemPrompt: '' } as unknown as AgentSummary['config'],
-  status: { agentId: id, state: 'idle', generation: 1, sessionId: null, contextTokens: 1000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: ts } as unknown as AgentSummary['status'],
+  status: { agentId: id, state: 'idle', generation: 1, sessionId: null, contextTokens: 1000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: ts } as unknown as AgentSummary['status'],
 });
 
 const item = (id: string, agentId: string, over: Partial<InboxItem>): InboxItem => ({

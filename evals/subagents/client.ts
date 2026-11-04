@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import type { MilestoneSnapshot } from './types.js';
+import { snapshotOf } from './milestones.js';
 import {
   USER_SECRET_HEADER,
   type AgentSummary,
@@ -173,13 +174,13 @@ export class ConsoleClient {
   private readonly milestoneKey = new Map<string, string>();
 
   private noteMilestones(agent: AgentSummary): void {
-    const m = agent.status.milestones;
+    const m = agent.status.board;
     const key = JSON.stringify(m ?? null);
     if (this.milestoneKey.get(agent.config.id) === key) return;
     this.milestoneKey.set(agent.config.id, key);
     if (!m) return;
     const list = this.milestoneLog.get(agent.config.id) ?? [];
-    list.push({ at: new Date().toISOString(), items: [...m.items], done: [...m.done] });
+    list.push({ at: new Date().toISOString(), ...snapshotOf(m) });
     this.milestoneLog.set(agent.config.id, list);
   }
 

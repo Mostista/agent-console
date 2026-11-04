@@ -37,10 +37,17 @@ On the graph it shows as **External** (idle, with "n queued" when messages wait 
 Every call carries `x-agent-id` and `x-agent-token`; a wrong pair is `401`. Each tool answers `{ "text": "..." }` with the same short line the MCP tool returns (`ok ...`, or `error: ...`). Payloads are exactly console-mcp's (`console-mcp/src/server.ts`).
 
 ```bash
-# milestones: set 3-7, then update how many are done (counting from the first)
+# board: your work items (docs/looping-plan.md 3.1). add titles any time (the total grows); update status / owner / note by id
+# (status: todo | doing | done | blocked | dropped; a blocked item carries a one-line note; owner = an agent name, e.g. a worker);
+# drop and order take ids. Replies: "ok 1/3, 1 blocked: b2 Build it (no API key), open: b3 Test it".
+c -X POST $B/api/console/board -d '{"add":["Read the spec","Build it","Test it"]}'
+c -X POST $B/api/console/board -d '{"update":[{"id":"b1","status":"done"},{"id":"b2","status":"blocked","note":"no API key"}]}'
+c -X POST $B/api/console/board -d '{"add":[{"title":"Write the README","owner":"scout"}],"order":["b2","b1"]}'
+c -X POST $B/api/console/board -d '{"drop":["b3"]}'
+# milestones: the old name, still accepted for one release. set 3-7 titles replaces the board; completed: n = how many are
+# done counting from the first; done: [i] = 0-based indexes, additive. Replies name the open items without ids.
 c -X POST $B/api/console/milestones -d '{"set":["Read the spec","Build it","Test it"]}'
 c -X POST $B/api/console/milestones -d '{"completed":1}'
-# out of order (parallel work): done = 0-based indexes, additive
 c -X POST $B/api/console/milestones -d '{"done":[2]}'
 
 # request: ask the user (never blocks). kind = approval | question | suggestion; options only for question.
@@ -97,10 +104,10 @@ Records an assistant message in the agent's transcript, so the user sees it in t
 
 ## 5. A typical loop
 
-1. `milestones` `set`, then `spawn` one or more workers with full briefs.
+1. `board` `add` the work as you see it, then `spawn` one or more workers with full briefs and `update` the items they get with `owner`. A worker may `update` the status and note of the items it owns (through its own `board` tool when it has an MCP server, or this endpoint with its own token); add more items as you find work, mark what is stuck `blocked` with a note.
 2. Poll `pending`; each `[result from <name>]` is a finished worker report (workers can be sent follow-ups with `message`).
 3. `say` what happened; `request` anything the user must decide, and poll for `[console]` answers.
-4. `milestones` `completed`, then `finish` when no worker is outstanding.
+4. `board` `update` each item `done` as it lands, then `finish` when no worker is outstanding (it closes whatever is still open and marks it "closed at finish").
 
 ## 6. What does not apply
 

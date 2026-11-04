@@ -140,6 +140,10 @@
   opacity: 0.55;
   animation: seg 1.8s ease-in-out infinite;
 }
+.mbar i.b {
+  /* blocked: the mockup's amber accent on the segment, with the note in the bar's hover text (not in the mockup, see DESIGN-QUESTIONS.md) */
+  background: var(--accent);
+}
 @keyframes seg {
   50% {
     opacity: 0.18;
@@ -1129,6 +1133,68 @@
   margin-left: auto;
   font: var(--fs-xs) var(--mono);
   color: var(--muted);
+  flex: none;
+}
+/* Board additions (docs/looping-plan.md 3.1; not in the mockup, see DESIGN-QUESTIONS.md "Board tab"): a summary line, blocked items in
+   amber with their note under the title, the owner's sprite and name, dropped items muted and struck through. */
+.ms-sum {
+  padding: var(--sp-6) var(--sp-9) 0;
+  font: var(--fs-xs) var(--mono);
+  color: var(--muted);
+}
+.ms .ms-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ms .ms-title {
+  overflow-wrap: anywhere;
+}
+.ms .ms-note {
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}
+.ms li.b .box {
+  border-color: var(--accent);
+}
+.ms li.b .box::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.ms li.b .ms-title,
+.ms li.b .m {
+  color: var(--accent);
+}
+.ms li.b .ms-note {
+  color: var(--accent);
+  opacity: 0.85;
+}
+.ms li.x {
+  color: var(--muted);
+}
+.ms li.x .ms-title {
+  text-decoration: line-through;
+}
+.ms li.x .box {
+  border-style: dashed;
+}
+.ms .ms-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+  padding-left: var(--sp-4);
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+.ms .ms-owner + .m {
+  margin-left: var(--sp-5);
 }
 
 /* ---------- panel header: who the agent reports to ---------- */
