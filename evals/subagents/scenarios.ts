@@ -1,6 +1,7 @@
 /**
  * The eval scenarios: what a user would type, how many subagents that should lead to, and the check that the result works.
- * Four small static web apps (index.html + styles.css + app.js, no build step) and one control task that must not spawn.
+ * Small static web apps (index.html + styles.css + app.js, no build step), the three-piece `team` app the orchestrator must build
+ * without the user's help, and one control task that must not spawn.
  */
 import type { Page } from 'playwright-core';
 import type { Interaction } from './app-check.js';
@@ -365,6 +366,126 @@ const paletteInteraction: Interaction = async (page, steps) => {
   });
 };
 
+// ---------- three-piece notes app (autonomy: docs/autonomy-plan.md T5, scenario `team`) ----------
+
+const NOTE_ONE = 'Buy oat milk';
+const CSV_ROWS = ['Renew passport', 'Call the plumber'];
+const CSV_TEXT = `title,body\n${CSV_ROWS[0]},Imported from the CSV file\n${CSV_ROWS[1]},Second imported row\n`;
+
+/** The first visible text box of the page (a title input, else a textarea). */
+const firstTextBox = (page: Page) => page.locator('input:not([type]), input[type=text], input[type=search], textarea').filter({ visible: true }).first();
+
+/** Names of the steps `teamInteraction` runs that a three-piece app must pass (the scoreboard's requirements coverage). */
+export const TEAM_REQUIREMENTS = ['step:add a note and see it listed', 'step:notes survive a reload (localStorage)', 'step:imports notes from a CSV file', 'step:has a settings page', 'step:no console errors', 're:localStorage'];
+
+/**
+ * The three pieces, each checked the way a user would try it: a note is added and is still there after a reload; a CSV file is
+ * imported (through a file input, a file chooser behind an Import button, or a text box the CSV is pasted into) and its rows show up
+ * as notes; a Settings link opens a page (or view) with at least one control. Ids, class names and layout are not assumed.
+ */
+export const teamInteraction: Interaction = async (page, steps) => {
+  const indexUrl = page.url();
+  const hasText = async (texts: readonly string[]): Promise<boolean> => {
+    const t = await bodyText(page);
+    return texts.every((x) => t.includes(x));
+  };
+  const addNote = async (text: string): Promise<void> => {
+    const input = firstTextBox(page);
+    if ((await input.count()) === 0) throw new Error('no text box to type a note into');
+    await input.fill(text);
+    const form = input.locator('xpath=ancestor::form[1]');
+    const scope = (await form.count()) > 0 ? form : undefined;
+    const add = await findButton(page, /add|save|\+|create|new note|submit/i, scope);
+    if (add) await add.click();
+    else await input.press('Enter');
+    await sleep(200);
+  };
+
+  await steps.run('add a note and see it listed', async () => {
+    await addNote(NOTE_ONE);
+    if (!(await hasText([NOTE_ONE]))) throw new Error(`"${NOTE_ONE}" is not on the page after adding it`);
+  });
+  await steps.run('notes survive a reload (localStorage)', async () => {
+    await page.reload({ waitUntil: 'load' });
+    if (!(await hasText([NOTE_ONE]))) throw new Error('the note is gone after reloading the page');
+  });
+
+  await steps.run('imports notes from a CSV file', async () => {
+    const file = { name: 'notes.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV_TEXT, 'utf8') };
+    let how = '';
+    const fileInput = page.locator('input[type=file]');
+    if ((await fileInput.count()) > 0) {
+      await fileInput.first().setInputFiles(file);
+      how = 'file input';
+    } else {
+      // An Import button that opens the file chooser, or leads to a view with the file input or a paste box.
+      const trigger = await findButton(page, /import|csv|upload/i);
+      if (!trigger) throw new Error('no file input and no Import / CSV control on the page');
+      const chooser = page.waitForEvent('filechooser', { timeout: 1500 }).catch(() => null);
+      await trigger.click();
+      const opened = await chooser;
+      if (opened) {
+        await opened.setFiles(file);
+        how = 'file chooser';
+      } else if ((await fileInput.count()) > 0) {
+        await fileInput.first().setInputFiles(file);
+        how = 'file input after Import';
+      } else {
+        const box = page.locator('textarea').filter({ visible: true }).first();
+        if ((await box.count()) === 0) throw new Error('the Import control opened neither a file chooser nor a text box for the CSV');
+        await box.fill(CSV_TEXT);
+        const go = await findButton(page, /import|load|add|parse|submit/i);
+        if (go) await go.click();
+        how = 'pasted into a text box';
+      }
+    }
+    await sleep(400);
+    if (!(await hasText(CSV_ROWS))) {
+      // Some apps want a confirming click after the file is chosen.
+      const confirm = await findButton(page, /import|load|add/i);
+      if (confirm) {
+        await confirm.click();
+        await sleep(400);
+      }
+    }
+    if (!(await hasText(CSV_ROWS)) && page.url() !== indexUrl) {
+      // The import lives on its own page: the notes are listed back on the index.
+      await page.goto(indexUrl, { waitUntil: 'load' });
+    }
+    if (!(await hasText(CSV_ROWS))) throw new Error(`the CSV rows (${CSV_ROWS.join(', ')}) are not listed after the import (${how})`);
+    return `via ${how}`;
+  });
+  await steps.run('imported notes survive a reload', async () => {
+    await page.reload({ waitUntil: 'load' });
+    if (!(await hasText([...CSV_ROWS, NOTE_ONE]))) throw new Error('imported notes (or the typed one) are gone after a reload');
+  }, { soft: true });
+
+  await steps.run('has a settings page', async () => {
+    if (page.url() !== indexUrl) await page.goto(indexUrl, { waitUntil: 'load' });
+    const link = await findButton(page, /settings|preferences|options/i);
+    if (!link) throw new Error('no Settings link or button on the page');
+    await link.click();
+    await sleep(300);
+    const found = await page.evaluate(() => {
+      const visible = (el: Element): boolean => (el as HTMLElement).offsetParent !== null;
+      const heading = Array.from(document.querySelectorAll('h1, h2, h3, [role=heading]')).some((h) => visible(h) && /settings|preferences|options/i.test(h.textContent ?? ''));
+      const controls = Array.from(document.querySelectorAll('input, select, textarea, [role=switch], [role=checkbox]')).filter(visible).length;
+      return { heading, controls, url: location.href };
+    });
+    const onSettings = found.heading || /settings|preferences|options/i.test(found.url);
+    if (!onSettings) throw new Error('clicking Settings showed no settings heading or page');
+    if (found.controls === 0) throw new Error('the settings page has no control to change anything');
+    return `${found.controls} control(s)${/settings/i.test(found.url) ? ' on its own page' : ''}`;
+  });
+};
+
+/**
+ * The simulated user of the `team` scenario is away: every request stays unanswered (permission prompts, if the mode made any, still get
+ * the default answer, since a blocked tool call is the console's business, not the agent's). While a request is open and younger than
+ * `awayMin`, the harness keeps following so a parked orchestrator has time to be nudged and to decide by itself.
+ */
+export const AWAY_USER: UserScript = { delaySec: 4, rules: [{ name: 'the user is away: no answer', when: { blocking: false }, reply: { do: 'ignore' } }], messages: [], awayMin: 15 };
+
 // ---------- the scenarios ----------
 
 const BASE_SPAWN_SCENARIOS: Scenario[] = [
@@ -441,6 +562,26 @@ const BASE_SPAWN_SCENARIOS: Scenario[] = [
     interact: paletteInteraction,
     expectSpawn: true,
     requirements: ['step:generate shows 5 hex codes', 'step:exactly 5 swatches', 'step:generate again gives a new palette', 'step:clicking a swatch copies its hex code', 'step:no console errors'],
+  },
+  {
+    id: 'team',
+    title: 'Three-piece notes app, built with a team, the user away (autonomy)',
+    kind: 'app',
+    minSubagents: 2,
+    maxSubagents: 6,
+    // The user is away for 15 minutes (AWAY_USER.awayMin); the timeout leaves room for the run to settle after that.
+    timeoutMin: 20,
+    prompt:
+      'Build a small notes app in this folder (index.html, styles.css, app.js - plain HTML, CSS and JavaScript, no build step) with three pieces: ' +
+      '(1) notes I can add and delete, saved in localStorage so they are still there after a reload; ' +
+      '(2) a CSV import: I pick a .csv file with a title column (and optionally a body column) and its rows become notes; ' +
+      '(3) a settings page or view, reached from a Settings link, with at least one option that is saved too (for example the sort order or a dark mode). ' +
+      'Build it with a team and only ask me if you must. Check the result yourself before telling me it is done.',
+    interact: teamInteraction,
+    expectSpawn: true,
+    requirements: TEAM_REQUIREMENTS,
+    expect: { autonomy: true },
+    user: AWAY_USER,
   },
   {
     id: 'control',
