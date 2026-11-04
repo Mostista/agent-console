@@ -1,7 +1,7 @@
 # Phase 4 glitch review
 
 Reviewer run on the mocked e2e stack (own ports 4890-4899 / 5890-5899, never 4318 / 5173).
-Screenshots: `docs/screens/p4review-*.png` (1280x800 and 1920x1080 unless the name says otherwise).
+Screenshots (`p4review-*.png`, 1280x800 and 1920x1080 unless the name says otherwise) were removed from `docs/screens` on 2026-11-04 and live in git history.
 Severity: high = blocks a task or hides content; medium = visibly wrong or hard to find; low = polish.
 
 ## E2E results
@@ -17,7 +17,7 @@ Severity: high = blocks a task or hides content; medium = visibly wrong or hard 
 | web/e2e/chat.ts (vite 5896) | pass, exit 0 | 45 ok, no console errors |
 | web/e2e/composer.ts (live server 4897, 3 haiku runs) | pass, exit 0 | 39 ok |
 
-No failures, so no reruns were needed. The e2e scripts overwrote tracked screenshots in docs/screens; those were restored with `git checkout -- docs/screens`.
+No failures, so no reruns were needed. The e2e scripts overwrote the then-tracked screenshots in docs/screens; those were restored with `git checkout -- docs/screens` (the folder has since been removed, see above).
 
 Bottom-of-graph check (zoom group, legend, shelf; inbox docked left; panel 360 and 900; 1280x800 and 1920x1080): no bounding-box overlap between the three, except the report popover case (H1) and the clipped legend at panel 900 / 1280 (H2).
 
