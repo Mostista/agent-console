@@ -80,6 +80,25 @@ export interface TimelineEvent {
   otherAgentId?: string;
 }
 
+/**
+ * One generation of an agent, for the "Handoff chain" popover behind the gen pill (docs/autonomy-plan.md T4).
+ * GET /api/agents/:id/generations → `{ generations: GenerationInfo[] }`, oldest first; the last one is the current generation.
+ */
+export interface GenerationInfo {
+  gen: number;
+  sessionId: string;
+  /** ISO time the generation's first process started. */
+  startedAt: string;
+  /** ISO time it ended for good (a handoff or a fresh session), or null while it is the current generation. */
+  endedAt: string | null;
+  /** Why it ended: 'handoff' (context past the threshold), 'fresh' (the user cleared the memory); null while current. */
+  reason: 'handoff' | 'fresh' | null;
+  /** Context size at the handoff (or now, for the current generation). */
+  contextTokens: number;
+  /** Tokens this generation used. */
+  tokensUsed: number;
+}
+
 export interface NotificationRule {
   enabled: boolean;
   sound: boolean;
