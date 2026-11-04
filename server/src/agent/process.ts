@@ -144,6 +144,10 @@ export class AgentProcess {
   get alive(): boolean {
     return !this.exited;
   }
+  /** True while `send` still works: alive and no stop requested. */
+  get accepting(): boolean {
+    return !this.exited && !this.stopRequested;
+  }
 
   /** Writes one user message. Fine to call mid-turn: the CLI queues it. */
   send(text: string, images?: readonly ImageInput[]): void {
