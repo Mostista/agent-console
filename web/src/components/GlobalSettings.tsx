@@ -6,6 +6,7 @@ import { allPermissionOptions } from '../lib/models';
 import { saveNotifications } from '../lib/settingsApi';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
+import { CUTOFF_HINT, CutoffSlider } from './CutoffSlider';
 import { Icon } from './Icon';
 import { Segmented } from './Segmented';
 
@@ -290,6 +291,9 @@ function AgentsSection() {
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         />
       </Row>
+      <div className="gs-row stack">
+        <CutoffSlider id="gs-cutoff" hint={`${CUTOFF_HINT} The control next to the usage bar sets the same thing.`} />
+      </div>
     </Section>
   );
 }
