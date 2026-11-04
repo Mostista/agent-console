@@ -1,6 +1,6 @@
 # Verify: subagents, questions, milestones, finish (Step E of docs/mcp-reliability-plan.md)
 
-Ten minutes on a real small project. Everything below passed 95-100% in the evals (docs/evals/round5.md); this is the check that real use matches. Dev server: `npm run dev`, open http://127.0.0.1:5173. Permission mode Bypass unless a step says otherwise.
+Ten minutes on a real small project. Everything below passed 95-100% in the evals (docs/evals/history.md, round 5); this is the check that real use matches. Dev server: `npm run dev`, open http://127.0.0.1:5173. Permission mode Bypass unless a step says otherwise.
 
 1. **Create an orchestrator.** New agent, role Orchestrator (default model is now Sonnet), working folder = an empty folder. Give it: "Build a small static site for a yoga studio: index.html, styles.css, app.js with a class schedule and a booking form. Ask me about the important design choices."
    - [ ] Within ~10 s the node shows milestones (3-5 for the work, none named "ask" or "finish").
