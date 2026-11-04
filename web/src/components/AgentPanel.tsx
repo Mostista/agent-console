@@ -26,6 +26,7 @@ import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { Composer } from './chat/Composer';
 import { FinishedBar } from './FinishedBar';
+import { GenPill } from './GenPill';
 import { Transcript } from './chat/Transcript';
 import { Icon } from './Icon';
 import { MilestonesPane } from './MilestonesPane';
@@ -214,9 +215,7 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
               <span className="p-name" title={agent.config.name}>
                 {agent.config.name}
               </span>
-              <span className="gen-pill" title="Generation: increments each time the agent hands off to a fresh session">
-                gen {agent.status.generation}
-              </span>
+              <GenPill agent={agent} />
             </div>
             {/* Status first in the DOM on purpose: the row is laid out right-to-left and wraps, so when it is too narrow the role, then the model, drop out whole. */}
             <div className="p-sub">

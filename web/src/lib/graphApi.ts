@@ -3,7 +3,7 @@
  * Same secret handling as api.ts: the per-run UI secret is fetched once from /api/session and sent as x-console-secret;
  * it is fetched again when the server restarted and rejects it.
  */
-import type { AgentMessageRecord, ApiErrorBody, UpdateAgentResponse } from '@console/shared';
+import type { AgentMessageRecord, ApiErrorBody, GenerationInfo, UpdateAgentResponse } from '@console/shared';
 import { USER_SECRET_HEADER } from '@console/shared';
 import type { AgentPosition } from '@console/shared';
 import { ApiRequestError, isStaleSecret, sessionSecret } from './session';
@@ -41,6 +41,12 @@ export function savePosition(agentId: string, position: AgentPosition | null): P
 /** "Tidy up": forget every saved position. */
 export function resetPositions(): Promise<unknown> {
   return call<unknown>('POST', '/api/agents/positions/reset');
+}
+
+/** The agent's handoff chain (one entry per generation, oldest first) for the gen pill's popover. */
+export async function fetchGenerations(agentId: string): Promise<GenerationInfo[]> {
+  const res = await call<{ generations: GenerationInfo[] }>('GET', `/api/agents/${encodeURIComponent(agentId)}/generations`);
+  return res.generations;
 }
 
 /** The messages two agents exchanged, newest first, both directions. */

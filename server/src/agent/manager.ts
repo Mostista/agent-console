@@ -16,6 +16,7 @@ import type {
   AgentConfig,
   CompletionReport,
   FinishedInfo,
+  GenerationInfo,
   NotificationSettings,
   MessagePolicy,
   Milestones,
@@ -48,6 +49,7 @@ import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js
 import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
+import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, handoffContinuationText, pickHandoffNote, shouldAskHandoff, type HandoffCheck } from './handoff.js';
 import {
   formatFailureMessage,
   formatResultMessage,
@@ -184,6 +186,16 @@ interface Runtime {
   parentName: string | null;
   /** Final text of the turn that just ended, kept until the process reports it is idle (nothing else queued). Null when the turn does not count (error, finish, subagent). */
   turnTail: string | null;
+  /**
+   * Threshold handoff in progress (agent/handoff.ts): the note was asked for at `askedAt` (the next turn end completes the handoff), or
+   * the switch to the next generation is running (the old process is stopping, the new one starts with the note). Messages that
+   * arrive meanwhile wait in `deferred` and reach the new generation.
+   */
+  handoff: { phase: 'asked'; askedAt: string; context: number } | { phase: 'switching' } | null;
+  /** The current turn is the first one of a generation a handoff started (it reads the note): a worker's reply to it is not a report. Cleared when that turn ends. */
+  handoffFirstTurn: boolean;
+  /** A handoff started this generation and no turn boundary has passed since: that first boundary never asks for the next handoff. */
+  handoffGrace: boolean;
 }
 
 interface PendingMessage extends Outgoing {
@@ -267,6 +279,9 @@ export class AgentManager {
         lastReport: null,
         parentName: null,
         turnTail: null,
+        handoff: null,
+        handoffFirstTurn: false,
+        handoffGrace: false,
       });
     }
 
@@ -430,6 +445,9 @@ export class AgentManager {
       lastReport: null,
       parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
       turnTail: null,
+      handoff: null,
+      handoffFirstTurn: false,
+      handoffGrace: false,
     };
     if (rt.paused) this.pausedByAll.add(config.id);
     this.runtimes.set(config.id, rt);
@@ -975,6 +993,28 @@ export class AgentManager {
     return this.store.listTimeline(agentId, limit);
   }
 
+  /**
+   * The handoff chain (the gen pill's popover): one entry per generation, oldest first. A generation is "ended" only when it was
+   * left for good (a handoff, a fresh session); a stopped or crashed process of the current generation does not end it, since the
+   * next message resumes the same session. The current generation reports the live context size.
+   */
+  generations(agentId: string): GenerationInfo[] {
+    const rt = this.mustGet(agentId);
+    return this.store.listSessions(agentId).map((s) => {
+      const current = rt.session?.sessionId === s.sessionId;
+      const reason = s.reason === 'handoff' || s.reason === 'fresh' ? s.reason : null;
+      return {
+        gen: s.gen,
+        sessionId: s.sessionId,
+        startedAt: s.startedAt,
+        endedAt: !current && reason ? s.endedAt : null,
+        reason: current ? null : reason,
+        contextTokens: current ? rt.contextTokens : s.contextTokens,
+        tokensUsed: current ? (rt.session?.tokensUsed ?? s.tokensUsed) : s.tokensUsed,
+      };
+    });
+  }
+
   /** "<name> 2", "<name> 3", ... the first that no live agent uses. */
   uniqueName(base: string): string {
     const stem = base.replace(/ \d+$/, '');
@@ -1212,9 +1252,9 @@ export class AgentManager {
   }
 
   private dispatch(rt: Runtime, msg: Outgoing): void {
-    // A restart is in flight, or the process is mid-turn with an outdated config: hold the message until the
-    // turn has ended, then restart and send (flushDeferred).
-    if (rt.restart || (this.isOutdated(rt) && this.isActive(rt))) {
+    // A restart or a handoff is in flight, or the process is mid-turn with an outdated config: hold the message until the
+    // turn has ended, then restart and send (flushDeferred). During a handoff that means the new generation gets it.
+    if (rt.restart || rt.handoff || (this.isOutdated(rt) && this.isActive(rt))) {
       rt.deferred.push(msg);
       this.emitAgent(rt);
       return;
@@ -1228,7 +1268,7 @@ export class AgentManager {
 
   /** Sends held-back messages once the turn has ended (restarting first when the config changed meanwhile). */
   private flushDeferred(rt: Runtime): void {
-    if (rt.deferred.length === 0 || rt.restart) return;
+    if (rt.deferred.length === 0 || rt.restart || rt.handoff) return;
     const texts = rt.deferred;
     rt.deferred = [];
     if (this.isOutdated(rt)) this.restartAndSend(rt, texts);
@@ -1363,11 +1403,109 @@ export class AgentManager {
     if (status === 'starting' || status === 'working' || status === 'waiting') {
       this.setState(rt, status, null);
       if (status === 'waiting') {
-        this.flushDeferred(rt);
+        // A handoff ask or switch takes the turn boundary: what is queued for the agent waits for the new generation.
+        const handingOff = this.handoffStep(rt);
+        if (!handingOff) this.flushDeferred(rt);
         this.drain();
-        this.announceIdle(rt);
+        if (!handingOff) this.announceIdle(rt);
       }
     }
+  }
+
+  // ---- threshold handoff (docs/autonomy-plan.md T4; the rules and texts are in agent/handoff.ts) ----
+
+  /**
+   * At a turn end: completes a handoff whose note was asked for at the previous turn end, or asks for one when the context is at or
+   * past the threshold. Returns true when the boundary was used for the handoff (the ask was sent, or the switch is running), so the
+   * caller leaves deferred and queued messages for the new generation.
+   */
+  private handoffStep(rt: Runtime): boolean {
+    const firstTurn = rt.handoffGrace;
+    rt.handoffGrace = false;
+    if (rt.handoff?.phase === 'switching') return true;
+    const check: HandoffCheck = {
+      contextTokens: rt.contextTokens,
+      handoffThreshold: rt.config.handoffThreshold,
+      finished: rt.finished !== null || rt.pendingFinish !== null,
+      external: rt.config.external === true,
+      paused: rt.paused,
+      restarting: rt.restart !== null,
+      processAccepting: rt.proc?.accepting === true,
+      firstTurnAfterHandoff: firstTurn,
+    };
+    if (rt.handoff?.phase === 'asked') {
+      const ask = rt.handoff;
+      rt.handoff = null; // the ask is consumed either way; a blocked agent is asked again at a later turn end
+      const blocker = handoffBlocker(check);
+      if (blocker !== null) {
+        this.log(`[${rt.config.name}] handoff dropped after the ask: ${blocker}`);
+        return false;
+      }
+      this.switchGeneration(rt, ask);
+      return true;
+    }
+    if (!shouldAskHandoff(check) || !rt.proc) return false;
+    const hasConsoleTools = !this.opts.plainAgents && this.opts.mcpServer !== undefined && rt.config.spawnedBy == null;
+    rt.handoff = { phase: 'asked', askedAt: this.iso(), context: rt.contextTokens };
+    rt.turnTail = null; // the turn that just ended is not announced: the ask is what reaches the agent next
+    try {
+      rt.proc.send(handoffAskText({ hasConsoleTools, contextTokens: rt.contextTokens, threshold: rt.config.handoffThreshold }));
+    } catch (err) {
+      rt.handoff = null;
+      this.log(`[${rt.config.name}] could not ask for the handoff note: ${errText(err)}`);
+      return false;
+    }
+    this.journal.event(rt.config.id, 'handoff', `Asked for a handoff note: context ${formatContext(rt.contextTokens)} is past ${formatContext(rt.config.handoffThreshold)}`);
+    this.emitAgent(rt);
+    return true;
+  }
+
+  /**
+   * The turn after the ask ended: takes the note (saved with `handoff_note` since the ask, else the last reply, else a fallback built
+   * from the milestones), ends the session with reason `handoff`, starts generation N+1 on a new session id with the milestones kept,
+   * and sends the note as its first message. Like a config-change restart, the agent never shows as stopped in between; messages
+   * that arrive meanwhile are deferred and follow the note.
+   */
+  private switchGeneration(rt: Runtime, ask: { askedAt: string; context: number }): void {
+    const old = rt.proc;
+    const oldSession = rt.session;
+    if (!old || !oldSession) return;
+    const id = rt.config.id;
+    const picked = pickHandoffNote(this.store.latestHandoffNote(id), ask.askedAt, this.lastAssistantText(id));
+    const note = picked?.text ?? fallbackHandoffNote(rt.milestones);
+    const nextGen = oldSession.gen + 1;
+    const token = rt.token;
+    rt.restart = { token }; // the exit handler treats the stop as a restart (the session is ended with reason 'handoff')
+    rt.handoff = { phase: 'switching' };
+    rt.turnTail = null;
+    this.log(`[${rt.config.name}] handoff: context ${formatContext(ask.context)}, gen ${nextGen} starts with ${picked ? (picked.source === 'note' ? 'the saved note' : 'the reply as its note') : 'a fallback note (none was written)'}`);
+    void (async () => {
+      try {
+        await old.stop(this.opts.stopGraceMs);
+        if (rt.token !== token) return; // stopped, archived or shut down meanwhile
+        const nowIso = this.iso();
+        this.store.endSession(oldSession.sessionId, 'handoff', nowIso);
+        // The status line closes the old generation's transcript; the new generation's "started" line follows.
+        this.record(rt, [{ kind: 'status', ts: nowIso, status: 'handoff', detail: `context ${formatContext(ask.context)} · gen ${nextGen} continues on a new session` }]);
+        const next = { ...blankSession(id, crypto.randomUUID(), nowIso, rt.config.model), gen: nextGen };
+        this.store.createSession({ agentId: id, gen: next.gen, sessionId: next.sessionId, startedAt: next.startedAt, model: rt.config.model });
+        rt.session = next;
+        rt.contextTokens = 0;
+        rt.contextWindow = null;
+        rt.fastMode = null;
+        this.journal.event(id, 'handoff', `Handed off to gen ${nextGen} at ${formatContext(ask.context)} context (${picked ? (picked.source === 'note' ? 'note saved' : 'note from the reply') : 'no note: milestones only'})`);
+        rt.handoffFirstTurn = true;
+        rt.handoffGrace = true;
+        this.ensureProcess(rt).send(handoffContinuationText(nextGen, note));
+        this.emitAgent(rt);
+      } catch (err) {
+        this.setState(rt, 'error', errText(err));
+      } finally {
+        if (rt.restart?.token === token) rt.restart = null;
+        if (rt.handoff?.phase === 'switching') rt.handoff = null;
+      }
+      if (rt.token === token) this.flushDeferred(rt);
+    })();
   }
 
   /** The agent is idle after a turn (no message waiting for it): the console may turn a question in its last message into an inbox card. */
@@ -1389,12 +1527,15 @@ export class AgentManager {
     const crashed = proc.status === 'error';
     const nowIso = this.iso();
     if (!crashed && exit.requested && rt.restart !== null && rt.restart.token === rt.token) {
-      // Config-change restart: the new process follows right away, so the agent never shows as stopped.
-      this.store.endSession(sessionId, 'restart', nowIso);
+      // Config-change restart or handoff: the new process follows right away, so the agent never shows as stopped.
+      this.store.endSession(sessionId, rt.handoff?.phase === 'switching' ? 'handoff' : 'restart', nowIso);
       return;
     }
     rt.deferred = [];
     rt.pendingFinish = null; // it died before its turn ended: a crash does not finish an agent
+    rt.handoff = null; // a handoff that was asked for (or under way) dies with the process; the next turn end asks again if the context is still past the threshold
+    rt.handoffFirstTurn = false;
+    rt.handoffGrace = false;
     if (crashed) {
       const message = exit.stderrTail || `claude exited unexpectedly (code ${exit.code ?? exit.signal ?? 'unknown'})`;
       this.store.endSession(sessionId, 'crashed', nowIso);
@@ -1455,7 +1596,7 @@ export class AgentManager {
     if (out.turnEnded || out.rateLimit) this.emitUsage();
     if (out.turnEnded) {
       // Remember what the turn said; announceIdle hands it to the console once the process reports nothing else is queued.
-      const counts = !out.turnEnded.isError && !rt.pendingFinish && !rt.awaitingResult && rt.config.spawnedBy == null && !rt.finished;
+      const counts = !out.turnEnded.isError && !rt.pendingFinish && !rt.awaitingResult && rt.config.spawnedBy == null && !rt.finished && rt.handoff === null;
       rt.turnTail = counts ? out.turnEnded.resultText.trim() || (this.lastAssistantText(agentId) ?? '').trim() : null;
     }
     if (out.turnEnded && rt.pendingFinish) {
@@ -1463,7 +1604,10 @@ export class AgentManager {
       const pending = rt.pendingFinish;
       void this.completeFinish(rt, { ...pending, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
     }
-    if (out.turnEnded && rt.config.spawnedBy != null && !rt.finished) this.onSubagentTurnEnded(rt, out.turnEnded);
+    // A worker's reply to the handoff ask (its note) and to the continuation message (reading the note) are not results for the parent.
+    const noteTurn = rt.handoffFirstTurn;
+    if (out.turnEnded) rt.handoffFirstTurn = false;
+    if (out.turnEnded && rt.config.spawnedBy != null && !rt.finished && rt.handoff?.phase !== 'asked' && !noteTurn) this.onSubagentTurnEnded(rt, out.turnEnded);
   }
 
   // ---- internals: worker reports ----
