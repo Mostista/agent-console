@@ -302,8 +302,8 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
 // tracked metrics (docs/evals/metrics.md): one table per group, models as columns, scenarios as rows
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type MetricGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
-export const METRIC_GROUPS: readonly MetricGroup[] = ['A', 'B', 'C', 'D', 'E', 'F'];
+export type MetricGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
+export const METRIC_GROUPS: readonly MetricGroup[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
 export const METRIC_GROUP_TITLE: Record<MetricGroup, string> = {
   A: 'A. Cost',
   B: 'B. Speed',
@@ -311,6 +311,7 @@ export const METRIC_GROUP_TITLE: Record<MetricGroup, string> = {
   D: 'D. Friction',
   E: 'E. Delivery and stability',
   F: 'F. Subagent economics',
+  G: 'G. Autonomy',
 };
 
 /** Group A figures that come from a run's tokens.json (tokens.ts); absent without it. */
@@ -455,6 +456,22 @@ export const METRIC_DEFS: readonly MetricDef[] = [
     target: { text: `>= ${BRIEF_TARGET_CHARS} chars`, ok: (v) => v >= BRIEF_TARGET_CHARS },
   },
   { id: 'followUpsPerWorker', group: 'F', label: 'follow-ups per worker', value: (r) => r.metrics.f.depth?.followUpsPerWorker ?? null, agg: 'mean', fmt: one, cell: true },
+  // G. autonomy (docs/autonomy-plan.md T5): metrics.g is absent in metrics stored before version 4 (read as not measured).
+  // "0 interventions" is asked of app tasks whose brief does not bring the user in itself (a scenario that says "ask me" is measured, not held to it).
+  {
+    id: 'interventions',
+    group: 'G',
+    label: 'user interventions (requests answered or left open + chat messages)',
+    value: (r) => r.metrics.g?.interventions.total ?? null,
+    agg: 'mean',
+    fmt: one,
+    cell: true,
+    target: { text: '0 on app tasks', ok: (v) => v === 0, applies: (r) => r.metrics.g?.appTask === true && r.metrics.g?.invited === false },
+  },
+  { id: 'unnecessary', group: 'G', label: 'unnecessary requests (default answer or never answered)', value: (r) => r.metrics.g?.unnecessary.total ?? null, agg: 'mean', fmt: one, cell: true },
+  { id: 'refusedMessages', group: 'G', label: 'refused messages (rate limited / blocked)', value: (r) => r.metrics.g?.refusedMessages.total ?? null, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'nudges', group: 'G', label: 'console nudges', value: (r) => r.metrics.g?.nudges.count ?? null, agg: 'sum', fmt: one, cell: true },
+  { id: 'parked', group: 'G', label: 'minutes the orchestrator spent parked', value: (r) => r.metrics.g?.parked.minutes ?? null, agg: 'mean', fmt: (v) => `${v.toFixed(1)}m`, cell: true },
 ];
 
 /** A cell's number for one metric over its runs, or null when none of them measured it. */

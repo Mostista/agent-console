@@ -63,6 +63,21 @@ describe.skipIf(!haveChrome)('app checks in headless Chrome', () => {
     expect(failedSteps(o)).toContain('clear all removes every todo');
   });
 
+  it('team: a notes app with localStorage, a CSV file input and a settings page passes every step', async () => {
+    const o = await check('team', 'team-good');
+    expect(o.steps.filter((s) => !s.ok)).toEqual([]);
+    expect(o.ok).toBe(true);
+    expect(o.steps.find((s) => s.name === 'imports notes from a CSV file')?.detail).toBe('via file input');
+    expect(o.steps.find((s) => s.name === 'has a settings page')?.detail).toMatch(/2 control\(s\) on its own page/);
+  });
+
+  it('team: the todo app (notes, but no CSV import and no settings) fails exactly those two pieces', async () => {
+    const o = await check('team', 'todo-good');
+    expect(failedSteps(o)).toEqual(['imports notes from a CSV file', 'has a settings page']);
+    expect(o.steps.find((s) => s.name === 'imports notes from a CSV file')?.detail).toMatch(/no file input and no Import/);
+    expect(o.steps.find((s) => s.name === 'has a settings page')?.detail).toMatch(/no Settings link/);
+  });
+
   it('tip: a working calculator shows 57.50 and 22.00', async () => {
     const o = await check('tip', 'tip-good');
     expect(o.steps.filter((s) => !s.ok)).toEqual([]);
