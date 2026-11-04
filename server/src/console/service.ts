@@ -25,10 +25,23 @@ import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } fro
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
-import { LoopGuard, type GuardReason } from './guard.js';
+import { LoopGuard, type GuardVerdict } from './guard.js';
 import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompts } from './bypass.js';
 import { applyBoard, applyMilestones, boardProgress, closeOpenItems, openItems, positionOf, type BoardInput, type BoardResult, type MilestoneInput } from './board.js';
-import { findRecipient, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
+import {
+  NudgeLog,
+  RetryQueue,
+  deliveredNowNote,
+  formatClock,
+  noReportNudge,
+  refusalNote,
+  refusalReply,
+  silentWorkerNudges,
+  staleRequestNudges,
+  type Nudge,
+  type WorkerTurn,
+} from './nudges.js';
+import { findRecipient, isFamily, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
 
 /** How a message reaches an agent. `automated` marks everything the console or another agent writes (not the user's own chat). */
 export interface DeliveryOptions {
@@ -53,8 +66,12 @@ export interface ConsoleAgents {
   runningSubagents?(parentId: string): string[];
   /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
   teamOf?(parentId: string): TeamEntry[];
+  /** Every worker whose process is mid-turn (on its task or a follow-up), with when that turn's message was sent and the tool calls since; for the silent-worker nudge. */
+  workersInTurn?(): WorkerTurn[];
   /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
   retireWorkers?(parentId: string): Promise<string[]>;
+  /** While the weekly cutoff is on (docs/autonomy-plan.md T2): the one line `message` and `spawn` answer with. Null otherwise. */
+  cutoffRefusal?(): string | null;
   /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
   externalPending?(id: string, waitMs: number, aborted?: () => boolean): Promise<ExternalQueueItem[]>;
   externalSay?(id: string, text: string): void;
@@ -76,6 +93,8 @@ export type PermissionResult = { behavior: 'allow'; updatedInput: Record<string,
 
 export const REQUEST_KINDS = ['approval', 'question', 'suggestion'] as const satisfies readonly InboxKind[];
 export type RequestKind = (typeof REQUEST_KINDS)[number];
+/** The kinds a spawned worker may ask its parent (docs/autonomy-plan.md, T3): a decision it needs, never a suggestion. */
+export const WORKER_REQUEST_KINDS = ['question', 'approval'] as const satisfies readonly RequestKind[];
 
 const MAX_TITLE = 200;
 const MAX_DETAIL = 2000;
@@ -87,7 +106,7 @@ const MAX_SAY = 20_000;
 const MAX_OUTCOME = 1500;
 /** Longest `task` a subagent is started with. */
 const MAX_TASK = 20_000;
-/** Reply to a subagent that somehow calls a console tool: it has none. */
+/** Reply to a subagent that somehow calls a console tool other than `request`: it has none. */
 const SUBAGENT_DENIED = 'error: subagents have no console tools';
 const MAX_DECISION = 300;
 const MAX_DECISIONS = 8;
@@ -97,6 +116,8 @@ export const MAX_OPEN_REQUESTS = 5;
 export const HELLO_RESOLVED_ITEMS = 50;
 /** How long a given answer to a permission prompt is kept, so a retried long-poll gets the same decision. */
 export const DECISION_KEEP_MS = 10 * 60_000;
+/** How often the server runs `tick` (retries of refused messages, nudges). */
+export const TICK_MS = 30_000;
 
 interface Waiter {
   agentId: string;
@@ -167,6 +188,10 @@ export class ConsoleService {
   private readonly waiters = new Map<string, Waiter>();
   /** Rate-limit notes already logged, so a runaway loop writes one note, not hundreds. */
   private readonly noted = new Map<string, number>();
+  /** Messages a guard refused, delivered by the console itself once the guard lifts (one retry each). */
+  private readonly retries = new RetryQueue();
+  private readonly nudges: NudgeLog;
+  private ticker: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ConsoleServiceOptions) {
     this.store = options.store;
@@ -175,6 +200,7 @@ export class ConsoleService {
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => undefined);
     this.guard = options.guard ?? new LoopGuard(this.now);
+    this.nudges = new NudgeLog(this.now);
     this.journal = options.journal ?? new Journal(this.store, this.broadcast, this.now);
     // Permission prompts waited on a process that died with the previous server.
     this.store.expirePendingBlocking(this.iso());
@@ -247,13 +273,18 @@ export class ConsoleService {
 
   // ---- request ----
 
+  /**
+   * The `request` tool. A top-level agent asks the user (an inbox card) or, for a worker that reports to an orchestrator, that
+   * orchestrator. A spawned worker (docs/autonomy-plan.md, T3) asks its parent, kind question or approval only: the parent reads
+   * "[request from <name>] (<kind>) <title> - <detail>" and answers with `message`. The inbox is the fallback when the parent is gone.
+   */
   request(agentId: string, input: { title?: unknown; detail?: unknown; kind?: unknown; options?: unknown }): string {
-    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
     const sender = this.mustAgent(agentId);
     const title = str(input.title)?.trim();
     if (!title) return 'error: title is required';
-    const kind = REQUEST_KINDS.find((k) => k === input.kind);
-    if (!kind) return `error: kind must be one of ${REQUEST_KINDS.join(', ')}`;
+    const kinds: readonly RequestKind[] = this.isSubagent(agentId) ? WORKER_REQUEST_KINDS : REQUEST_KINDS;
+    const kind = kinds.find((k) => k === input.kind);
+    if (!kind) return `error: kind must be one of ${kinds.join(', ')}`;
     let options: string[] | null = null;
     if (input.options !== undefined && input.options !== null) {
       if (kind !== 'question') return 'error: options are only for kind question';
@@ -263,15 +294,18 @@ export class ConsoleService {
     }
     let detail = str(input.detail)?.trim() ?? null;
 
-    // An orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
+    // A parent or orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
     const route = routeRequest(sender, this.routingAgents().filter((a) => !this.isFinished(a.id)));
-    if (route.to === 'orchestrator') {
-      const boss = route.orchestrator;
-      const verdict = this.guard.attempt(sender.id, boss.id);
-      if (!verdict.ok) return this.refuse(sender, boss, verdict.reason);
-      // The orchestrator reads the choices as part of the request text.
+    if (route.to !== 'user') {
+      // A worker asking its own parent or orchestrator is family: the guard never refuses it (nothing to check, T1).
+      const boss = route.to === 'parent' ? route.parent : route.orchestrator;
+      // The recipient reads the choices as part of the request text.
       if (options) detail = `${detail ? `${detail}\n` : ''}Options: ${options.join(' / ')}`;
-      this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
+      try {
+        this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
+      } catch (err) {
+        return `error: ${err instanceof Error ? err.message : String(err)}`;
+      }
       this.journal.message(sender.id, boss.id, `Request (${kind}): ${clip(title, MAX_TITLE)}${detail ? ` - ${detail}` : ''}`);
       this.journal.event(sender.id, 'request', `Asked ${boss.name}: ${title}`, boss.id);
       return `ok ${shortId()} sent to ${boss.name}`;
@@ -317,11 +351,20 @@ export class ConsoleService {
     const denied = messageDenial(sender, recipient, this.agents.messagePolicy?.() ?? 'anyone', list);
     if (denied) return denied;
     if (this.isFinished(recipient.id)) return `error: ${recipient.name} has finished`;
-    const verdict = this.guard.attempt(sender.id, recipient.id);
-    if (!verdict.ok) return this.refuse(sender, recipient, verdict.reason);
+    const body = clip(text, MAX_MESSAGE);
+    // The weekly cutoff refuses before the loop guard counts anything: nothing is delivered, so nothing is spent.
+    const cutOff = this.agents.cutoffRefusal?.();
+    if (cutOff) return cutOff;
+    const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
+    if (!verdict.ok) return this.refuse(sender, recipient, body, verdict);
+    return this.send(sender, recipient, body);
+  }
+
+  /** Hands an agent's message to the recipient and logs it. Returns what the sender sees: 'ok' or a short error. */
+  private send(sender: RoutingAgent, recipient: RoutingAgent, text: string): string {
     // A parent's follow-up to its own worker is a plain user message (more work on the same task); everything else carries the sender's name.
-    const toWorker = this.agentList().some((a) => a.config.id === recipient.id && a.config.spawnedBy === sender.id);
-    const body = neutralizeResultText(clip(text, MAX_MESSAGE));
+    const toWorker = recipient.spawnedBy === sender.id;
+    const body = neutralizeResultText(text);
     try {
       this.agents.sendMessage(recipient.id, toWorker ? body : formatAgentMessage(sender.name, body), { automated: true });
     } catch (err) {
@@ -331,6 +374,87 @@ export class ConsoleService {
     this.journal.event(sender.id, 'message_sent', `Messaged ${recipient.name}`, recipient.id);
     this.journal.event(recipient.id, 'message_received', `Message from ${sender.name}`, sender.id);
     return 'ok';
+  }
+
+  // ---- the self-driving loop: retries and nudges (docs/autonomy-plan.md, T1) ----
+
+  /**
+   * Runs the console's own timed work: delivers refused messages whose guard has lifted, tells a parent about a worker that has
+   * been silent for 10 minutes, and tells an agent to decide a question the user has left unanswered for 10 minutes. The server
+   * calls it every TICK_MS (`startTicking`); tests call it with a fake clock. Each nudge goes out at most once per cause per 10 minutes.
+   */
+  tick(): void {
+    this.retryRefused();
+    for (const n of silentWorkerNudges(this.agents.workersInTurn?.() ?? [], this.now())) this.nudge(n);
+    for (const n of staleRequestNudges(this.store.listInboxItems({ status: 'pending' }), this.now())) this.nudge(n);
+  }
+
+  /** Starts the periodic `tick` (the real server). Idempotent. */
+  startTicking(intervalMs: number = TICK_MS): void {
+    if (this.ticker) return;
+    this.ticker = setInterval(() => {
+      try {
+        this.tick();
+      } catch (err) {
+        this.log(`tick failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }, intervalMs);
+    this.ticker.unref();
+  }
+
+  stopTicking(): void {
+    if (this.ticker) clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  /** ConsoleHooks: a worker's turn ended and `text` went to its parent as the result. An empty report earns the parent a nudge. */
+  onWorkerResult(workerId: string, parentId: string, text: string): void {
+    if (text.trim() !== '') return;
+    const worker = this.routingAgents().find((a) => a.id === workerId);
+    if (!worker) return;
+    this.nudge(noReportNudge({ id: worker.id, name: worker.name, parentId }));
+  }
+
+  /** Writes the `[console]` line unless the same cause was mentioned in the last 10 minutes or the agent is gone or finished. */
+  private nudge(n: Nudge): void {
+    if (!this.agents.hasAgent(n.to) || this.isFinished(n.to)) return;
+    if (!this.nudges.allow(n.key, n.once)) return;
+    if (!this.deliver(n.to, n.text)) return;
+    this.log(`nudge (${n.key}) -> ${n.to}`);
+    this.journal.event(n.to, 'message_received', `Console: ${n.text.replace(/^\[console\] /, '')}`);
+  }
+
+  /**
+   * Each refused message is tried once more when its guard lifts (by time, or a loop block the user's message ended). Delivered:
+   * the sender hears "[console] your message to X was delivered now". Refused again, or the recipient gone: the sender hears that
+   * instead, and the message is dropped (it is the sender's call whether to send it again).
+   */
+  private retryRefused(): void {
+    const due = this.retries.takeDue(this.now(), (m) => m.reason === 'loop' && !this.guard.isBlocked(m.from, m.to));
+    if (due.length === 0) return;
+    const list = this.routingAgents();
+    for (const m of due) {
+      const sender = list.find((a) => a.id === m.from);
+      const recipient = list.find((a) => a.id === m.to);
+      if (!sender) continue;
+      if (!recipient || this.isFinished(recipient.id)) {
+        this.deliver(sender.id, `[console] your waiting message to ${recipient?.name ?? 'that agent'} was not delivered: it has ${recipient ? 'finished' : 'been removed'}.`);
+        continue;
+      }
+      const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
+      if (!verdict.ok) {
+        this.log(`retry still refused (${verdict.reason}): ${sender.name} -> ${recipient.name}`);
+        this.deliver(sender.id, `[console] your waiting message to ${recipient.name} was not delivered: still ${verdict.reason === 'loop' ? 'blocked' : 'rate limited'}. Send it again after ${formatClock(verdict.liftsAt)} if it still matters.`);
+        continue;
+      }
+      const result = this.send(sender, recipient, m.text);
+      if (result !== 'ok') {
+        this.deliver(sender.id, `[console] your waiting message to ${recipient.name} was not delivered: ${result.replace(/^error: /, '')}`);
+        continue;
+      }
+      this.log(`retry delivered: ${sender.name} -> ${recipient.name}`);
+      this.deliver(sender.id, deliveredNowNote(recipient.name, m.text));
+    }
   }
 
   // ---- spawn ----
@@ -347,6 +471,8 @@ export class ConsoleService {
     const model = input.model === undefined || input.model === null || input.model === '' ? DEFAULT_SPAWN_MODEL : input.model;
     if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(SPAWN_MODELS, model)) return `error: model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`;
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
+    const cutOff = this.agents.cutoffRefusal?.();
+    if (cutOff) return cutOff;
     try {
       const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel });
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
@@ -569,6 +695,7 @@ export class ConsoleService {
     if (!delivered) this.store.setDeliveryFailed(id, true);
     const updated = this.store.getInboxItem(id)!;
     this.emit(updated);
+    this.retryRefused(); // a loop block involving this agent just lifted
     return updated;
   }
 
@@ -650,6 +777,7 @@ export class ConsoleService {
     for (const item of this.pendingChatCards(agentId)) {
       if (this.store.resolveInboxItem(item.id, 'accepted', null, this.iso(), REPLIED_IN_CHAT)) this.emit(this.store.getInboxItem(item.id)!);
     }
+    this.retryRefused(); // a loop block involving this agent just lifted
   }
 
   /**
@@ -701,33 +829,23 @@ export class ConsoleService {
     for (const key of [...this.noted.keys()]) if (key.split('|').slice(0, 2).includes(agentId)) this.noted.delete(key);
   }
 
-  /** Returns the reply the sender sees and leaves one quiet note in the inbox history. */
-  private refuse(sender: RoutingAgent, recipient: RoutingAgent, reason: GuardReason): string {
+  /**
+   * A guard refused the message: it is queued for one retry when the guard lifts (a newer message to the same recipient replaces
+   * it), one quiet note goes to the inbox history, and the sender is told why and when, so it does not resend.
+   */
+  private refuse(sender: RoutingAgent, recipient: RoutingAgent, text: string, verdict: Extract<GuardVerdict, { ok: false }>): string {
+    const { reason, liftsAt } = verdict;
+    const replaced = this.retries.put({ from: sender.id, to: recipient.id, text, reason, liftsAt });
     const key = `${sender.id}|${recipient.id}|${reason}`;
     const t = this.now();
     const last = this.noted.get(key);
     if (last === undefined || t - last > 5 * 60_000) {
       this.noted.set(key, t);
-      const text: Record<GuardReason, { title: string; detail: string }> = {
-        rate: {
-          title: `Messages from ${sender.name} were rate limited`,
-          detail: `${sender.name} tried to send more than 6 messages in 5 minutes (last one to ${recipient.name}). It was told "rate limited".`,
-        },
-        loop: {
-          title: `${sender.name} and ${recipient.name} were going back and forth`,
-          detail: `${sender.name} and ${recipient.name} exchanged 3 round trips without you saying anything. Their messages stay blocked until you write to either of them.`,
-        },
-        inbound: {
-          title: `${recipient.name} was receiving too many messages`,
-          detail: `${recipient.name} got 10 messages from other agents in 5 minutes (the last one from ${sender.name}), which can mean a ring of agents answering each other. Further messages to ${recipient.name} are refused until the 5 minutes have passed.`,
-        },
-      };
-      this.systemNote(sender.id, text[reason].title, text[reason].detail);
-      this.log(`loop guard (${reason}): ${sender.name} -> ${recipient.name}`);
+      const note = refusalNote(reason, sender.name, recipient.name, liftsAt);
+      this.systemNote(sender.id, note.title, note.detail);
+      this.log(`loop guard (${reason}): ${sender.name} -> ${recipient.name}, lifts ${formatClock(liftsAt)}`);
     }
-    if (reason === 'loop') return 'blocked: you and that agent have been going back and forth. Stop messaging each other and carry on with your work; this lifts when the user writes to either of you.';
-    if (reason === 'inbound') return 'rate limited: that agent has too many incoming messages right now. Try again in a few minutes.';
-    return 'rate limited';
+    return refusalReply(reason, recipient.name, liftsAt, replaced);
   }
 
   /** Hands a console-written message to the agent. False when it could not be delivered. */
@@ -830,7 +948,7 @@ export class ConsoleService {
   }
 
   private routingAgents(): RoutingAgent[] {
-    return this.agentList().map((a) => ({ id: a.config.id, name: a.config.name, role: a.config.role, reportsTo: a.config.reportsTo }));
+    return this.agentList().map((a) => ({ id: a.config.id, name: a.config.name, role: a.config.role, reportsTo: a.config.reportsTo, spawnedBy: a.config.spawnedBy ?? null }));
   }
 
   private mustAgent(id: string): RoutingAgent {

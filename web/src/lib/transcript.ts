@@ -314,6 +314,8 @@ function statusLabel(status: string, detail: string | undefined): string {
       return 'queued while paused';
     case 'fresh session':
       return 'fresh session · memory cleared';
+    case 'handoff':
+      return detail ? `handoff · ${detail}` : 'handoff';
     case 'compacting':
       return 'compacting context';
     case 'compacted':

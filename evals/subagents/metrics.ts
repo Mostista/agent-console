@@ -1,6 +1,6 @@
 /**
- * The tracked run metrics of docs/evals/metrics.md, groups B-F (plus the two group A figures this module owns: API turns and the
- * context size at the finish; the rest of group A, tokens and cost per turn, lives in tokens.ts). Pure functions over the stored data
+ * The tracked run metrics of docs/evals/metrics.md, groups B-G (plus the two group A figures this module owns: API turns and the
+ * context size at the finish; the rest of group A, tokens and cost per turn, lives in tokens.ts; group G is autonomy.ts). Pure functions over the stored data
  * of a run (`RunData` plus the batch's server.log), so they run live after a run and again over old run folders (`--rescore`).
  *
  * Everything is a plain JSON value: `RunMetrics` is written to `metrics.json` next to `run.json` and into results*.json.
@@ -8,6 +8,7 @@
  * for this run" (no worker, no browser outcome, never finished), never zero.
  */
 import { MAX_RESULT_CHARS, type ToolCallItem, type TranscriptItem } from '@console/shared';
+import { autonomyOf, isAppTask, type AutonomyMetrics } from './autonomy.js';
 import { askSurfaceCounts, askedQuestionList, callStartMs, deliveryOf, distinctQuestions, isWorkCall, requestCalls } from './interaction.js';
 import { DECIDED_MYSELF_RE, FINISH_ACCEPTED as TX_FINISH_ACCEPTED, classifyFinishRefusal, finalText, finishOutcomes, isRefused, isSlipResult, isStaleDecided, isTool, norm, resultOf, staleDecidedInReply, toolCalls } from './tx.js';
 import type { OutcomeCheck, RunData } from './types.js';
@@ -15,9 +16,10 @@ import { lastFooters, scanFollowUps, spawnCallOf, stripResultFooter, workerEnd, 
 
 /**
  * 2: group F gained `depth` (docs/workers-spec.md). 3: group D gained `staleQuestionsDecided`, group F the result-footer figures
- * (`footers`, `workerTokensFooter`). Older stored metrics are computed again from the stored run.
+ * (`footers`, `workerTokensFooter`). 4: group G "autonomy" (`g`, autonomy.ts; docs/autonomy-plan.md T5). Older stored metrics are
+ * computed again from the stored run.
  */
-export const METRICS_VERSION = 3;
+export const METRICS_VERSION = 4;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // shapes
@@ -157,6 +159,12 @@ export interface RunMetrics {
     /** How deep the workers worked (docs/workers-spec.md). Absent in metrics stored before version 2. */
     depth?: WorkerDepth;
   };
+
+  /**
+   * G. Autonomy (docs/autonomy-plan.md T5): interventions the user had to make, requests nobody needed, refused messages, the
+   * console's nudges and the minutes the orchestrator spent parked. Absent in metrics stored before version 4.
+   */
+  g?: AutonomyMetrics;
 }
 
 /** One worker's depth. */
@@ -882,11 +890,6 @@ export function isVerificationCall(c: ToolCallItem): boolean {
   return BROWSER_STEP.test(command) || NODE_STEP.test(command);
 }
 
-/** An app-building scenario: the browser check ran on files in the work folder, or the scenario lists `step:` requirements. */
-function isAppTask(run: RunData): boolean {
-  return run.outcome?.files !== undefined || (run.scenario.requirements ?? []).some((r) => r.startsWith('step:'));
-}
-
 const mean = (xs: readonly number[]): number | null => (xs.length === 0 ? null : round(sum(xs) / xs.length, 2));
 
 function depthOf(run: RunData): WorkerDepth {
@@ -1025,6 +1028,7 @@ export function computeRunMetrics(run: RunData, opts: MetricsOptions = {}): RunM
       stability: stabilityOf(run, opts.serverLog ?? ''),
     },
     f: subagentsOf(run, tokensTotal),
+    g: autonomyOf(run),
   };
 }
 

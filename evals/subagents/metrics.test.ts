@@ -453,8 +453,8 @@ describe('RunMetrics as a whole', () => {
   it('is plain JSON, versioned, and identifies the run', () => {
     const m = metricsOf(designRun());
     expect(JSON.parse(JSON.stringify(m))).toEqual(m);
-    expect(m).toMatchObject({ version: 3, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
-    expect(Object.keys(m).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'model', 'plain', 'scenario', 'version']);
+    expect(m).toMatchObject({ version: 4, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
+    expect(Object.keys(m).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'model', 'plain', 'scenario', 'version']);
     expect(computeRunMetrics(designRun(), { plain: true }).plain).toBe(true);
   });
 
@@ -483,7 +483,7 @@ describe('tables', () => {
     ];
     const prev = [metricRun({}, (m) => (m.b.wallMs = 50_000))];
     const tables = metricSections(runs, prev);
-    expect(tables.map((t) => t.title)).toEqual(['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics']);
+    expect(tables.map((t) => t.title)).toEqual(['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics', 'G. Autonomy']);
     const b = tables[1]!;
     expect(b.header).toEqual(['scenario', 'haiku', 'sonnet']);
     expect(b.body.map((r) => r[0])).toEqual(['bakery', 'dice', 'ALL']);
@@ -547,6 +547,25 @@ describe('scoreboard', () => {
     expect(worstThreeSection([])).toMatch(/Every measured metric meets its target/);
   });
 
+  it('G: the 0-interventions target is held only on app tasks whose brief does not invite the user; refused messages always', () => {
+    const def = (id: string) => METRIC_DEFS.find((d) => d.id === id)!;
+    const asked = metricRun({}, (m) => (m.g!.interventions.total = 1)); // bakery: an app task that says "ask me": invited
+    const team = metricRun({ scenario: 'team' }, (m) => ((m.g!.interventions.total = 1), (m.g!.invited = false), (m.g!.appTask = true)));
+    const answer = metricRun({ scenario: 'control' }, (m) => ((m.g!.interventions.total = 1), (m.g!.invited = false), (m.g!.appTask = false)));
+    const refused = metricRun({}, (m) => (m.g!.refusedMessages.total = 2));
+    const v = violations([asked, team, answer, refused]);
+    expect(v.find((x) => x.def.id === 'interventions')).toMatchObject({ violating: 1, measuredRuns: 1, worstCell: 'team / sonnet (1/1)' });
+    expect(v.find((x) => x.def.id === 'refusedMessages')).toMatchObject({ violating: 1, measuredRuns: 4, target: '0' });
+    expect(aggregateMetric(def('interventions'), [asked, team])).toBe(1);
+    expect(aggregateMetric(def('parked'), [metricRun({}, (m) => (m.g!.parked.minutes = 2.5)), metricRun({}, (m) => (m.g!.parked.minutes = 0.5))])).toBe(1.5);
+    expect(def('parked').fmt(1.5)).toBe('1.5m');
+    // metrics stored before version 4 have no g: not measured
+    expect(aggregateMetric(def('interventions'), [metricRun({}, (m) => delete m.g)])).toBeNull();
+    const g = metricSections([team])[6]!;
+    expect(g.title).toBe('G. Autonomy');
+    expect(g.legend).toMatch(/user interventions .* \/ unnecessary requests .* \/ refused messages .* \(total\) \/ console nudges \(total\) \/ minutes the orchestrator spent parked/);
+  });
+
   it('holds only Sonnet runs to the Sonnet cost target and skips runs without tokens.json', () => {
     const tokens = { usd: 0.4, apiTurns: 5, cacheReadShare: 0.95, outputTokens: 1, tinyShare: 0, cacheBreaks: 0 };
     const runs = [metricRun({ tokens }), metricRun({ tokens: { ...tokens, usd: 0.05 } }), metricRun({ orchestrator: 'claude-haiku-5-5', tokens }), metricRun()];
@@ -560,8 +579,8 @@ describe('scoreboard', () => {
     expect(text).toMatch(/^# Eval scoreboard/);
     expect(text).toMatch(/2 run\(s\) with metrics, 1 without/);
     expect(text).toMatch(/server\.log error lines: 20261031-2 2/);
-    for (const g of ['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics']) expect(text).toContain(`### ${g}`);
-    expect(text.indexOf('## Worst three vs target')).toBeGreaterThan(text.indexOf('### F. Subagent economics'));
+    for (const g of ['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics', 'G. Autonomy']) expect(text).toContain(`### ${g}`);
+    expect(text.indexOf('## Worst three vs target')).toBeGreaterThan(text.indexOf('### G. Autonomy'));
     expect(text.trimEnd().split('\n').at(-1)).toMatch(/^\| [1-3] \|/);
   });
 });
@@ -613,7 +632,8 @@ describe('stored runs', () => {
     const root = batch();
     const { resultsFile } = rescoreAndWrite(root);
     const written = JSON.parse(fs.readFileSync(path.join(root, 'bakery', 'sonnet-1', 'metrics.json'), 'utf8')) as RunMetrics;
-    expect(written).toMatchObject({ version: 3, scenario: 'bakery', model: 'claude-sonnet-5-5' });
+    expect(written).toMatchObject({ version: 4, scenario: 'bakery', model: 'claude-sonnet-5-5' });
+    expect(written.g).toMatchObject({ interventions: { total: 1 }, invited: true });
     expect(written.c.requirements.total).toBe(6);
     const results = JSON.parse(fs.readFileSync(resultsFile, 'utf8')) as { runs: RunResult[] };
     expect(results.runs[0]?.runMetrics).toEqual(written);

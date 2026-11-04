@@ -1,8 +1,15 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does).
+// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
+// The console's handoff ask ("[console] ... handoff_note ..." / "... handoff note ...") takes 300 ms, so a test can save a note before the turn ends.
+// Context: every turn reports about 1.2k + 100 per turn (cache_read grows with the turn count), so a threshold of 1000 is past from the first turn.
+import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
@@ -41,6 +48,8 @@ async function handle(text, content = text) {
   out({ type: 'system', subtype: 'init', session_id: sessionId, model, cwd: process.cwd(), tools: [] });
   out({ type: 'user', message: { role: 'user', content }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
   if (text === 'slow' || text === 'hookstop') await sleep(400);
+  // The console's handoff ask: a short pause gives a test time to save a note with handoff_note (a console agent) before the turn ends.
+  if (text.startsWith('[console]') && /handoff[ _]note/.test(text)) await sleep(300);
   let replyText = text;
   if (text === 'merge') {
     // Event-driven, not timed: the turn stays open until a message arrives (10 s safety net), so a slow test machine
@@ -89,11 +98,12 @@ async function handle(text, content = text) {
     return;
   }
 
-  if (text === 'bash') {
+  if (text === 'bash' || text === 'busy') {
     const toolId = `toolu_${uid()}`;
     out({ type: 'assistant', message: { id: mid + 'a', model, role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'node -v' } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
     await sleep(20);
     out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'v24.0.0', is_error: false }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    if (text === 'busy') return new Promise(() => {}); // mid-turn for good: a silent worker
   }
 
   if (text === 'fail') {
@@ -123,11 +133,18 @@ async function handle(text, content = text) {
     out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } }, parent_tool_use_id: null });
   }
   out({ type: 'assistant', message: { id: mid, model, role: 'assistant', content: [{ type: 'text', text: reply }], usage: usage(text === 'bash' ? 50 : 0) }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
-  out({
-    type: 'rate_limit_event',
-    rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.05, resetsAt: 1793302200 }, seven_day: { utilization: 0.4, resetsAt: 1793793600 } } },
-    session_id: sessionId,
-  });
+  if (text.startsWith('fixture ')) {
+    // A recorded event in place of the usual rate_limit_event, verbatim (the parser does not care about its session id).
+    for (const line of fs.readFileSync(path.join(FIXTURES, text.slice('fixture '.length).trim()), 'utf8').split('\n')) {
+      if (line.trim()) process.stdout.write(line + '\n');
+    }
+  } else {
+    out({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.05, resetsAt: 1793302200 }, seven_day: { utilization: 0.4, resetsAt: 1793793600 } } },
+      session_id: sessionId,
+    });
+  }
   tokens += 1104 + ctxBase;
   cost += 0.01;
   out({

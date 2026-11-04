@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { AgentMessageRecord, AgentSummary, TimelineEvent } from '@console/shared';
+import type { AgentMessageRecord, AgentSummary, GenerationInfo, TimelineEvent } from '@console/shared';
 import type { AgentManager } from '../agent/manager.js';
 import { badRequest } from '../errors.js';
 import { parseMessagesQuery, parseTimelineQuery } from '../validate.js';
@@ -43,4 +43,9 @@ export async function registerGraphRoutes(app: FastifyInstance, deps: GraphRoute
     const { limit } = parseTimelineQuery(req.query);
     return { events: manager.timeline(req.params.id, limit) };
   });
+
+  // The handoff chain behind the gen pill (contract: GenerationInfo in shared/src/graph.ts), oldest first.
+  app.get<{ Params: { id: string } }>('/api/agents/:id/generations', async (req): Promise<{ generations: GenerationInfo[] }> => ({
+    generations: manager.generations(req.params.id),
+  }));
 }

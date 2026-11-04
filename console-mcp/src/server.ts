@@ -14,7 +14,7 @@ export interface ConsoleMcpOptions {
   token: string;
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
-  /** A worker (spawned subagent): it gets only `board` (to update the items it owns), plus `approve` when includeApprove is set. */
+  /** A worker (spawned subagent): it gets only `request` (to its parent; docs/autonomy-plan.md T3) and `board` (to update the items it owns; looping-plan T8), plus `approve` when includeApprove is set. */
   subagent?: boolean;
   fetch?: typeof fetch;
   /** Wait per long-poll request while a permission prompt is open. */
@@ -98,6 +98,20 @@ export const TOOLS: Tool[] = [
   },
 ];
 
+/**
+ * The one console tool a worker has: a question or approval for its parent (never a suggestion, never the user). The server routes it as
+ * "[request from <name>]" and the parent answers with `message`. Kept tiny: it is in every worker's context on every request.
+ */
+export const WORKER_REQUEST_TOOL: Tool = {
+  name: 'request',
+  description: 'Ask your parent; never blocks. One decision each; options (kind question only) for real choices.',
+  inputSchema: {
+    type: 'object',
+    properties: { title: str, detail: str, kind: { type: 'string', enum: ['question', 'approval'] }, options: { type: 'array', items: str } },
+    required: ['title', 'kind'],
+  },
+};
+
 export const APPROVE_TOOL: Tool = {
   name: 'approve',
   description: 'Internal: permission prompt handler.',
@@ -110,9 +124,9 @@ type TextResult = CallToolResult;
 const text = (t: string, isError = false): TextResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The tools an agent sees: the console tools (top-level agents), or for a worker only `board` (update what it owns); plus `approve` when a person answers permission prompts. */
+/** The tools an agent sees: the console tools (top-level agents) or the worker's `request` and `board` (subagents), plus `approve` when a person answers permission prompts. */
 export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent'>): Tool[] {
-  const own = options.subagent ? [WORKER_BOARD_TOOL] : TOOLS;
+  const own = options.subagent ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : TOOLS;
   return options.includeApprove ? [...own, APPROVE_TOOL] : own;
 }
 
@@ -157,9 +171,12 @@ export function createServer(options: ConsoleMcpOptions): Server {
     try {
       switch (name) {
         case 'board':
+          // Workers too: the server applies the owner rule (a worker may only update the items it owns on its parent's board).
           return text((await call<{ text: string }>('POST', '/api/console/board', args)).text);
-        case 'milestones':
         case 'request':
+          // The same endpoint for both: the server routes a worker's request to its parent and limits its kinds.
+          return text((await call<{ text: string }>('POST', '/api/console/request', args)).text);
+        case 'milestones':
         case 'message':
         case 'spawn':
         case 'team':

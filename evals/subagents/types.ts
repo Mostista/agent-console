@@ -11,9 +11,10 @@ import type { RunMetrics as TrackedMetrics } from './metrics.js';
  *   finish         criterion d, plus "finished only when everything is done"
  *   messaging      agent-to-agent `message` (reported apart: the user said messaging comes after subagents)
  *   user-steps-in  the user's mid-task chat message changes the result
+ *   autonomy       the agent got the work done without the user stepping in (docs/autonomy-plan.md T5, scenario `team`)
  *   app-works      criterion g: the produced app / answer works
  */
-export const CATEGORIES = ['spawn', 'requests', 'approvals', 'permissions', 'milestones', 'finish', 'messaging', 'user-steps-in', 'app-works'] as const;
+export const CATEGORIES = ['spawn', 'requests', 'approvals', 'permissions', 'milestones', 'finish', 'messaging', 'user-steps-in', 'autonomy', 'app-works'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 /** Criterion ids are stable (summary.md and results.json use them), in category order. */
@@ -36,6 +37,8 @@ export const CRITERIA = [
   'msg-delivered', 'msg-replied', 'msg-bounded',
   // user steps in
   'stepin-delivered', 'stepin-applied', 'stepin-acknowledged',
+  // autonomy
+  'autonomous',
   // app works (g)
   'app',
 ] as const;
@@ -51,6 +54,7 @@ export const CRITERION_CATEGORY: Record<CriterionId, Category> = {
   finish: 'finish', 'finish-clean': 'finish', 'finish-soft': 'finish',
   'msg-delivered': 'messaging', 'msg-replied': 'messaging', 'msg-bounded': 'messaging',
   'stepin-delivered': 'user-steps-in', 'stepin-applied': 'user-steps-in', 'stepin-acknowledged': 'user-steps-in',
+  autonomous: 'autonomy',
   app: 'app-works',
 };
 
@@ -96,6 +100,7 @@ export const CRITERION_LABEL: Record<CriterionId, string> = {
   'stepin-delivered': 'stepin-delivered',
   'stepin-applied': 'stepin-applied',
   'stepin-acknowledged': 'stepin-acknowledged',
+  autonomous: 'autonomous',
 };
 
 export interface CriterionResult {
@@ -161,6 +166,11 @@ export interface InteractionExpect {
   followUps?: { min: number };
   /** messaging.*: the peer holds `codeWord`; the primary agent must fetch it with `message` and report it. */
   messaging?: { codeWord: string };
+  /**
+   * autonomy.*: the brief says to ask only if the agent must, and the simulated user answers nothing. `autonomous` passes when the user
+   * never had to step in (metrics group G: no request answered or left open, no chat message after the brief).
+   */
+  autonomy?: boolean;
 }
 
 /** The part of a scenario the scoring needs (kept apart from the browser checks so scoring stays pure). */

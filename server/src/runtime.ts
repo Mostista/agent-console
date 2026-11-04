@@ -31,6 +31,8 @@ export interface RuntimeOptions {
    */
   finishClosingLine?: boolean;
   log?: (message: string) => void;
+  /** The clock the manager and the console service share (tests: a fake one). Default Date.now. */
+  now?: () => number;
 }
 
 export interface Runtime {
@@ -74,8 +76,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     mcpServer: options.plainAgents ? undefined : (options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`)),
     plainAgents: options.plainAgents,
     log: options.log,
+    now: options.now,
   });
-  const consoleService = new ConsoleService({ store, agents: manager, broadcast: (m) => hub.broadcast(m), log: options.log });
+  const consoleService = new ConsoleService({ store, agents: manager, broadcast: (m) => hub.broadcast(m), log: options.log, now: options.now });
   manager.attachConsole(consoleService);
   return { store, hub, manager, console: consoleService, sprites };
 }
