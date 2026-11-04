@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does).
+// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does).
 import readline from 'node:readline';
 
 const argv = process.argv.slice(2);
@@ -89,11 +89,12 @@ async function handle(text, content = text) {
     return;
   }
 
-  if (text === 'bash') {
+  if (text === 'bash' || text === 'busy') {
     const toolId = `toolu_${uid()}`;
     out({ type: 'assistant', message: { id: mid + 'a', model, role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'node -v' } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
     await sleep(20);
     out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'v24.0.0', is_error: false }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    if (text === 'busy') return new Promise(() => {}); // mid-turn for good: a silent worker
   }
 
   if (text === 'fail') {

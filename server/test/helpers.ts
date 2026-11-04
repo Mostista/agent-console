@@ -16,7 +16,7 @@ export interface TestRuntime extends Runtime {
 }
 
 /** A runtime wired to the fake CLI (test/fake-claude.mjs), an in-memory database and a temp data dir. */
-export function makeRuntime(options: { dbFile?: string; dataDir?: string; partialMessages?: boolean; plainAgents?: boolean; finishClosingLine?: boolean } = {}): TestRuntime {
+export function makeRuntime(options: { dbFile?: string; dataDir?: string; partialMessages?: boolean; plainAgents?: boolean; finishClosingLine?: boolean; now?: () => number } = {}): TestRuntime {
   const dataDir = options.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'console-rt-'));
   const runtime = createRuntime({
     dataDir,
@@ -27,6 +27,7 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
     partialMessages: options.partialMessages,
     plainAgents: options.plainAgents,
     finishClosingLine: options.finishClosingLine,
+    now: options.now,
   });
   const messages: ServerMessage[] = [];
   runtime.hub.add({ readyState: 1, send: (d) => messages.push(JSON.parse(d) as ServerMessage) });

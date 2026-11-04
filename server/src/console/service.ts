@@ -24,10 +24,23 @@ import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } fro
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
-import { LoopGuard, type GuardReason } from './guard.js';
+import { LoopGuard, type GuardVerdict } from './guard.js';
 import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompts } from './bypass.js';
 import { applyMilestones, milestoneProgress, type MilestoneInput } from './milestones.js';
-import { findRecipient, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
+import {
+  NudgeLog,
+  RetryQueue,
+  deliveredNowNote,
+  formatClock,
+  noReportNudge,
+  refusalNote,
+  refusalReply,
+  silentWorkerNudges,
+  staleRequestNudges,
+  type Nudge,
+  type WorkerTurn,
+} from './nudges.js';
+import { findRecipient, isFamily, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
 
 /** How a message reaches an agent. `automated` marks everything the console or another agent writes (not the user's own chat). */
 export interface DeliveryOptions {
@@ -52,6 +65,8 @@ export interface ConsoleAgents {
   runningSubagents?(parentId: string): string[];
   /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
   teamOf?(parentId: string): TeamEntry[];
+  /** Every worker whose process is mid-turn (on its task or a follow-up), with when that turn's message was sent and the tool calls since; for the silent-worker nudge. */
+  workersInTurn?(): WorkerTurn[];
   /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
   retireWorkers?(parentId: string): Promise<string[]>;
   /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
@@ -96,6 +111,8 @@ export const MAX_OPEN_REQUESTS = 5;
 export const HELLO_RESOLVED_ITEMS = 50;
 /** How long a given answer to a permission prompt is kept, so a retried long-poll gets the same decision. */
 export const DECISION_KEEP_MS = 10 * 60_000;
+/** How often the server runs `tick` (retries of refused messages, nudges). */
+export const TICK_MS = 30_000;
 
 interface Waiter {
   agentId: string;
@@ -166,6 +183,10 @@ export class ConsoleService {
   private readonly waiters = new Map<string, Waiter>();
   /** Rate-limit notes already logged, so a runaway loop writes one note, not hundreds. */
   private readonly noted = new Map<string, number>();
+  /** Messages a guard refused, delivered by the console itself once the guard lifts (one retry each). */
+  private readonly retries = new RetryQueue();
+  private readonly nudges: NudgeLog;
+  private ticker: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ConsoleServiceOptions) {
     this.store = options.store;
@@ -174,6 +195,7 @@ export class ConsoleService {
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => undefined);
     this.guard = options.guard ?? new LoopGuard(this.now);
+    this.nudges = new NudgeLog(this.now);
     this.journal = options.journal ?? new Journal(this.store, this.broadcast, this.now);
     // Permission prompts waited on a process that died with the previous server.
     this.store.expirePendingBlocking(this.iso());
@@ -246,9 +268,8 @@ export class ConsoleService {
     // An orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
     const route = routeRequest(sender, this.routingAgents().filter((a) => !this.isFinished(a.id)));
     if (route.to === 'orchestrator') {
+      // A worker asking its own orchestrator is family: the guard never refuses it (nothing to check).
       const boss = route.orchestrator;
-      const verdict = this.guard.attempt(sender.id, boss.id);
-      if (!verdict.ok) return this.refuse(sender, boss, verdict.reason);
       // The orchestrator reads the choices as part of the request text.
       if (options) detail = `${detail ? `${detail}\n` : ''}Options: ${options.join(' / ')}`;
       this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
@@ -297,11 +318,17 @@ export class ConsoleService {
     const denied = messageDenial(sender, recipient, this.agents.messagePolicy?.() ?? 'anyone', list);
     if (denied) return denied;
     if (this.isFinished(recipient.id)) return `error: ${recipient.name} has finished`;
-    const verdict = this.guard.attempt(sender.id, recipient.id);
-    if (!verdict.ok) return this.refuse(sender, recipient, verdict.reason);
+    const body = clip(text, MAX_MESSAGE);
+    const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
+    if (!verdict.ok) return this.refuse(sender, recipient, body, verdict);
+    return this.send(sender, recipient, body);
+  }
+
+  /** Hands an agent's message to the recipient and logs it. Returns what the sender sees: 'ok' or a short error. */
+  private send(sender: RoutingAgent, recipient: RoutingAgent, text: string): string {
     // A parent's follow-up to its own worker is a plain user message (more work on the same task); everything else carries the sender's name.
-    const toWorker = this.agentList().some((a) => a.config.id === recipient.id && a.config.spawnedBy === sender.id);
-    const body = neutralizeResultText(clip(text, MAX_MESSAGE));
+    const toWorker = recipient.spawnedBy === sender.id;
+    const body = neutralizeResultText(text);
     try {
       this.agents.sendMessage(recipient.id, toWorker ? body : formatAgentMessage(sender.name, body), { automated: true });
     } catch (err) {
@@ -311,6 +338,87 @@ export class ConsoleService {
     this.journal.event(sender.id, 'message_sent', `Messaged ${recipient.name}`, recipient.id);
     this.journal.event(recipient.id, 'message_received', `Message from ${sender.name}`, sender.id);
     return 'ok';
+  }
+
+  // ---- the self-driving loop: retries and nudges (docs/autonomy-plan.md, T1) ----
+
+  /**
+   * Runs the console's own timed work: delivers refused messages whose guard has lifted, tells a parent about a worker that has
+   * been silent for 10 minutes, and tells an agent to decide a question the user has left unanswered for 10 minutes. The server
+   * calls it every TICK_MS (`startTicking`); tests call it with a fake clock. Each nudge goes out at most once per cause per 10 minutes.
+   */
+  tick(): void {
+    this.retryRefused();
+    for (const n of silentWorkerNudges(this.agents.workersInTurn?.() ?? [], this.now())) this.nudge(n);
+    for (const n of staleRequestNudges(this.store.listInboxItems({ status: 'pending' }), this.now())) this.nudge(n);
+  }
+
+  /** Starts the periodic `tick` (the real server). Idempotent. */
+  startTicking(intervalMs: number = TICK_MS): void {
+    if (this.ticker) return;
+    this.ticker = setInterval(() => {
+      try {
+        this.tick();
+      } catch (err) {
+        this.log(`tick failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }, intervalMs);
+    this.ticker.unref();
+  }
+
+  stopTicking(): void {
+    if (this.ticker) clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  /** ConsoleHooks: a worker's turn ended and `text` went to its parent as the result. An empty report earns the parent a nudge. */
+  onWorkerResult(workerId: string, parentId: string, text: string): void {
+    if (text.trim() !== '') return;
+    const worker = this.routingAgents().find((a) => a.id === workerId);
+    if (!worker) return;
+    this.nudge(noReportNudge({ id: worker.id, name: worker.name, parentId }));
+  }
+
+  /** Writes the `[console]` line unless the same cause was mentioned in the last 10 minutes or the agent is gone or finished. */
+  private nudge(n: Nudge): void {
+    if (!this.agents.hasAgent(n.to) || this.isFinished(n.to)) return;
+    if (!this.nudges.allow(n.key, n.once)) return;
+    if (!this.deliver(n.to, n.text)) return;
+    this.log(`nudge (${n.key}) -> ${n.to}`);
+    this.journal.event(n.to, 'message_received', `Console: ${n.text.replace(/^\[console\] /, '')}`);
+  }
+
+  /**
+   * Each refused message is tried once more when its guard lifts (by time, or a loop block the user's message ended). Delivered:
+   * the sender hears "[console] your message to X was delivered now". Refused again, or the recipient gone: the sender hears that
+   * instead, and the message is dropped (it is the sender's call whether to send it again).
+   */
+  private retryRefused(): void {
+    const due = this.retries.takeDue(this.now(), (m) => m.reason === 'loop' && !this.guard.isBlocked(m.from, m.to));
+    if (due.length === 0) return;
+    const list = this.routingAgents();
+    for (const m of due) {
+      const sender = list.find((a) => a.id === m.from);
+      const recipient = list.find((a) => a.id === m.to);
+      if (!sender) continue;
+      if (!recipient || this.isFinished(recipient.id)) {
+        this.deliver(sender.id, `[console] your waiting message to ${recipient?.name ?? 'that agent'} was not delivered: it has ${recipient ? 'finished' : 'been removed'}.`);
+        continue;
+      }
+      const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
+      if (!verdict.ok) {
+        this.log(`retry still refused (${verdict.reason}): ${sender.name} -> ${recipient.name}`);
+        this.deliver(sender.id, `[console] your waiting message to ${recipient.name} was not delivered: still ${verdict.reason === 'loop' ? 'blocked' : 'rate limited'}. Send it again after ${formatClock(verdict.liftsAt)} if it still matters.`);
+        continue;
+      }
+      const result = this.send(sender, recipient, m.text);
+      if (result !== 'ok') {
+        this.deliver(sender.id, `[console] your waiting message to ${recipient.name} was not delivered: ${result.replace(/^error: /, '')}`);
+        continue;
+      }
+      this.log(`retry delivered: ${sender.name} -> ${recipient.name}`);
+      this.deliver(sender.id, deliveredNowNote(recipient.name, m.text));
+    }
   }
 
   // ---- spawn ----
@@ -544,6 +652,7 @@ export class ConsoleService {
     if (!delivered) this.store.setDeliveryFailed(id, true);
     const updated = this.store.getInboxItem(id)!;
     this.emit(updated);
+    this.retryRefused(); // a loop block involving this agent just lifted
     return updated;
   }
 
@@ -625,6 +734,7 @@ export class ConsoleService {
     for (const item of this.pendingChatCards(agentId)) {
       if (this.store.resolveInboxItem(item.id, 'accepted', null, this.iso(), REPLIED_IN_CHAT)) this.emit(this.store.getInboxItem(item.id)!);
     }
+    this.retryRefused(); // a loop block involving this agent just lifted
   }
 
   /**
@@ -676,33 +786,23 @@ export class ConsoleService {
     for (const key of [...this.noted.keys()]) if (key.split('|').slice(0, 2).includes(agentId)) this.noted.delete(key);
   }
 
-  /** Returns the reply the sender sees and leaves one quiet note in the inbox history. */
-  private refuse(sender: RoutingAgent, recipient: RoutingAgent, reason: GuardReason): string {
+  /**
+   * A guard refused the message: it is queued for one retry when the guard lifts (a newer message to the same recipient replaces
+   * it), one quiet note goes to the inbox history, and the sender is told why and when, so it does not resend.
+   */
+  private refuse(sender: RoutingAgent, recipient: RoutingAgent, text: string, verdict: Extract<GuardVerdict, { ok: false }>): string {
+    const { reason, liftsAt } = verdict;
+    const replaced = this.retries.put({ from: sender.id, to: recipient.id, text, reason, liftsAt });
     const key = `${sender.id}|${recipient.id}|${reason}`;
     const t = this.now();
     const last = this.noted.get(key);
     if (last === undefined || t - last > 5 * 60_000) {
       this.noted.set(key, t);
-      const text: Record<GuardReason, { title: string; detail: string }> = {
-        rate: {
-          title: `Messages from ${sender.name} were rate limited`,
-          detail: `${sender.name} tried to send more than 6 messages in 5 minutes (last one to ${recipient.name}). It was told "rate limited".`,
-        },
-        loop: {
-          title: `${sender.name} and ${recipient.name} were going back and forth`,
-          detail: `${sender.name} and ${recipient.name} exchanged 3 round trips without you saying anything. Their messages stay blocked until you write to either of them.`,
-        },
-        inbound: {
-          title: `${recipient.name} was receiving too many messages`,
-          detail: `${recipient.name} got 10 messages from other agents in 5 minutes (the last one from ${sender.name}), which can mean a ring of agents answering each other. Further messages to ${recipient.name} are refused until the 5 minutes have passed.`,
-        },
-      };
-      this.systemNote(sender.id, text[reason].title, text[reason].detail);
-      this.log(`loop guard (${reason}): ${sender.name} -> ${recipient.name}`);
+      const note = refusalNote(reason, sender.name, recipient.name, liftsAt);
+      this.systemNote(sender.id, note.title, note.detail);
+      this.log(`loop guard (${reason}): ${sender.name} -> ${recipient.name}, lifts ${formatClock(liftsAt)}`);
     }
-    if (reason === 'loop') return 'blocked: you and that agent have been going back and forth. Stop messaging each other and carry on with your work; this lifts when the user writes to either of you.';
-    if (reason === 'inbound') return 'rate limited: that agent has too many incoming messages right now. Try again in a few minutes.';
-    return 'rate limited';
+    return refusalReply(reason, recipient.name, liftsAt, replaced);
   }
 
   /** Hands a console-written message to the agent. False when it could not be delivered. */
@@ -808,7 +908,7 @@ export class ConsoleService {
   }
 
   private routingAgents(): RoutingAgent[] {
-    return this.agentList().map((a) => ({ id: a.config.id, name: a.config.name, role: a.config.role, reportsTo: a.config.reportsTo }));
+    return this.agentList().map((a) => ({ id: a.config.id, name: a.config.name, role: a.config.role, reportsTo: a.config.reportsTo, spawnedBy: a.config.spawnedBy ?? null }));
   }
 
   private mustAgent(id: string): RoutingAgent {
