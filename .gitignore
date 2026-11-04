@@ -9,3 +9,6 @@ data/
 .claude/
 
 evals/.runs/
+
+# e2e screenshots (removed from the repo on 2026-11-04; git history keeps the old ones)
+docs/screens/
