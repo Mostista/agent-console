@@ -1,7 +1,7 @@
 export const GUARD_WINDOW_MS = 5 * 60_000;
-export const MAX_MESSAGES_PER_WINDOW = 6;
+const MAX_MESSAGES_PER_WINDOW = 6;
 /** One back-and-forth is a message and its reply. */
-export const MAX_BACK_AND_FORTHS = 3;
+const MAX_BACK_AND_FORTHS = 3;
 /** Agent messages one agent may receive in any 5 minutes, from all senders together (catches rings: A to B to C to A). */
 export const MAX_INCOMING_PER_WINDOW = 10;
 

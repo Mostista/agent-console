@@ -10,7 +10,7 @@ import { finishNeedsConfirm, finishedAgents, isFinished } from './shelfLogic';
 const errText = (e: unknown): string => (e instanceof ApiRequestError || e instanceof Error ? e.message : String(e));
 
 /** How long the status bubble stays after the reply arrived. */
-export const POP_MS = 14_000;
+const POP_MS = 14_000;
 const popTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 const store = () => useStore.getState();
@@ -114,7 +114,7 @@ export const menuActions: MenuActions = {
 };
 
 /** Server-side copy of an agent, placed next to the original on the graph. */
-export async function duplicateAgent(id: string): Promise<void> {
+async function duplicateAgent(id: string): Promise<void> {
   try {
     const copy = await api.duplicate(id);
     store().handleMessage({ type: 'agent.updated', agent: copy });
@@ -154,7 +154,7 @@ export function resumeOne(id: string): void {
 // ---- finishing, reviving and the Completed shelf ----
 
 /** "Mark as finished": idle agents finish at once, working ones ask first ("Stop its current work and finish?"). */
-export function requestFinish(ids: readonly string[]): void {
+function requestFinish(ids: readonly string[]): void {
   const picked = ids.map((id) => store().agents[id]).filter((a) => a !== undefined && !isFinished(a));
   if (picked.length === 0) return;
   if (picked.some((a) => a !== undefined && finishNeedsConfirm(a))) {
@@ -212,7 +212,7 @@ export async function reviveAgent(id: string): Promise<void> {
 }
 
 /** Removes finished agents from the shelf (their history stays saved on the server). */
-export async function removeFinished(ids: readonly string[]): Promise<void> {
+async function removeFinished(ids: readonly string[]): Promise<void> {
   const results = await runBatch(ids, { action: 'delete' }, 'Removing');
   for (const r of results) if (r.ok) store().handleMessage({ type: 'agent.removed', agentId: r.id });
 }

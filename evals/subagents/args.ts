@@ -5,7 +5,7 @@ import { SCENARIOS, scenarioById, scenariosInCategories } from './registry.js';
 import { CATEGORIES, type Category } from './types.js';
 
 /** The orchestrator models the eval accepts; short names map to explicit ids (never aliases). */
-export const ORCHESTRATOR_ALIASES: Record<string, string> = {
+const ORCHESTRATOR_ALIASES: Record<string, string> = {
   haiku: 'claude-haiku-5-5',
   sonnet: 'claude-sonnet-5-5',
   opus: 'claude-opus-5-5',

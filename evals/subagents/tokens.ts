@@ -40,7 +40,7 @@ export const inputSide = (u: Usage): number => u.input + u.cacheWrite + u.cacheR
  * exactly in the early folders and runs about 1.5x higher in a few later ones, so per-agent costs are always scaled to the CLI's
  * total, see `accountAgent`). Used only to split an agent's CLI cost over its API calls.
  */
-export const LIST_PRICES: Record<string, Usage> = {
+const LIST_PRICES: Record<string, Usage> = {
   'claude-haiku-5-5': { input: 5, cacheWrite: 10, cacheRead: 0.5, output: 25 },
   'claude-sonnet-5-5': { input: 2, cacheWrite: 4, cacheRead: 0.2, output: 10 },
   'claude-opus-5-5': { input: 4, cacheWrite: 8, cacheRead: 0.2, output: 20 },
@@ -54,14 +54,14 @@ export function listUsd(model: string, u: Usage): number {
 
 // ---------------------------------------------------------------------------------------------------------------- log parsing
 
-export interface LogToolUse {
+interface LogToolUse {
   id: string;
   name: string;
   input: unknown;
 }
 
 /** One API call (one assistant message id). */
-export interface LogTurn {
+interface LogTurn {
   index: number;
   messageId: string;
   ts: string | null;
@@ -89,7 +89,7 @@ export interface LogReply {
 export type MessageKind = 'console' | 'result' | 'message' | 'user';
 
 /** A user-role text message: the prompt, the user's chat, or something the console injected. */
-export interface LogMessage {
+interface LogMessage {
   kind: MessageKind;
   chars: number;
   head: string;
@@ -99,7 +99,7 @@ export interface LogMessage {
   beforeTurn: number;
 }
 
-export interface LogResult {
+interface LogResult {
   usage: Usage;
   costUsd: number | null;
   numTurns: number | null;
@@ -256,7 +256,7 @@ export interface Bucket {
   usage: Usage;
   usd: number;
 }
-export const emptyBucket = (): Bucket => ({ turns: 0, usage: zeroUsage(), usd: 0 });
+const emptyBucket = (): Bucket => ({ turns: 0, usage: zeroUsage(), usd: 0 });
 function addTurn(b: Bucket, usage: Usage, usd: number): void {
   b.turns++;
   b.usage = addUsage(b.usage, usage);
@@ -276,7 +276,7 @@ export const CONSOLE_TOOL_NAMES = ['milestones', 'request', 'finish', 'spawn', '
  * input again and again while it waits, and every poll is a console-only call (group A "console-only" bucket) by design. Neither an
  * `error:` reply nor a repeat of the same call makes it a refused-finish / console-error / resent call.
  */
-export const NEVER_WASTE_TOOLS: readonly string[] = ['team'];
+const NEVER_WASTE_TOOLS: readonly string[] = ['team'];
 const neverWaste = (toolName: string): boolean => NEVER_WASTE_TOOLS.includes(consoleToolOf(toolName) ?? '');
 
 export function consoleToolOf(name: string): string | null {
@@ -284,7 +284,7 @@ export function consoleToolOf(name: string): string | null {
   return m ? (m[1] as string) : null;
 }
 
-export interface ConsoleToolStats {
+interface ConsoleToolStats {
   calls: number;
   /** API calls (turns) that contained at least one call of this tool, counted once each. */
   turns: number;
@@ -303,7 +303,7 @@ export interface ConsoleToolStats {
 }
 const emptyTool = (): ConsoleToolStats => ({ calls: 0, turns: 0, soloTurns: 0, turnBucket: emptyBucket(), soloBucket: emptyBucket(), inputChars: 0, replyChars: 0, errors: 0, carriedReadTokens: 0 });
 
-export interface NoticeStats {
+interface NoticeStats {
   count: number;
   chars: number;
   maxChars: number;
@@ -314,11 +314,11 @@ export interface NoticeStats {
 }
 const emptyNotice = (): NoticeStats => ({ count: 0, chars: 0, maxChars: 0, capped: 0, carriedReadTokens: 0 });
 
-export type TinyKind = 'closing' | 'waiting' | 'other';
+type TinyKind = 'closing' | 'waiting' | 'other';
 export type WasteKind = 'refusedFinish' | 'consoleError' | 'slip' | 'resent';
 
 /** (The buckets here hold the calls' own billed usage and USD, as the API reports it: the write belongs to the call that paid it.) */
-export interface CacheBreakStats {
+interface CacheBreakStats {
   /** Calls after the first of a session that wrote more than 2,000 tokens to the cache. */
   bigWrites: Bucket;
   /** ... by what most likely filled the write: the previous call's own output, a tool result, an injected message, or none of them. */
@@ -382,8 +382,8 @@ export interface AgentMeta {
   turnEndUsage?: Usage | null;
 }
 
-export const TINY_OUTPUT_TOKENS = 150;
-export const BIG_CACHE_WRITE = 2000;
+const TINY_OUTPUT_TOKENS = 150;
+const BIG_CACHE_WRITE = 2000;
 const CHARS_PER_TOKEN = 4;
 
 function emptyAccount(meta: AgentMeta, source: AgentAccount['source']): AgentAccount {

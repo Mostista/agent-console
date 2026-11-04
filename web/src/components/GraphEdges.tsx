@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getBezierPath, Position, type Edge, type EdgeProps } from '@xyflow/react';
 import { useGraph, type EdgeTalk } from '../state/graphStore';
 
-export interface LinkData extends Record<string, unknown> {
+interface LinkData extends Record<string, unknown> {
   /** 'reports': the permanent reports-to line. 'temp': a curved line that exists only while two unlinked agents talk. */
   kind: 'reports' | 'temp';
   /** The two agents whose messages this line shows (clicking it lists them). Null: not a pair of agents (a collapsed team's stack). */

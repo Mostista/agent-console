@@ -12,12 +12,12 @@ export const TALK_FADE_MS = 900;
 const MAX_PULSES = 5;
 const COLLAPSED_KEY = 'console.graph.collapsed';
 
-export interface Pulse {
+interface Pulse {
   id: string;
   from: string;
 }
 
-export interface Talk {
+interface Talk {
   /** Sorted pair key. */
   key: string;
   a: string;

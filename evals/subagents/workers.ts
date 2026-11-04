@@ -43,7 +43,7 @@ const COUNT = '(\\d[\\d.,]*)\\s*([kKmM]?)';
 const FOOTER_RE = new RegExp(`(?:^|\\n)[ \\t]*\\(([^\\n]+?): ${COUNT} tokens?, ${COUNT} context, (\\d+) turns?(?:\\(s\\))?\\)[ \\t]*$`);
 
 /** "82k" is 82000, "1.2m" 1200000, "950" 950, "1,234" 1234. */
-export function parseCount(num: string, suffix: string): number {
+function parseCount(num: string, suffix: string): number {
   const n = Number(num.replace(/,/g, ''));
   if (!Number.isFinite(n)) return 0;
   const f = suffix.toLowerCase() === 'm' ? 1_000_000 : suffix.toLowerCase() === 'k' ? 1000 : 1;
@@ -85,12 +85,12 @@ export function resultBlocks(items: readonly TranscriptItem[]): ResultBlock[] {
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 /** What an accepted `message` answers with. */
-export const MESSAGE_OK = /^ok\b/i;
+const MESSAGE_OK = /^ok\b/i;
 
 const parentItems = (run: RunData): readonly TranscriptItem[] => run.transcripts[run.orchestrator.config.id] ?? [];
 
 /** The worker of this run a `message` call is addressed to (by name or id), or undefined. */
-export function workerAddressed(run: RunData, to: string): AgentSummary | undefined {
+function workerAddressed(run: RunData, to: string): AgentSummary | undefined {
   return run.subagents.find((s) => s.config.name === to || s.config.id === to || norm(s.config.name) === norm(to));
 }
 

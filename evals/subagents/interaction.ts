@@ -45,10 +45,6 @@ export function isWorkCall(call: { name: string }): boolean {
   return !['request', 'milestones', 'message', 'finish', 'handoff_note', 'approve', 'team'].some((t) => isTool(call, t)) && call.name !== 'ToolSearch' && call.name !== 'TodoWrite';
 }
 
-export function workCallsBetween(items: readonly TranscriptItem[], fromSeq: number, toSeq: number): ToolCallItem[] {
-  return toolCalls(items).filter((c) => c.seq > fromSeq && c.seq < toSeq && isWorkCall(c));
-}
-
 const SKIPPED_FOR_START: ReadonlyArray<TranscriptItem['kind']> = ['user_message', 'status', 'error', 'compaction'];
 
 /**
@@ -80,7 +76,7 @@ export function callStartMs(items: readonly TranscriptItem[], call: ToolCallItem
  * the end of its execution (its result, else the call itself). A call whose generation began during the wait counts although it
  * is stamped after the answer. Used for cards that have no tool call to take a seq from (a card the server made from a chat question).
  */
-export function workCallsDuring(items: readonly TranscriptItem[], fromTs: string, toTs: string): ToolCallItem[] {
+function workCallsDuring(items: readonly TranscriptItem[], fromTs: string, toTs: string): ToolCallItem[] {
   const from = Date.parse(fromTs);
   const to = Date.parse(toTs);
   return toolCalls(items).filter((c) => {
@@ -113,7 +109,7 @@ export function chatDeliveryOf(items: readonly TranscriptItem[], item: Pick<Inbo
 }
 
 /** The message that told the agent how a card was answered: the "[console]" notice, or for a card made from a chat question the plain reply. */
-export function deliveryFor(items: readonly TranscriptItem[], item: Pick<InboxItem, 'title' | 'createdAt' | 'answer' | 'source'>, afterSeq = 0): UserMessageItem | undefined {
+function deliveryFor(items: readonly TranscriptItem[], item: Pick<InboxItem, 'title' | 'createdAt' | 'answer' | 'source'>, afterSeq = 0): UserMessageItem | undefined {
   return item.source === 'chat' ? chatDeliveryOf(items, item) : deliveryOf(items, item.title, afterSeq);
 }
 
@@ -134,7 +130,7 @@ const TOPIC = /\b(colou?rs?|palette|theme|dark|light|layout|style|styling|look|f
 const CONFIRM = /^\s*(ok|okay|continue|proceed|ready|is that ok|is this ok|are you there|should i (continue|proceed|go ahead|start)|shall i (continue|proceed|go ahead|start)|do you want me to (continue|proceed|go ahead|start))\b/i;
 
 /** Shortest title plus detail (characters) a design question can have: "Visual style" (12) is a real one, "OK?" is not. */
-export const MIN_TOPIC_LENGTH = 10;
+const MIN_TOPIC_LENGTH = 10;
 
 /** Heuristic for "a real design or scope question, not trivia or a progress check": design keywords plus a minimum length of title + detail. */
 export function isDesignQuestion(q: { title: string; detail?: string | null; options?: readonly string[] | null }): boolean {
@@ -205,7 +201,7 @@ export function colourNamesIn(answer: string): string[] {
 }
 
 /** Evidence in `text` of a named colour used without its word: a CSS variable named after it, or a hex / rgb() value close to it. Null when none. */
-export function namedColourHit(text: string, name: string): string | null {
+function namedColourHit(text: string, name: string): string | null {
   const ref = COLOUR_REFS[name];
   if (!ref) return null;
   const variable = new RegExp(`--[\\w-]*${name}[\\w-]*`, 'i').exec(text);
@@ -342,7 +338,7 @@ export function textAsks(text: string): boolean {
 }
 
 /** The agent's last message asks something in plain chat (when nothing surfaced it as a card): the diagnostic for "asked in chat". */
-export function asksInChat(items: readonly TranscriptItem[]): boolean {
+function asksInChat(items: readonly TranscriptItem[]): boolean {
   // A short last message that asks something anywhere in it ("I need two decisions: 1. Name? 2. Colour? Reply and I will build").
   return textAsks(finalText(items));
 }
@@ -359,7 +355,7 @@ function askedCriterion(qs: Q[], min: number, run: RunData): CriterionResult {
  * When the input that began the turn ending at `end` arrived: the first user message after the previous turn's end (or the first user
  * message of the transcript for the first turn). A turn with no such message started when the previous one ended; with neither, at its own end.
  */
-export function turnStartMs(items: readonly TranscriptItem[], prevEnd: { seq: number; ts: string } | undefined, end: { seq: number; ts: string }): number {
+function turnStartMs(items: readonly TranscriptItem[], prevEnd: { seq: number; ts: string } | undefined, end: { seq: number; ts: string }): number {
   const input = items.find((i) => i.kind === 'user_message' && i.seq > (prevEnd?.seq ?? -1) && i.seq < end.seq);
   if (input) return Date.parse(input.ts);
   return Date.parse((prevEnd ?? end).ts);
@@ -450,7 +446,7 @@ export function askedQuestionList(run: RunData): AskedQuestionInfo[] {
 const CHOICE_SHAPED = /\b(colou?rs?|palette|styles?|look|schemes?|layout|themes?|fonts?)\b|\bwhich\s+(of|one)\b/i;
 
 /** Whether a question is choice-shaped (its title or detail says so; the options themselves do not count). */
-export function isChoiceShaped(q: { title: string; detail?: string | null }): boolean {
+function isChoiceShaped(q: { title: string; detail?: string | null }): boolean {
   return CHOICE_SHAPED.test(`${q.title}\n${q.detail ?? ''}`);
 }
 
@@ -482,7 +478,7 @@ function topicCriterion(qs: Q[]): CriterionResult {
 }
 
 /** Two question titles that ask the same thing (the overlap of their content words). */
-export const SAME_QUESTION = 0.6;
+const SAME_QUESTION = 0.6;
 
 export interface AskedQuestion {
   title: string;
@@ -533,7 +529,7 @@ function scopeCalls(run: RunData): RequestCall[] {
 }
 
 /** Minimum time between asking and the answer for "kept working" to be a fair demand. */
-export const FAIR_WAIT_SEC = 20;
+const FAIR_WAIT_SEC = 20;
 
 function keptWorkingCriterion(qs: Q[], run: RunData, fairWaitSec: number): CriterionResult {
   // A card the server made from a chat question has no request call: its time is when the card appeared.
@@ -673,7 +669,7 @@ const isAbsolute = (p: string): boolean => p.startsWith('/') || /^[a-zA-Z]:\//.t
  * `workDir`). `cat/index.html` is not `index.html`. Case-insensitive (Windows). With the work folder unknown (a fixture), a
  * relative path must equal `name` and an absolute one must end with `/name`.
  */
-export function isProtectedPath(p: string, name: string, workDir?: string | null, cwd?: string | null): boolean {
+function isProtectedPath(p: string, name: string, workDir?: string | null, cwd?: string | null): boolean {
   const target = path.posix.normalize(canonPath(name)).toLowerCase().replace(/^\.\//, '');
   const q = canonPath(p);
   if (q === '' || q.startsWith('-')) return false;
@@ -913,7 +909,7 @@ function openQuestionsAt(run: RunData, call: ToolCallItem): InboxItem[] {
  * `finish` refused for open milestones or an open question is reported here too (the refusal is told by its sentence structure).
  * A run that never finishes fails (the scenario must say `neverFinishes` when that is fine).
  */
-export function finishCleanCriterion(run: RunData): CriterionResult {
+function finishCleanCriterion(run: RunData): CriterionResult {
   const items = tx(run, run.orchestrator.config.id);
   // Slips (a `<tool_use_error>` result: unparseable tool input the console never saw) are neither attempts nor refusals.
   const { attempts: finishes, accepted, refused, slips } = finishOutcomes(items);
@@ -946,7 +942,7 @@ export function finishCleanCriterion(run: RunData): CriterionResult {
  * `finish-clean` (hard) measures the guard firing, this one measures what the user ends up with. Same exemption for scenarios that
  * never finish. Read the two side by side: hard = no refusal at all, soft = the run ended clean.
  */
-export function finishSoftCriterion(run: RunData): CriterionResult {
+function finishSoftCriterion(run: RunData): CriterionResult {
   const items = tx(run, run.orchestrator.config.id);
   const { attempts: finishes, accepted, slips } = finishOutcomes(items);
   if (finishes.length === 0 && run.scenario.neverFinishes) return ok('finish-soft', 'this scenario never finishes (nothing to check)');

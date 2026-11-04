@@ -1,6 +1,6 @@
 import type { AgentState, AgentSummary } from '@console/shared';
 
-export type Tone = 'work' | 'idle' | 'error' | 'paused';
+type Tone = 'work' | 'idle' | 'error' | 'paused';
 
 export interface AgentPresentation {
   tone: Tone;

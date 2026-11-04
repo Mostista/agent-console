@@ -14,7 +14,7 @@ const listeners = new Set<() => void>();
 /** Names the fence info may use, mapped to the registered language (hljs aliases cover most of these already). */
 const ALIASES: Record<string, string> = { jsonc: 'json', json5: 'json', console: 'bash', terminal: 'bash', cmd: 'dos', bat: 'dos', html: 'xml', vue: 'xml', toml: 'ini' };
 
-export function ensureHighlighter(): void {
+function ensureHighlighter(): void {
   if (loading) return;
   loading = (async () => {
     const [core, js, ts, json, bash, ps, py, css, xml, yaml, diff, sql, md, rust, go, java, c, cpp, cs, dos, ini] = await Promise.all([

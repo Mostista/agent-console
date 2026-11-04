@@ -19,11 +19,11 @@ import { parseImages } from './agent/input.js';
 import { badRequest } from './errors.js';
 
 /** Roles a request may set. 'governor' is internal (phase 5) and not accepted from the API. */
-export const ROLES: readonly AgentRole[] = PICKER_ROLES;
-export const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-export const MODES: readonly AgentMode[] = ['off', 'lean', 'ultra'];
-export const INBOX_STATUSES: readonly InboxStatus[] = ['pending', 'accepted', 'vetoed', 'approved', 'denied', 'expired'];
-export const PERMISSION_MODES: readonly PermissionMode[] = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
+const ROLES: readonly AgentRole[] = PICKER_ROLES;
+const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+const MODES: readonly AgentMode[] = ['off', 'lean', 'ultra'];
+const INBOX_STATUSES: readonly InboxStatus[] = ['pending', 'accepted', 'vetoed', 'approved', 'denied', 'expired'];
+const PERMISSION_MODES: readonly PermissionMode[] = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
 
 /** Explicit model ids only: "claude-haiku-5-5" yes, aliases such as "haiku" no (an alias can resolve to an older model). */
 const MODEL_ID = /^claude-[a-z0-9][a-z0-9.-]*(\[1m\])?$/;
@@ -158,7 +158,7 @@ export function parseUserMessage(body: unknown): { text: string; images: ImageIn
   return { text: b.text, images };
 }
 
-export const DECISIONS: readonly InboxDecision[] = ['accept', 'veto', 'approve', 'deny'];
+const DECISIONS: readonly InboxDecision[] = ['accept', 'veto', 'approve', 'deny'];
 
 export function parseResolve(body: unknown): { decision: InboxDecision; comment: string | null; answer: string | null } {
   const b = asBody(body);

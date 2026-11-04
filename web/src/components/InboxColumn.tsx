@@ -47,7 +47,7 @@ function QuoteLine({ text, label, kind }: { text: string; label: string; kind: '
 }
 
 /** One row of History: sprite, title, "agent · time · with comment", the comment as a quiet line that expands, and the outcome tag. */
-export function HistoryRow({ item, withAgent = true }: { item: InboxItem; withAgent?: boolean }) {
+function HistoryRow({ item, withAgent = true }: { item: InboxItem; withAgent?: boolean }) {
   const agent = useStore((s) => s.agents[item.agentId]);
   const now = useNow();
   const tag = statusTag(item);

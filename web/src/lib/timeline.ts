@@ -35,7 +35,7 @@ export function applyFilter(events: readonly TimelineEvent[], filter: TimelineFi
 }
 
 /** Newest first; events at the same time keep a stable order by id (later id first). */
-export function compareNewestFirst(a: TimelineEvent, b: TimelineEvent): number {
+function compareNewestFirst(a: TimelineEvent, b: TimelineEvent): number {
   const ta = Date.parse(a.at);
   const tb = Date.parse(b.at);
   if (ta !== tb && !Number.isNaN(ta) && !Number.isNaN(tb)) return tb - ta;

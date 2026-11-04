@@ -78,7 +78,7 @@ export function parseFilePath(input: unknown, platform: PlatformName = process.p
 // ---- what may be opened ----
 
 /** Programs, scripts, installers, shortcuts and mount/automation formats: never launched from the chat. */
-export const UNSAFE_EXTENSIONS: ReadonlySet<string> = new Set([
+const UNSAFE_EXTENSIONS: ReadonlySet<string> = new Set([
   // executables and libraries
   'exe', 'com', 'scr', 'msi', 'msp', 'mst', 'dll', 'sys', 'cpl', 'pif', 'gadget', 'application', 'appref-ms', 'msix', 'appx', 'appxbundle', 'msixbundle', 'appinstaller', 'jar', 'jnlp',
   // scripts
@@ -127,7 +127,7 @@ export function buildOpenCommand(target: string, mode: 'open' | 'reveal', isDir:
 
 // ---- images ----
 
-export const MAX_SERVED_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_SERVED_IMAGE_BYTES = 20 * 1024 * 1024;
 
 const IMAGE_TYPES: Readonly<Record<string, string>> = {
   png: 'image/png',
@@ -181,8 +181,8 @@ export function timestampPrefix(d: Date): string {
 
 // ---- the @ picker ----
 
-export const SKIPPED_DIRS: ReadonlySet<string> = new Set(['node_modules', '.git']);
-export const MAX_FILE_RESULTS = 50;
+const SKIPPED_DIRS: ReadonlySet<string> = new Set(['node_modules', '.git']);
+const MAX_FILE_RESULTS = 50;
 const MAX_SCANNED = 20_000;
 const MAX_DEPTH = 8;
 
@@ -207,7 +207,7 @@ export function rankFiles(entries: readonly AgentFileEntry[], query: string, lim
 }
 
 /** Breadth-first walk of a folder (shallow entries first), skipping node_modules and .git and not following links. */
-export async function listFolder(root: string): Promise<{ entries: AgentFileEntry[]; truncated: boolean }> {
+async function listFolder(root: string): Promise<{ entries: AgentFileEntry[]; truncated: boolean }> {
   const entries: AgentFileEntry[] = [];
   let queue: Array<{ dir: string; rel: string }> = [{ dir: root, rel: '' }];
   for (let depth = 0; depth < MAX_DEPTH && queue.length > 0; depth++) {

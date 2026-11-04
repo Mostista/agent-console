@@ -74,7 +74,7 @@ export interface PendingUser {
   failed: string | null;
 }
 
-export interface StreamBuffer {
+interface StreamBuffer {
   messageId: string;
   blockIndex: number;
   kind: 'text' | 'thinking';
@@ -324,7 +324,7 @@ function statusLabel(status: string, detail: string | undefined): string {
 }
 
 /** Characters of tool output shown before "show all". */
-export const OUTPUT_COLLAPSED_CHARS = 1200;
+const OUTPUT_COLLAPSED_CHARS = 1200;
 
 /** Splits tool output into the part shown by default and whether more can be revealed. */
 export function clipOutput(text: string, expanded: boolean, limit = OUTPUT_COLLAPSED_CHARS): { shown: string; clipped: boolean } {

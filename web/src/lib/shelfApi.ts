@@ -6,9 +6,6 @@ import type { AgentSummary, ApiErrorBody, FinishAgentRequest } from '@console/sh
 import { USER_SECRET_HEADER } from '@console/shared';
 import { ApiRequestError, isStaleSecret, sessionSecret } from './session';
 
-/** For tests. */
-export { resetSessionSecret as resetShelfSecret } from './session';
-
 async function post<T>(url: string, body?: unknown, retried = false): Promise<T> {
   const headers: Record<string, string> = { [USER_SECRET_HEADER]: await sessionSecret(retried) };
   if (body !== undefined) headers['content-type'] = 'application/json';

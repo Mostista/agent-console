@@ -5,7 +5,7 @@
  *
  *   npx tsx web/e2e/scroll.ts      (dev servers must be running)
  */
-import { WEB, check, findOrchestrator, log, openBrowser, shot, sleep, waitFor } from './lib';
+import { WEB, check, findOrchestrator, log, openBrowser, sleep, waitFor } from './lib';
 
 const TOTAL = 600;
 const ts = '2026-10-30T10:00:00.000Z';

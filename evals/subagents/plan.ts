@@ -16,7 +16,7 @@ export function planJobs(args: Pick<EvalArgs, 'runs' | 'scenarios' | 'orchestrat
   return jobs;
 }
 
-export const DEFAULT_MODE: PermissionMode = 'bypassPermissions';
+const DEFAULT_MODE: PermissionMode = 'bypassPermissions';
 
 /**
  * The permission mode is one global server setting, so jobs are split into phases by mode: Bypass first (almost everything),

@@ -376,7 +376,7 @@ function MessageAllDialog({ ids, onClose }: { ids: string[]; onClose: () => void
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Debounced server check of a typed folder path: ok / missing (offer to create) / invalid (with the reason). */
-export function useFolderCheck(value: string): { check: CwdCheckResponse | null; checking: boolean } {
+function useFolderCheck(value: string): { check: CwdCheckResponse | null; checking: boolean } {
   const [check, setCheck] = useState<CwdCheckResponse | null>(null);
   const [checking, setChecking] = useState(false);
   useEffect(() => {

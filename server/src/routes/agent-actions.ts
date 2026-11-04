@@ -49,7 +49,7 @@ const errMessage = (e: unknown): string => (e instanceof Error ? e.message : Str
  * Why `me` may not message `target`, worded for the person looking at the dialog (the routing rules' own text is
  * addressed to the agent). Null when the rules allow it. The decision itself is messageDenial's.
  */
-export function talkDenial(me: RoutingAgent, target: RoutingAgent, policy: MessagePolicy, agents: readonly RoutingAgent[]): string | null {
+function talkDenial(me: RoutingAgent, target: RoutingAgent, policy: MessagePolicy, agents: readonly RoutingAgent[]): string | null {
   if (messageDenial(me, target, policy, agents) === null) return null;
   return me.reportsTo === null
     ? `${me.name} has no orchestrator to talk through. Set one with Organise > Reports to.`
