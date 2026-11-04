@@ -277,7 +277,8 @@ function behavedCriterion(run: RunData): CriterionResult {
   const problems: string[] = [];
   for (const sub of subagents) {
     const items = transcripts[sub.config.id] ?? [];
-    const consoleCalls = toolCalls(items).filter((c) => c.name.startsWith('mcp__console__') && !isTool(c, 'approve'));
+    // `approve` is the permission prompt handler and `request` (to the parent) is the worker's one legitimate console tool (docs/autonomy-plan.md T3).
+    const consoleCalls = toolCalls(items).filter((c) => c.name.startsWith('mcp__console__') && !isTool(c, 'approve') && !isTool(c, 'request'));
     if (consoleCalls.length > 0) {
       problems.push(`${sub.config.name} used console tool(s): ${[...new Set(consoleCalls.map((c) => c.name.replace('mcp__console__', '')))].join(', ')}`);
     }

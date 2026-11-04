@@ -23,6 +23,18 @@ describe('routeRequest', () => {
     expect(routeRequest(a('w9', 'worker', 'ghost'), all)).toEqual({ to: 'user' });
     expect(routeRequest(a('w9', 'worker', 'w2'), all)).toEqual({ to: 'user' });
   });
+  it('a spawned worker goes to its parent, whatever the parent is (docs/autonomy-plan.md T3)', () => {
+    const spawned = (parent: string, reportsTo: string | null = parent): RoutingAgent => ({ ...a('s1', 'worker', reportsTo, 'scout'), spawnedBy: parent });
+    expect(routeRequest(spawned('w2'), all)).toEqual({ to: 'parent', parent: w2 }); // a plain worker as the parent
+    expect(routeRequest(spawned('o1'), all)).toEqual({ to: 'parent', parent: orch }); // an orchestrator as the parent: still "parent"
+    expect(routeRequest(spawned('r1'), all)).toEqual({ to: 'parent', parent: rev });
+  });
+  it('a spawned worker whose parent is gone falls back to the usual rules', () => {
+    const orphan: RoutingAgent = { ...a('s1', 'worker', 'o1', 'scout'), spawnedBy: 'gone' };
+    expect(routeRequest(orphan, all)).toEqual({ to: 'orchestrator', orchestrator: orch }); // reportsTo still names an orchestrator
+    expect(routeRequest({ ...orphan, reportsTo: 'gone' }, all)).toEqual({ to: 'user' });
+    expect(routeRequest({ ...orphan, spawnedBy: 's1', reportsTo: null }, all)).toEqual({ to: 'user' }); // never to itself
+  });
 });
 
 describe('messageDenial', () => {

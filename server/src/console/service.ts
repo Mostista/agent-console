@@ -75,6 +75,8 @@ export type PermissionResult = { behavior: 'allow'; updatedInput: Record<string,
 
 export const REQUEST_KINDS = ['approval', 'question', 'suggestion'] as const satisfies readonly InboxKind[];
 export type RequestKind = (typeof REQUEST_KINDS)[number];
+/** The kinds a spawned worker may ask its parent (docs/autonomy-plan.md, T3): a decision it needs, never a suggestion. */
+export const WORKER_REQUEST_KINDS = ['question', 'approval'] as const satisfies readonly RequestKind[];
 
 const MAX_TITLE = 200;
 const MAX_DETAIL = 2000;
@@ -86,7 +88,7 @@ const MAX_SAY = 20_000;
 const MAX_OUTCOME = 1500;
 /** Longest `task` a subagent is started with. */
 const MAX_TASK = 20_000;
-/** Reply to a subagent that somehow calls a console tool: it has none. */
+/** Reply to a subagent that somehow calls a console tool other than `request`: it has none. */
 const SUBAGENT_DENIED = 'error: subagents have no console tools';
 const MAX_DECISION = 300;
 const MAX_DECISIONS = 8;
@@ -227,13 +229,18 @@ export class ConsoleService {
 
   // ---- request ----
 
+  /**
+   * The `request` tool. A top-level agent asks the user (an inbox card) or, for a worker that reports to an orchestrator, that
+   * orchestrator. A spawned worker (docs/autonomy-plan.md, T3) asks its parent, kind question or approval only: the parent reads
+   * "[request from <name>] (<kind>) <title> - <detail>" and answers with `message`. The inbox is the fallback when the parent is gone.
+   */
   request(agentId: string, input: { title?: unknown; detail?: unknown; kind?: unknown; options?: unknown }): string {
-    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
     const sender = this.mustAgent(agentId);
     const title = str(input.title)?.trim();
     if (!title) return 'error: title is required';
-    const kind = REQUEST_KINDS.find((k) => k === input.kind);
-    if (!kind) return `error: kind must be one of ${REQUEST_KINDS.join(', ')}`;
+    const kinds: readonly RequestKind[] = this.isSubagent(agentId) ? WORKER_REQUEST_KINDS : REQUEST_KINDS;
+    const kind = kinds.find((k) => k === input.kind);
+    if (!kind) return `error: kind must be one of ${kinds.join(', ')}`;
     let options: string[] | null = null;
     if (input.options !== undefined && input.options !== null) {
       if (kind !== 'question') return 'error: options are only for kind question';
@@ -243,15 +250,19 @@ export class ConsoleService {
     }
     let detail = str(input.detail)?.trim() ?? null;
 
-    // An orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
+    // A parent or orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
     const route = routeRequest(sender, this.routingAgents().filter((a) => !this.isFinished(a.id)));
-    if (route.to === 'orchestrator') {
-      const boss = route.orchestrator;
+    if (route.to !== 'user') {
+      const boss = route.to === 'parent' ? route.parent : route.orchestrator;
       const verdict = this.guard.attempt(sender.id, boss.id);
       if (!verdict.ok) return this.refuse(sender, boss, verdict.reason);
-      // The orchestrator reads the choices as part of the request text.
+      // The recipient reads the choices as part of the request text.
       if (options) detail = `${detail ? `${detail}\n` : ''}Options: ${options.join(' / ')}`;
-      this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
+      try {
+        this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
+      } catch (err) {
+        return `error: ${err instanceof Error ? err.message : String(err)}`;
+      }
       this.journal.message(sender.id, boss.id, `Request (${kind}): ${clip(title, MAX_TITLE)}${detail ? ` - ${detail}` : ''}`);
       this.journal.event(sender.id, 'request', `Asked ${boss.name}: ${title}`, boss.id);
       return `ok ${shortId()} sent to ${boss.name}`;
@@ -808,7 +819,7 @@ export class ConsoleService {
   }
 
   private routingAgents(): RoutingAgent[] {
-    return this.agentList().map((a) => ({ id: a.config.id, name: a.config.name, role: a.config.role, reportsTo: a.config.reportsTo }));
+    return this.agentList().map((a) => ({ id: a.config.id, name: a.config.name, role: a.config.role, reportsTo: a.config.reportsTo, spawnedBy: a.config.spawnedBy ?? null }));
   }
 
   private mustAgent(id: string): RoutingAgent {

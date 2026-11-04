@@ -1166,7 +1166,7 @@ export class AgentManager {
   /** Role prompt plus the console protocol note (only when the agent gets console tools). */
   private fullPrompt(rt: Runtime): string {
     if (rt.config.spawnedBy != null) {
-      // A subagent knows nothing about the console: only the short Claude-style note (plus a prompt the user typed for it).
+      // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
       return subagentPrompt(rt.config.systemPrompt, rt.parentName);
     }
@@ -1185,9 +1185,8 @@ export class AgentManager {
     const spec = this.opts.mcpServer;
     if (!spec || !this.consoleHooks) return null;
     const subagent = rt.config.spawnedBy != null;
-    // A subagent has no console tools. Without a permission prompt to answer it has no MCP server at all (--strict-mcp-config
-    // stays, so nothing else is picked up either); otherwise the server lists `approve` only.
-    if (subagent && !withApprove) return null;
+    // A subagent's server (CONSOLE_SUBAGENT=1) lists only `request`, routed to its parent (docs/autonomy-plan.md T3), plus `approve`
+    // when a person answers prompts. --strict-mcp-config stays, so nothing else is picked up.
     const file = path.join(agentDir, 'mcp.json');
     const config = {
       mcpServers: {

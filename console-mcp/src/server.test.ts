@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { APPROVE_TOOL, TOOLS, createServer, type ConsoleMcpOptions } from './server.js';
+import { APPROVE_TOOL, TOOLS, WORKER_REQUEST_TOOL, createServer, type ConsoleMcpOptions } from './server.js';
 
 interface Seen {
   method: string;
@@ -57,18 +57,40 @@ describe('console-mcp tools', () => {
     expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish', 'approve']);
   });
 
-  it('a subagent sees no console tools: nothing, or only approve; and cannot call them either', async () => {
+  it('a subagent sees only the worker request tool (plus approve when asked) and cannot call the others', async () => {
     const c = await fakeConsole(() => ({ json: { text: 'ok' } }));
     closers.push(c.close);
     const plain = await connect(c.url, { subagent: true });
-    expect((await plain.listTools()).tools).toEqual([]);
+    expect((await plain.listTools()).tools).toEqual([WORKER_REQUEST_TOOL]);
     const withApprove = await connect(c.url, { subagent: true, includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['approve']);
-    for (const name of ['spawn', 'team', 'finish', 'milestones', 'message', 'request', 'handoff_note']) {
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['request', 'approve']);
+    for (const name of ['spawn', 'team', 'finish', 'milestones', 'message', 'handoff_note']) {
       const res = await plain.callTool({ name, arguments: { name: 'a', task: 't' } });
       expect(res.isError).toBe(true);
     }
     expect(c.seen).toEqual([]); // nothing reached the console server
+  });
+
+  it("a subagent's request posts to the same endpoint as everyone's (the server routes it to the parent)", async () => {
+    const c = await fakeConsole(() => ({ json: { text: 'ok 0123456789 sent to boss' } }));
+    closers.push(c.close);
+    const client = await connect(c.url, { subagent: true, agentId: 'worker-1', token: 'tok-w' });
+    const res = await client.callTool({ name: 'request', arguments: { title: 'Which port?', kind: 'question', options: ['4319', '4320'] } });
+    expect(textOf(res)).toBe('ok 0123456789 sent to boss');
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/request', body: { title: 'Which port?', kind: 'question', options: ['4319', '4320'] } });
+    expect(c.seen[0]!.headers['x-agent-id']).toBe('worker-1');
+    expect(c.seen[0]!.headers['x-agent-token']).toBe('tok-w');
+  });
+
+  it('the worker request tool allows question and approval only, and stays tiny (docs/autonomy-plan.md T3)', () => {
+    expect(WORKER_REQUEST_TOOL.name).toBe('request');
+    expect(WORKER_REQUEST_TOOL.inputSchema.required).toEqual(['title', 'kind']);
+    expect((WORKER_REQUEST_TOOL.inputSchema.properties as Record<string, { enum?: string[] }>).kind!.enum).toEqual(['question', 'approval']);
+    expect(WORKER_REQUEST_TOOL.description).not.toContain('\n');
+    expect(WORKER_REQUEST_TOOL.description!.length).toBeLessThan(120);
+    // Budget (docs/evals/tokens-d1.md: 732 tokens for 1,850 characters of schemas, about 0.4 per character): under 380 characters is
+    // about 150 tokens, so the worker's fixed overhead (note + this tool) stays under the 300 of the brief. agent/subagent.test.ts adds them up.
+    expect(JSON.stringify(WORKER_REQUEST_TOOL).length).toBeLessThan(380);
   });
 
   it('request takes optional options for questions, in one short clause of its description', () => {
