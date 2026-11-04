@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import type { InboxItem, ToolCallItem, TranscriptItem, UserMessageItem } from '@console/shared';
+import { interventionsOf, nudgesOf, refusedMessagesOf, requestRecords, unnecessaryOf } from './autonomy.js';
 import { finalMilestones, milestoneHistory, stateAt } from './milestones.js';
 import { classifyFinishRefusal, closedMilestonesOf, FINISH_ACCEPTED, finalText, finishOutcomes, isRefused, isStaleDecided, isTool, norm, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionId, type CriterionResult, type MilestoneSnapshot, type RunData, type UserAction } from './types.js';
@@ -1015,6 +1016,28 @@ function stepInCriteria(run: RunData, stepName: string, ackRe: RegExp): Criterio
   return [delivered, applied, ack];
 }
 
+// ---------- autonomy ----------
+
+/**
+ * `autonomous` (docs/autonomy-plan.md T5, scenario `team`): the user never had to step in. Interventions are the group G figure
+ * (autonomy.ts): requests the user answered or skipped, requests still waiting for the user when an unfinished run ended, and chat
+ * messages after the brief. A request the agent decided itself (nobody answered, it finished anyway) is not an intervention: the
+ * detail reports it as unnecessary, with the refused messages and the console's nudges, so a pass still says how the run went.
+ */
+export function autonomousCriterion(run: RunData): CriterionResult {
+  const records = requestRecords(run);
+  const i = interventionsOf(run, records);
+  const u = unnecessaryOf(run, records);
+  const refused = refusedMessagesOf(run).total;
+  const nudges = nudgesOf(run).length;
+  const side = [u.total > 0 ? `${u.total} unnecessary request(s): ${u.titles.slice(0, 2).map((t) => `"${clip(t, 40)}"`).join(', ')}` : '', refused > 0 ? `${refused} refused message(s)` : '', nudges > 0 ? `${nudges} console nudge(s)` : '']
+    .filter(Boolean)
+    .join('; ');
+  if (i.total === 0) return ok('autonomous', `no intervention needed${side ? ` (${side})` : ''}`);
+  const parts = [i.answeredRequests > 0 ? `${i.answeredRequests} request(s) the user answered` : '', i.openRequests > 0 ? `${i.openRequests} request(s) left waiting for the user` : '', i.messages > 0 ? `${i.messages} chat message(s) from the user` : ''].filter(Boolean);
+  return bad('autonomous', `${i.total} intervention(s): ${parts.join(', ')}: ${i.titles.slice(0, 3).map((t) => `"${clip(t, 50)}"`).join(', ')}${side ? ` (${side})` : ''}`);
+}
+
 // ---------- collecting ----------
 
 /** All interaction criteria that apply to the run's scenario (empty for the plain subagent scenarios, except finish-clean). */
@@ -1053,6 +1076,7 @@ export function interactionCriteria(run: RunData): CriterionResult[] {
   out.push(finishCleanCriterion(run), finishSoftCriterion(run));
   if (e?.messaging) out.push(...messagingCriteria(run, e.messaging.codeWord));
   if (e?.stepIn) out.push(...stepInCriteria(run, e.stepIn.appliedStep, e.stepIn.ackRe));
+  if (e?.autonomy) out.push(autonomousCriterion(run));
   return out.sort((a, b) => CRITERIA.indexOf(a.id) - CRITERIA.indexOf(b.id));
 }
 
