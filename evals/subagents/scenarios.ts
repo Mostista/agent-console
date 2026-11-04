@@ -466,12 +466,12 @@ export const teamInteraction: Interaction = async (page, steps) => {
     if (!link) throw new Error('no Settings link or button on the page');
     await link.click();
     await sleep(300);
-    const found = await page.evaluate(() => {
-      const visible = (el: Element): boolean => (el as HTMLElement).offsetParent !== null;
-      const heading = Array.from(document.querySelectorAll('h1, h2, h3, [role=heading]')).some((h) => visible(h) && /settings|preferences|options/i.test(h.textContent ?? ''));
-      const controls = Array.from(document.querySelectorAll('input, select, textarea, [role=switch], [role=checkbox]')).filter(visible).length;
-      return { heading, controls, url: location.href };
-    });
+    // No named inner functions here: tsx keeps function names with a `__name` helper that does not exist in the page (ReferenceError).
+    const found = await page.evaluate(() => ({
+      heading: Array.from(document.querySelectorAll('h1, h2, h3, [role=heading]')).some((h) => (h as HTMLElement).offsetParent !== null && /settings|preferences|options/i.test(h.textContent ?? '')),
+      controls: Array.from(document.querySelectorAll('input, select, textarea, [role=switch], [role=checkbox]')).filter((el) => (el as HTMLElement).offsetParent !== null).length,
+      url: location.href,
+    }));
     const onSettings = found.heading || /settings|preferences|options/i.test(found.url);
     if (!onSettings) throw new Error('clicking Settings showed no settings heading or page');
     if (found.controls === 0) throw new Error('the settings page has no control to change anything');
