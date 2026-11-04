@@ -44,17 +44,24 @@ describe('milestones', () => {
     expect(svc.milestones(w1, { set: ['plan', 'build', 'test'] })).toBe('ok 0/3, open: plan; build; test');
     expect(svc.milestones(w1, { completed: 1 })).toBe('ok 1/3, open: build; test');
     const status = rt.manager.getAgent(w1).status;
-    expect(status.milestones).toEqual({ items: ['plan', 'build', 'test'], done: [0], current: 1 });
+    expect(status.board).toEqual({
+      items: [
+        { id: 'b1', title: 'plan', status: 'done' },
+        { id: 'b2', title: 'build', status: 'doing' },
+        { id: 'b3', title: 'test', status: 'todo' },
+      ],
+      next: 4,
+    });
     const last = [...rt.messages].reverse().find((m) => m.type === 'agent.updated' && m.agent.config.id === w1);
-    expect(last?.type === 'agent.updated' && last.agent.status.milestones?.done).toEqual([0]);
-    expect(rt.store.listAgents().find((a) => a.config.id === w1)?.milestones).toEqual(status.milestones);
+    expect(last?.type === 'agent.updated' && last.agent.status.board?.items.map((i) => i.status)).toEqual(['done', 'doing', 'todo']);
+    expect(rt.store.listAgents().find((a) => a.config.id === w1)?.board).toEqual(status.board);
   });
 
   it('answers a bad call with a short error and changes nothing', () => {
     const { rt, svc, w1 } = team();
     expect(svc.milestones(w1, { set: ['only', 'two'] })).toMatch(/^error: set needs 3-7/);
     expect(svc.milestones(w1, { completed: 1 })).toMatch(/^error:/);
-    expect(rt.manager.getAgent(w1).status.milestones).toBeNull();
+    expect(rt.manager.getAgent(w1).status.board).toBeNull();
   });
 });
 
@@ -384,11 +391,11 @@ describe('HTTP: inbox routes and token auth', () => {
     expect((await post(asAgent(w1, 'nope'))).statusCode).toBe(401);
     expect((await post(asAgent(w1, svc.tokenFor(w2)))).statusCode).toBe(401); // a token only works for its own agent
     expect((await post(asAgent('ghost', svc.tokenFor(w1)))).statusCode).toBe(401);
-    expect(rt.manager.getAgent(w1).status.milestones).toBeNull();
+    expect(rt.manager.getAgent(w1).status.board).toBeNull();
     const ok = await post(asAgent(w1, svc.tokenFor(w1)));
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toEqual({ text: 'ok 0/3, open: a; b; c' });
-    expect(rt.manager.getAgent(w1).status.milestones?.items).toEqual(['a', 'b', 'c']);
+    expect(rt.manager.getAgent(w1).status.board?.items.map((i) => i.title)).toEqual(['a', 'b', 'c']);
     // the browser API itself needs no token
     expect((await app.inject({ method: 'GET', url: '/api/inbox' })).statusCode).toBe(200);
   });

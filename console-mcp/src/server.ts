@@ -14,7 +14,7 @@ export interface ConsoleMcpOptions {
   token: string;
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
-  /** A worker (spawned subagent): it gets only `request` (to its parent; docs/autonomy-plan.md T3), plus `approve` when includeApprove is set. */
+  /** A worker (spawned subagent): it gets only `request` (to its parent; docs/autonomy-plan.md T3) and `board` (to update the items it owns; looping-plan T8), plus `approve` when includeApprove is set. */
   subagent?: boolean;
   fetch?: typeof fetch;
   /** Wait per long-poll request while a permission prompt is open. */
@@ -23,10 +23,32 @@ export interface ConsoleMcpOptions {
 
 const str = { type: 'string' } as const;
 
+const boardStatus = { type: 'string', enum: ['todo', 'doing', 'done', 'blocked', 'dropped'] } as const;
+/** One `update` entry: the item by id, then what changes. Kept flat (no nested `properties`) by listing the keys in the description. */
+const boardUpdate = { type: 'object', description: '{id, status?, owner?: agent name, note?: one line}' } as const;
+
+/** The `board` tool (docs/looping-plan.md 3.1): add items any time, update status/owner/note by id, drop, order. Workers get the `update` half only. */
+export const BOARD_TOOL: Tool = {
+  name: 'board',
+  description: 'Your work items. add: titles any time; update: {id,status,owner,note} (blocked needs a note); drop/order: ids. Reply: done/total.',
+  inputSchema: {
+    type: 'object',
+    properties: { add: { type: 'array', items: str }, update: { type: 'array', items: boardUpdate }, drop: { type: 'array', items: str }, order: { type: 'array', items: str } },
+  },
+};
+
+/** The same tool for a worker: it may only update the items its parent assigned to it (the server enforces the owner rule). */
+export const WORKER_BOARD_TOOL: Tool = {
+  name: 'board',
+  description: 'Update the board items you own: status (doing, done, blocked with a note) and note, by id.',
+  inputSchema: { type: 'object', properties: { update: { type: 'array', items: { type: 'object', description: '{id, status?, note?}' } } }, required: ['update'] },
+};
+
 export const TOOLS: Tool[] = [
+  BOARD_TOOL,
   {
     name: 'milestones',
-    description: 'Set your 3-7 progress milestones (set), then update completed: how many are finished, counting from the first, or done: [i] for out-of-order ones.',
+    description: 'Old name for board: set 3-7 titles (replaces it), completed: n finished counting from the first, done: [i] out of order.',
     inputSchema: {
       type: 'object',
       properties: { set: { type: 'array', items: str }, completed: { type: 'integer' }, done: { type: 'array', items: { type: 'integer' } } },
@@ -102,9 +124,9 @@ type TextResult = CallToolResult;
 const text = (t: string, isError = false): TextResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The tools an agent sees: the console tools (top-level agents) or the worker's `request` (subagents), plus `approve` when a person answers permission prompts. */
+/** The tools an agent sees: the console tools (top-level agents) or the worker's `request` and `board` (subagents), plus `approve` when a person answers permission prompts. */
 export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent'>): Tool[] {
-  const own = options.subagent ? [WORKER_REQUEST_TOOL] : TOOLS;
+  const own = options.subagent ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : TOOLS;
   return options.includeApprove ? [...own, APPROVE_TOOL] : own;
 }
 
@@ -148,6 +170,9 @@ export function createServer(options: ConsoleMcpOptions): Server {
     const args = (req.params.arguments ?? {}) as Args;
     try {
       switch (name) {
+        case 'board':
+          // Workers too: the server applies the owner rule (a worker may only update the items it owns on its parent's board).
+          return text((await call<{ text: string }>('POST', '/api/console/board', args)).text);
         case 'request':
           // The same endpoint for both: the server routes a worker's request to its parent and limits its kinds.
           return text((await call<{ text: string }>('POST', '/api/console/request', args)).text);

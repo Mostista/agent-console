@@ -66,13 +66,16 @@ describe('worker note', () => {
     expect(subagentPrompt('Be terse.', 'boss')).toMatch(/^Be terse\.\n\nYou are a worker for boss/);
   });
 
-  it('stays under the T3 budget of 300 tokens together with the worker request tool (docs/autonomy-plan.md T3)', () => {
+  it('stays under the worker budget together with the worker request and board tools (docs/autonomy-plan.md T3, looping-plan T8)', () => {
     // The budget is checked with the two estimates docs/evals/tokens-d1.md gives: 0.32 tokens per character of prose (Haiku 5.5,
     // the dearest tokenizer measured) and about 0.4 tokens per character of tool JSON (732 tokens for 1,850 characters of schemas).
     // The note alone measured 101 tokens for 317 characters before the request sentence.
     const note = subagentPrompt('', 'orchestrator');
     expect(note.length).toBeLessThan(400); // ~128 tokens at 0.32 per character
-    expect(Math.ceil(note.length * 0.32) + 152).toBeLessThan(300); // 152 = the request tool's ceiling (380 characters of JSON at 0.4), pinned in console-mcp/src/server.test.ts
+    expect(Math.ceil(note.length * 0.32) + 152).toBeLessThan(300); // T3: note + request. 152 = the request tool's ceiling (380 characters of JSON at 0.4), pinned in console-mcp/src/server.test.ts
+    // T8 adds the worker `board` tool (update the items the parent assigned; ceiling 300 characters of JSON = 120 tokens, pinned in the same
+    // test), so the fixed overhead of a worker is now under 420 tokens; T12 measures it again with the new note.
+    expect(Math.ceil(note.length * 0.32) + 152 + 120).toBeLessThan(420);
   });
 });
 

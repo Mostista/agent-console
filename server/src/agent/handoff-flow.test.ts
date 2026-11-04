@@ -53,7 +53,7 @@ describe('threshold handoff with the fake CLI', () => {
     expect(argOf(rt, id, '--session-id')).toBe(s.sessionId);
     expect(argOf(rt, id, '--resume')).toBeUndefined();
     expect(rt.manager.inspect(id).pid).not.toBe(pid1);
-    expect(s.milestones).toMatchObject({ items: ['plan', 'build', 'verify'], done: [0] });
+    expect(s.board!.items.map((i) => [i.title, i.status])).toEqual([['plan', 'done'], ['build', 'doing'], ['verify', 'todo']]);
     expect(s.contextTokens).toBeGreaterThan(0); // the new generation reported its first turn
     expect(s.tokensThisGen).toBeLessThan(s.tokensUsedTotal); // totals span both generations
 

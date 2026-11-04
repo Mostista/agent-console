@@ -19,7 +19,7 @@ function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): Age
     config: { id, name: id, role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null },
     status: {
       agentId: id, state, generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 100_000,
-      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
+      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
     },
   };
 }

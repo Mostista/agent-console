@@ -22,7 +22,7 @@ const ts = (min: number) => new Date(T0 + min * 60_000).toISOString();
 
 const agent = (id: string, name: string, sprite: string): AgentSummary => ({
   config: { id, name, role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'medium', fallbackModel: null, fastMode: false, mode: 'normal', handoffThreshold: 150000, reportsTo: null, sprite, cwd: null, systemPrompt: '' } as unknown as AgentSummary['config'],
-  status: { agentId: id, state: 'waiting', generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 150000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: ts(0) },
+  status: { agentId: id, state: 'waiting', generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 150000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: ts(0) },
 });
 
 const item = (id: string, agentId: string, over: Partial<InboxItem>): InboxItem => ({

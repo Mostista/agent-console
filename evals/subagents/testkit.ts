@@ -42,7 +42,7 @@ export function agent(
       fastMode: null,
       queued: opts.queued ?? 0,
       paused: false,
-      milestones: null,
+      board: null,
       error: null,
       updatedAt: at(0),
     },

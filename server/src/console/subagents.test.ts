@@ -177,7 +177,7 @@ describe('spawn: who can, and how many', () => {
     expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
     expect(svc.request(s, { title: 't', kind: 'question' })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
     expect(rt.manager.listAgents()).toHaveLength(2);
-    expect(get(rt, s).status.milestones).toBeNull();
+    expect(get(rt, s).status.board).toBeNull();
   });
 
   it(`allows ${MAX_RUNNING_SUBAGENTS} running subagents and refuses the next one with a short error`, () => {
@@ -598,7 +598,7 @@ describe('finish guard', () => {
     svc.milestones(boss, { set: ['Plan the page', 'Write the code', 'Check it'] });
     svc.milestones(boss, { completed: 1 });
     expect(svc.finish(boss, { outcome: 'All done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
-    expect(rt.manager.getAgent(boss).status.milestones!.done).toEqual([0, 1, 2]);
+    expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     await until(() => isFinished(rt, boss));
   });
 
@@ -611,7 +611,7 @@ describe('finish guard', () => {
     // both guards in one short line
     svc.milestones(boss, { set: ['a', 'b', 'c'] });
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/3 milestones still open .* 2 subagents are still running/);
-    expect(rt.manager.getAgent(boss).status.milestones!.done).toEqual([]); // a refusal leaves the milestones untouched
+    expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['doing', 'todo', 'todo']); // a refusal leaves the board untouched
     svc.milestones(boss, { completed: 3 });
     rt.manager.sendMessage(a, 'go'); // alpha reports
     await until(() => isReported(rt, a));

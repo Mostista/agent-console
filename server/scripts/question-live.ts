@@ -62,7 +62,7 @@ try {
   await until('the agent finished its first turn', () => m.getAgent(agent).status.state === 'waiting');
   await sleep(500);
   const inbox = runtime.console.list({});
-  console.log('--- milestones:', JSON.stringify(m.getAgent(agent).status.milestones));
+  console.log('--- board:', JSON.stringify(m.getAgent(agent).status.board));
   console.log('--- tool calls:', JSON.stringify(items(agent).flatMap((i) => (i.kind === 'tool_call' ? [`${i.name} ${JSON.stringify(i.input).slice(0, 160)}`] : []))));
   console.log('--- last assistant text:', JSON.stringify(texts(agent, 'assistant_text').at(-1)));
   console.log('--- inbox items:', JSON.stringify(inbox.map((i) => ({ kind: i.kind, source: i.source ?? null, title: i.title, detail: i.detail, options: i.options, status: i.status }))));

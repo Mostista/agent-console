@@ -7,7 +7,7 @@ function agent(state: AgentSummary['status']['state'], queued = 0): AgentSummary
     config: { id: 'a', name: 'a', role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null },
     status: {
       agentId: 'a', state, generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 100_000,
-      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued, paused: false, milestones: null, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
+      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued, paused: false, board: null, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
     },
   };
 }

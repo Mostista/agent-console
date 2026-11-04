@@ -1,10 +1,22 @@
 /**
- * The orchestrator's milestone state, read from the SERVER (`agent.status.milestones` as it changed over the run), not from the
+ * The orchestrator's milestone state, read from the SERVER (`agent.status.board` as it changed over the run; the board replaced the
+ * milestones list in T8, docs/looping-plan.md, and a snapshot is its active items with the done ones as indexes), not from the
  * agent's tool calls: the agent may set them with `milestones` (`done: N`, `done: [i, j]` in any order, or `completed: n`) or with Claude's TodoWrite, and the
  * criteria must not care which. When a run has no recorded server history (old fixtures, tests), the agent's own calls are
  * replayed instead, understanding all three spellings.
  */
-import type { AgentSummary, TranscriptItem } from '@console/shared';
+import { activeItems, type AgentSummary, type Board, type TranscriptItem } from '@console/shared';
+
+/** The inverse, for fixtures: a board from titles, done indexes and the current one. */
+export function boardFromSnapshot(m: { items: string[]; done: number[]; current: number | null }): Board {
+  return { items: m.items.map((title, i) => ({ id: `b${i + 1}`, title, status: m.done.includes(i) ? 'done' : m.current === i ? 'doing' : 'todo' })), next: m.items.length + 1 };
+}
+
+/** A board as the older snapshot shape the criteria score: active titles in order, done ones as indexes. */
+export function snapshotOf(board: Board): { items: string[]; done: number[] } {
+  const items = activeItems(board);
+  return { items: items.map((i) => i.title), done: items.map((i, idx) => (i.status === 'done' ? idx : -1)).filter((i) => i >= 0) };
+}
 import { isTool, resultOf, toolCalls } from './tx.js';
 import type { MilestoneSnapshot, RunData } from './types.js';
 
@@ -14,11 +26,11 @@ export function historyFromEvents(events: Iterable<{ t?: string; type?: string; 
   let last = 'null';
   for (const ev of events) {
     if (ev.type !== 'agent.updated' || ev.agent?.config.id !== agentId || !ev.t) continue;
-    const m = ev.agent.status.milestones;
+    const m = ev.agent.status.board;
     const key = JSON.stringify(m ?? null);
     if (key === last) continue;
     last = key;
-    if (m) out.push({ at: ev.t, items: [...m.items], done: [...m.done] });
+    if (m) out.push({ at: ev.t, ...snapshotOf(m) });
   }
   return out;
 }
@@ -85,8 +97,11 @@ export function stateAt(history: readonly MilestoneSnapshot[], at: string, slack
 
 /** The state at the end of the run: the server's final status wins over the history. */
 export function finalMilestones(run: RunData): { total: number; done: number } | null {
-  const status = run.orchestrator.status.milestones;
-  if (status) return { total: status.items.length, done: status.done.length };
+  const status = run.orchestrator.status.board;
+  if (status) {
+    const snap = snapshotOf(status);
+    return { total: snap.items.length, done: snap.done.length };
+  }
   const last = milestoneHistory(run).at(-1);
   return last ? { total: last.items.length, done: last.done.length } : null;
 }

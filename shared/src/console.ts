@@ -7,7 +7,7 @@
 export const CONSOLE_SERVER = 'console';
 export const consoleToolName = (tool: string): string => `mcp__${CONSOLE_SERVER}__${tool}`;
 /** Tool names (without the mcp__ prefix) that the agent calls by itself. `approve` is only called by the CLI. */
-export const CONSOLE_TOOLS = ['milestones', 'request', 'message', 'handoff_note', 'approve'] as const;
+export const CONSOLE_TOOLS = ['board', 'milestones', 'request', 'message', 'handoff_note', 'approve'] as const;
 
 const MESSAGE_FROM = /^\[message from (.+?)\] ([\s\S]*)$/;
 const CONSOLE_NOTE = /^\[console\] ([\s\S]*)$/;

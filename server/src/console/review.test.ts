@@ -156,15 +156,16 @@ describe('6. milestone counts', () => {
     const { rt, svc, w1 } = team();
     expect(svc.milestones(w1, { set: ['a', 'b', 'c'] })).toBe('ok 0/3, open: a; b; c');
     expect(svc.milestones(w1, { completed: 3 })).toBe('ok 3/3, all done');
-    expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [0, 1, 2] });
+    const statuses = () => rt.manager.getAgent(w1).status.board!.items.map((i) => i.status);
+    expect(statuses()).toEqual(['done', 'done', 'done']);
     expect(svc.milestones(w1, { completed: 4 })).toMatch(/^error: completed must be a whole number from 0 to 3/);
-    expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [0, 1, 2] });
+    expect(statuses()).toEqual(['done', 'done', 'done']);
     expect(svc.milestones(w1, { done: 1 })).toMatch(/^error: done must be a list of 0-based indexes/);
     // out of order, additive; the reply stays the progress line
     expect(svc.milestones(w1, { completed: 0 })).toBe('ok 0/3, open: a; b; c');
     expect(svc.milestones(w1, { done: [2] })).toBe('ok 1/3, open: a; b');
     expect(svc.milestones(w1, { done: [0] })).toBe('ok 2/3, open: b');
-    expect(rt.manager.getAgent(w1).status.milestones).toMatchObject({ done: [0, 2], current: 1 });
+    expect(statuses()).toEqual(['done', 'doing', 'done']);
   });
 });
 
@@ -325,7 +326,7 @@ describe('13. delivery failure on accept/veto', () => {
     const agents = {
       listAgents: () => rt.manager.listAgents(),
       hasAgent: (id: string) => rt.manager.hasAgent(id),
-      setMilestones: () => undefined,
+      setBoard: () => undefined,
       permissionMode: () => rt.manager.permissionMode(),
       sendMessage: (id: string, text: string, o?: { automated?: boolean }) => {
         if (state.fail) throw new Error('spawn failed');

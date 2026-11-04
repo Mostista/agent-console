@@ -3,10 +3,10 @@
  *
  * At a turn end with the context at or past the agent's handoff threshold, the manager asks the agent for a handoff note. At the
  * next turn end it takes the note written since the ask (or, for an agent without console tools, its reply), ends the session with
- * reason `handoff`, starts generation N+1 on a new session id (milestones kept) and sends the note as that generation's first message.
+ * reason `handoff`, starts generation N+1 on a new session id (the board kept) and sends the note as that generation's first message.
  * The wording and the decisions live here so they can be tested without a process.
  */
-import type { Milestones } from '@console/shared';
+import { activeItems, type Board } from '@console/shared';
 import { neutralizeResultText } from './subagent.js';
 
 /** What the note must cover, in the order the ask lists it. */
@@ -97,14 +97,15 @@ export function pickHandoffNote(stored: { ts: string; text: string } | undefined
   return reply === '' ? null : { text: reply, source: 'reply' };
 }
 
-/** The note when the agent wrote none: the milestones it had (the only state the console holds) and what to do about it. */
-export function fallbackHandoffNote(milestones: Milestones | null): string {
+/** The note when the agent wrote none: the board it had (the only state the console holds; docs/looping-plan.md 3.5) and what to do about it. */
+export function fallbackHandoffNote(board: Board | null): string {
   const lines = ['No handoff note was written before the handoff.'];
-  if (milestones && milestones.items.length > 0) {
-    lines.push('Milestones (kept):');
-    milestones.items.forEach((label, i) => {
-      const state = milestones.done.includes(i) ? 'done' : milestones.current === i ? 'in progress' : 'open';
-      lines.push(`${i + 1}. ${label} (${state})`);
+  const items = activeItems(board);
+  if (items.length > 0) {
+    lines.push('Board (kept):');
+    items.forEach((item, i) => {
+      const state = item.status === 'done' ? 'done' : item.status === 'doing' ? 'in progress' : item.status === 'blocked' ? `blocked${item.note ? `: ${item.note}` : ''}` : 'open';
+      lines.push(`${i + 1}. ${item.title} (${state}${item.owner ? `, owner ${item.owner}` : ''})`);
     });
   }
   lines.push('Re-read the working folder (git status, recent changes, notes) to find where you were, then continue.');

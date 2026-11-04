@@ -93,10 +93,20 @@ describe('pickHandoffNote', () => {
 });
 
 describe('fallbackHandoffNote', () => {
-  it('lists the kept milestones with their state', () => {
-    const text = fallbackHandoffNote({ items: ['a', 'b', 'c'], done: [0], current: 1 });
+  it('lists the kept board items with their state, note and owner; dropped ones are left out', () => {
+    const text = fallbackHandoffNote({
+      items: [
+        { id: 'b1', title: 'a', status: 'done' },
+        { id: 'b2', title: 'b', status: 'doing', owner: 'scout' },
+        { id: 'b3', title: 'c', status: 'todo' },
+        { id: 'b4', title: 'd', status: 'blocked', note: 'no key' },
+        { id: 'b5', title: 'e', status: 'dropped' },
+      ],
+      next: 6,
+    });
     expect(text).toContain('No handoff note was written');
-    expect(text).toContain('1. a (done)\n2. b (in progress)\n3. c (open)');
-    expect(fallbackHandoffNote(null)).not.toContain('Milestones');
+    expect(text).toContain('Board (kept):\n1. a (done)\n2. b (in progress, owner scout)\n3. c (open)\n4. d (blocked: no key)');
+    expect(text).not.toContain('e (');
+    expect(fallbackHandoffNote(null)).not.toContain('Board');
   });
 });

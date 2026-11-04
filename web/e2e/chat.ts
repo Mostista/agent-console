@@ -22,7 +22,7 @@ const WS = 'C:\\agent-console\\data\\workspace';
 function agent(state: string): AgentSummary {
   return {
     config: { id: 'a1', name: 'Ada', role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'medium', fallbackModel: null, fastMode: false, mode: 'normal', handoffThreshold: 150000, reportsTo: null, sprite: 'wizard', cwd: null, systemPrompt: '' } as unknown as AgentSummary['config'],
-    status: { agentId: 'a1', state, generation: 1, sessionId: null, contextTokens: 1000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: ts } as unknown as AgentSummary['status'],
+    status: { agentId: 'a1', state, generation: 1, sessionId: null, contextTokens: 1000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: ts } as unknown as AgentSummary['status'],
   };
 }
 

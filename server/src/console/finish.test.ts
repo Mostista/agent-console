@@ -226,11 +226,10 @@ describe('the finish guard for unanswered requests', () => {
     svc.milestones(w, { completed: 2 });
     const reply = svc.finish(w, { outcome: 'Done' });
     expect(reply).toBe('Marked the last milestone done. ok: you are finished. Reply with one short closing line.');
-    const ms = rt.manager.getAgent(w).status.milestones!;
-    expect(ms.done).toEqual([0, 1, 2]);
-    expect(ms.current).toBeNull();
+    const items = rt.manager.getAgent(w).status.board!.items;
+    expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     expect(rt.manager.timeline(w, 20).some((e) => e.text === 'Milestone 3 of 3 closed at finish: Verify and finish')).toBe(true);
-    expect(ms.closedAtFinish).toEqual([2]); // only the one finish closed, not the two the agent ticked
+    expect(items.map((i) => i.closedAtFinish ?? false)).toEqual([false, false, true]); // only the one finish closed, not the two the agent ticked
     expect(rt.manager.timeline(w, 20).filter((e) => e.text.startsWith('Reached milestone')).length).toBe(2);
     await until(() => finishedOf(rt, w) !== null);
   });
@@ -242,8 +241,8 @@ describe('the finish guard for unanswered requests', () => {
     svc.milestones(w, { completed: 2 });
     svc.request(w, { title: 'Which one?', kind: 'question' });
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open .* your question "Which one\?" is still unanswered/);
-    expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0, 1]);
-    expect(rt.manager.getAgent(w).status.milestones!.closedAtFinish).toBeUndefined(); // a refusal closes nothing
+    expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'doing']);
+    expect(rt.manager.getAgent(w).status.board!.items.some((i) => i.closedAtFinish)).toBe(false); // a refusal closes nothing
   });
 
   it('marks all open milestones done and finishes, however many are open', async () => {
@@ -251,10 +250,9 @@ describe('the finish guard for unanswered requests', () => {
     svc.milestones(w, { set: ['a', 'b', 'c'] });
     svc.milestones(w, { completed: 1 });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
-    const ms = rt.manager.getAgent(w).status.milestones!;
-    expect(ms.done).toEqual([0, 1, 2]);
-    expect(ms.current).toBeNull();
-    expect(ms.closedAtFinish).toEqual([1, 2]);
+    const items = rt.manager.getAgent(w).status.board!.items;
+    expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
+    expect(items.map((i) => i.closedAtFinish ?? false)).toEqual([false, true, true]);
     const lines = rt.manager.timeline(w, 20).map((e) => e.text);
     expect(lines).toContain('Milestone 2 of 3 closed at finish: b');
     expect(lines).toContain('Milestone 3 of 3 closed at finish: c');
@@ -266,8 +264,8 @@ describe('the finish guard for unanswered requests', () => {
     const { rt, svc, w } = setup();
     svc.milestones(w, { set: ['a', 'b', 'c'] });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open milestones done. ok: you are finished. Reply with one short closing line.');
-    expect(rt.manager.getAgent(w).status.milestones!.done).toEqual([0, 1, 2]);
-    expect(rt.manager.getAgent(w).status.milestones!.closedAtFinish).toEqual([0, 1, 2]);
+    expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
+    expect(rt.manager.getAgent(w).status.board!.items.every((i) => i.closedAtFinish)).toBe(true);
     await until(() => finishedOf(rt, w) !== null);
   });
 
@@ -276,7 +274,7 @@ describe('the finish guard for unanswered requests', () => {
     svc.milestones(w, { set: ['a', 'b', 'c'] });
     svc.milestones(w, { completed: 3 });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('ok: you are finished. Reply with one short closing line.');
-    expect(rt.manager.getAgent(w).status.milestones!.closedAtFinish).toBeUndefined();
+    expect(rt.manager.getAgent(w).status.board!.items.some((i) => i.closedAtFinish)).toBe(false);
     await until(() => finishedOf(rt, w) !== null);
   });
 

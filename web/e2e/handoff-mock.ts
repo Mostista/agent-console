@@ -17,7 +17,7 @@ const t = (h: number, m: number) => new Date(2026, 10, 4, h, m).toISOString();
 
 const agent: AgentSummary = {
   config: { id: 'a1', name: 'orchestrator', role: 'orchestrator', customRole: null, model: 'claude-opus-5-5', effort: 'medium', fallbackModel: null, fastMode: false, mode: 'lean', handoffThreshold: 200_000, reportsTo: null, sprite: 'wizard', cwd: null, systemPrompt: '' },
-  status: { agentId: 'a1', state: 'waiting', generation: 3, sessionId: 's3', contextTokens: 42_100, contextWindow: 1_000_000, handoffThreshold: 200_000, tokensUsedTotal: 1_260_000, tokensThisGen: 318_000, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: t(14, 30) },
+  status: { agentId: 'a1', state: 'waiting', generation: 3, sessionId: 's3', contextTokens: 42_100, contextWindow: 1_000_000, handoffThreshold: 200_000, tokensUsedTotal: 1_260_000, tokensThisGen: 318_000, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: t(14, 30) },
   finished: null,
 };
 

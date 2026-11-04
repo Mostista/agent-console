@@ -19,7 +19,7 @@ import {
   similarity,
   touchesFile,
 } from './interaction.js';
-import { historyFromEvents, replayMilestones } from './milestones.js';
+import { boardFromSnapshot, historyFromEvents, replayMilestones } from './milestones.js';
 import { scenarioById } from './registry.js';
 import { scoreRun } from './score.js';
 import { Tx, agent, at } from './testkit.js';
@@ -957,7 +957,7 @@ describe('milestones', () => {
   const ms = (t: Tx, sec: number, input: Record<string, unknown>) => t.tool(sec, 'mcp__console__milestones', input, { text: 'ok 1/5' });
   const run = (tx: Tx, status: { items: string[]; done: number[]; current: number | null } | null = null): RunData => {
     const base = designRun();
-    return { ...base, scenario: spec, inbox: [], userLog: [], transcripts: { o: tx.items }, orchestrator: { ...base.orchestrator, status: { ...base.orchestrator.status, milestones: status } } };
+    return { ...base, scenario: spec, inbox: [], userLog: [], transcripts: { o: tx.items }, orchestrator: { ...base.orchestrator, status: { ...base.orchestrator.status, board: status ? boardFromSnapshot(status) : null } } };
   };
   /** Set first, then work, then one tick per step. */
   const progressive = (): Tx => {
@@ -1035,7 +1035,7 @@ describe('milestones', () => {
     expect(crit(lateSet, 'milestones-set')).toMatchObject({ ok: false, detail: expect.stringMatching(/only after the first Write/) });
   });
   it('historyFromEvents keeps the changes of one agent\'s milestones from recorded agent.updated messages', () => {
-    const ev = (t: string, id: string, milestones: { items: string[]; done: number[]; current: number | null } | null) => ({ t, type: 'agent.updated', agent: { config: { id }, status: { milestones } } }) as never;
+    const ev = (t: string, id: string, milestones: { items: string[]; done: number[]; current: number | null } | null) => ({ t, type: 'agent.updated', agent: { config: { id }, status: { board: milestones ? boardFromSnapshot(milestones) : null } } }) as never;
     const m = (done: number[]) => ({ items: LABELS, done, current: null });
     const out = historyFromEvents([ev('a', 'o', null), ev('b', 'o', m([])), ev('c', 'o', m([])), ev('d', 'x', m([0])), ev('e', 'o', m([0, 1]))], 'o');
     expect(out).toEqual([{ at: 'b', items: LABELS, done: [] }, { at: 'e', items: LABELS, done: [0, 1] }]);

@@ -98,8 +98,22 @@ export function toolArgSummary(name: string, input: Record<string, unknown>): st
     case 'mcp__console__milestones': {
       if (Array.isArray(input.set)) return `set ${input.set.length} milestones`;
       const parts: string[] = [];
+      if (typeof input.completed === 'number') parts.push(`${input.completed} done`);
+      if (Array.isArray(input.done)) parts.push(`done ${input.done.map((i) => `#${Number(i) + 1}`).join(', ')}`);
       if (typeof input.done === 'number') parts.push(`done #${input.done + 1}`);
       if (typeof input.current === 'number') parts.push(`now #${input.current + 1}`);
+      return parts.join(' · ');
+    }
+    case 'mcp__console__board': {
+      const parts: string[] = [];
+      const count = (v: unknown) => (Array.isArray(v) ? v.length : v === undefined ? 0 : 1);
+      if (count(input.add) > 0) parts.push(`add ${count(input.add)}`);
+      if (count(input.update) > 0) {
+        const ups = (Array.isArray(input.update) ? input.update : [input.update]) as Array<{ id?: unknown; status?: unknown }>;
+        parts.push(ups.map((u) => `${typeof u.id === 'string' ? u.id : '?'}${typeof u.status === 'string' ? ` ${u.status}` : ''}`).join(', '));
+      }
+      if (count(input.drop) > 0) parts.push(`drop ${count(input.drop)}`);
+      if (count(input.order) > 0) parts.push('reorder');
       return parts.join(' · ');
     }
     case 'mcp__console__handoff_note':

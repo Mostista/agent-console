@@ -168,7 +168,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
           if (next.ask && chatAsked < MAX_CHAT_ANSWERS) user.observeChat(chatItem(orchId, next.ask, ++chatAsked));
         }
       }
-      const events: RunEvents = { spawn: subs.length > 0, milestones: orch.status.milestones != null, files: hasNewFile(work, setupNames) };
+      const events: RunEvents = { spawn: subs.length > 0, milestones: orch.status.board != null, files: hasNewFile(work, setupNames) };
       await user.tick(events);
       const peersBusy = peerIds.some((id) => {
         const a = client.agents.get(id);

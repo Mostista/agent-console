@@ -266,7 +266,7 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
           {pending > 0 && <span className="cnt">{pending}</span>}
         </button>
         <button type="button" role="tab" aria-selected={tab === 'milestones'} className={`p-tab${tab === 'milestones' ? ' on' : ''}`} onClick={() => setTab('milestones')}>
-          Milestones
+          Board
         </button>
         <button type="button" role="tab" aria-selected={tab === 'timeline'} className={`p-tab${tab === 'timeline' ? ' on' : ''}`} onClick={() => setTab('timeline')}>
           Timeline
