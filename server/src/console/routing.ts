@@ -6,6 +6,18 @@ export interface RoutingAgent {
   name: string;
   role: AgentRole;
   reportsTo: string | null;
+  /** The agent that spawned it (a worker); null or missing for agents the user made. */
+  spawnedBy?: string | null;
+}
+
+/**
+ * A parent and its own worker, either way round: `b` was spawned by or reports to `a`, or the reverse. Messages inside a
+ * family are never rate-limited or loop-blocked (docs/autonomy-plan.md, T1): that is how a lead runs its team.
+ */
+export function isFamily(a: RoutingAgent, b: RoutingAgent): boolean {
+  if (a.id === b.id) return false;
+  const childOf = (child: RoutingAgent, parent: RoutingAgent) => child.spawnedBy === parent.id || child.reportsTo === parent.id;
+  return childOf(a, b) || childOf(b, a);
 }
 
 export type RequestRoute = { to: 'user' } | { to: 'orchestrator'; orchestrator: RoutingAgent };

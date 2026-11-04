@@ -47,6 +47,7 @@ import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
+import type { WorkerTurn } from '../console/nudges.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 import {
   formatFailureMessage,
@@ -105,6 +106,8 @@ export interface ConsoleHooks {
   systemNote(agentId: string, title: string, detail: string): void;
   /** A top-level agent's turn ended with nothing else queued for it; `text` is its final message (the console may turn a question in it into an inbox card). */
   onAgentIdle?(agentId: string, text: string): void;
+  /** A worker's turn ended and `text` (its report, possibly empty) was delivered to its parent as `[result from <name>]`. */
+  onWorkerResult?(workerId: string, parentId: string, text: string): void;
 }
 
 /** Tool that answers permission prompts when the global mode is not bypassPermissions. */
@@ -174,6 +177,8 @@ interface Runtime {
   reports: number;
   /** Workers: when the task or follow-up it is on was sent (ms, this.now); null when it owes nothing, or after a server restart. */
   workStartedAt: number | null;
+  /** Tool calls seen since `workStartedAt` (the silent-worker nudge quotes it). */
+  turnToolCalls: number;
   /** Workers: the text of the latest result delivered, kept for the retire report. Null before the first report and after a restart (the transcript is read then). */
   lastReport: string | null;
   /**
@@ -264,6 +269,7 @@ export class AgentManager {
         awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
         reports: row.reports,
         workStartedAt: null,
+        turnToolCalls: 0,
         lastReport: null,
         parentName: null,
         turnTail: null,
@@ -427,6 +433,7 @@ export class AgentManager {
       awaitingResult: config.spawnedBy != null,
       reports: 0,
       workStartedAt: config.spawnedBy != null ? this.now() : null,
+      turnToolCalls: 0,
       lastReport: null,
       parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
       turnTail: null,
@@ -453,6 +460,20 @@ export class AgentManager {
     return [...this.runtimes.values()]
       .filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error' && (rt.awaitingResult || this.isActive(rt)))
       .map((rt) => rt.config.name);
+  }
+
+  /**
+   * Every worker whose process is in a turn right now (its task or a follow-up; not one still queued for a slot), with when that
+   * turn's message was sent and the tool calls since (ConsoleAgents, for the silent-worker nudge).
+   */
+  workersInTurn(): WorkerTurn[] {
+    const out: WorkerTurn[] = [];
+    for (const rt of this.runtimes.values()) {
+      const parentId = rt.config.spawnedBy;
+      if (parentId == null || rt.finished !== null || !rt.awaitingResult || !this.isActive(rt) || rt.workStartedAt === null) continue;
+      out.push({ id: rt.config.id, name: rt.config.name, parentId, startedAt: rt.workStartedAt, toolCalls: rt.turnToolCalls });
+    }
+    return out;
   }
 
   /** The `team` tool: one entry per worker the agent spawned (retired ones included), in the order they were made. */
@@ -614,6 +635,7 @@ export class AgentManager {
     if (rt.config.spawnedBy != null && !rt.awaitingResult) {
       rt.awaitingResult = true;
       rt.workStartedAt = this.now();
+      rt.turnToolCalls = 0;
       this.store.setResultSent(rt.config.id, false);
     }
     const msg: Outgoing = options.images && options.images.length > 0 ? { text, images: options.images } : { text };
@@ -1421,6 +1443,7 @@ export class AgentManager {
       this.store.confirmSession(sessionId);
     }
     if (out.items.length > 0) this.record(rt, out.items);
+    for (const item of out.items) if (item.kind === 'tool_call') rt.turnToolCalls++;
     for (const delta of out.deltas) this.opts.broadcast({ type: 'transcript.delta', agentId, delta });
     for (const r of out.tokenRecords) this.store.upsertTokenRecord(agentId, sessionId, r);
 
@@ -1494,8 +1517,15 @@ export class AgentManager {
     rt.lastReport = text;
     this.store.setReports(id, rt.reports);
     const status = this.status(rt);
-    this.reportToParent(rt, formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }), text, false);
+    const delivered = this.reportToParent(rt, formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }), text, false);
     this.emitAgent(rt); // `reported` / `reports` changed
+    if (delivered && rt.config.spawnedBy) {
+      try {
+        this.consoleHooks?.onWorkerResult?.(id, rt.config.spawnedBy, text);
+      } catch (err) {
+        this.log(`[${name}] report hook failed: ${errText(err)}`);
+      }
+    }
   }
 
   /** A worker that will never produce the result it owes (crashed, stopped, deleted before it finished): the parent is told, once. */
@@ -1521,13 +1551,14 @@ export class AgentManager {
    * Delivers a subagent's result (or failure notice) to its parent as a normal message: queued while the parent is mid-turn,
    * a new turn when it is idle. Logged like an agent message, so the graph edge lights up and both timelines show it.
    * A parent that has finished gets nothing; the user gets a short inbox note instead. A parent that was deleted: dropped.
+   * True when the parent got the message.
    */
-  private reportToParent(child: Runtime, message: string, logText: string, failed: boolean): void {
+  private reportToParent(child: Runtime, message: string, logText: string, failed: boolean): boolean {
     const parentId = child.config.spawnedBy;
     const parent = parentId ? this.runtimes.get(parentId) : undefined;
     if (!parent) {
       this.log(`[${child.config.name}] its parent is gone: the result was dropped`);
-      return;
+      return false;
     }
     const childName = child.config.name;
     if (parent.finished) {
@@ -1537,17 +1568,18 @@ export class AgentManager {
         `${childName} ${failed ? 'failed' : 'finished'} after ${parent.config.name} had finished`,
         `${shown.length > 300 ? `${shown.slice(0, 299)}…` : shown} (the whole text is in ${childName}'s chat)`,
       );
-      return;
+      return false;
     }
     try {
       this.sendMessage(parent.config.id, message, { automated: true });
     } catch (err) {
       this.log(`[${childName}] could not deliver its result to ${parent.config.name}: ${errText(err)}`);
-      return;
+      return false;
     }
     this.journal.message(child.config.id, parent.config.id, logText);
     this.journal.event(parent.config.id, 'message_received', failed ? `${childName} failed` : `Result from ${childName}`, child.config.id);
     this.journal.event(child.config.id, 'message_sent', `Reported to ${parent.config.name}`, parent.config.id);
+    return true;
   }
 
   private updateWindows(agentId: string, fiveHour: UsageWindows['fiveHour'], sevenDay: UsageWindows['sevenDay']): void {
