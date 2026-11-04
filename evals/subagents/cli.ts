@@ -94,8 +94,10 @@ async function main(): Promise<void> {
   }
 
   const startedAt = new Date();
-  const runRoot = path.join(REPO_ROOT, 'evals', '.runs', stamp(startedAt));
-  fs.mkdirSync(runRoot, { recursive: true });
+  // Two invocations started in the same second must not share a folder (and so a SQLite file: "database is locked").
+  let runRoot = path.join(REPO_ROOT, 'evals', '.runs', stamp(startedAt));
+  for (let n = 2; fs.existsSync(runRoot); n++) runRoot = path.join(REPO_ROOT, 'evals', '.runs', `${stamp(startedAt)}-${n}`);
+  fs.mkdirSync(runRoot);
   const log = (m: string): void => console.log(`[eval ${new Date().toLocaleTimeString('en-GB')}] ${m}`);
 
   let variantLabel: string | null = null;
