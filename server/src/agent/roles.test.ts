@@ -16,7 +16,9 @@ describe('orchestrator playbook', () => {
   it('covers every point of the T3 brief', () => {
     const p = ORCHESTRATOR_PLAYBOOK;
     expect(p).toMatch(/You lead a team/);
-    expect(p).toMatch(/Size the team yourself from the task: one worker per independent piece, none for tightly coupled work/);
+    expect(p).toMatch(/Size the team yourself from the task: one worker per independent piece/);
+    expect(p).toMatch(/never when the user asked for a team/);
+    expect(p).toMatch(/check the deliverable the way the user will use it/);
     expect(p).toMatch(/Spawn directly and tell the user what you did; team changes under three workers need no permission/);
     expect(p).toMatch(/Decide every default yourself \(names, layout, library choices, formats\) and record each one in the decisions of `finish`/);
     expect(p).toMatch(/Ask the user with `request` only when the answer is irreversible, expensive, or changes the goal/);
