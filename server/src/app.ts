@@ -186,6 +186,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const who = (req: { headers: Record<string, unknown> }): string => String(req.headers['x-agent-id']);
     const body = (req: { body: unknown }): Record<string, unknown> => (typeof req.body === 'object' && req.body !== null ? (req.body as Record<string, unknown>) : {});
 
+    tools.post('/api/console/board', async (req) => ({ text: consoleSvc.board(who(req), body(req)) }));
     tools.post('/api/console/milestones', async (req) => ({ text: consoleSvc.milestones(who(req), body(req)) }));
     tools.post('/api/console/request', async (req) => ({ text: consoleSvc.request(who(req), body(req)) }));
     tools.post('/api/console/message', async (req) => ({ text: consoleSvc.message(who(req), body(req)) }));

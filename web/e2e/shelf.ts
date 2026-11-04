@@ -80,7 +80,7 @@ function agent(
       fastMode: null,
       queued: 0,
       paused: false,
-      milestones: null,
+      board: null,
       error: null,
       updatedAt: ts,
     },

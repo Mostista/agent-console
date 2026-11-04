@@ -151,6 +151,43 @@ describe('inbox snapshot and counts', () => {
   });
 });
 
+describe('Store migration 13 (board)', () => {
+  it('converts stored milestones into a board (done, current, closedAtFinish kept) and leaves agents without any at null', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-store-'));
+    try {
+      const file = path.join(dir, 'console.db');
+      const db = new DatabaseSync(file);
+      db.exec('CREATE TABLE migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);');
+      for (const m of MIGRATIONS.filter((x) => x.id <= 12)) {
+        db.exec(m.sql);
+        db.prepare('INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)').run(m.id, m.name, 't');
+      }
+      const insert = `INSERT INTO agents (id, name, role, model, effort, mode, handoff_threshold, sprite, system_prompt, state, created_at, milestones) VALUES (?, ?, 'worker', 'claude-haiku-5-5', 'low', 'lean', 100000, 'knight', '', 'stopped', 't', ?)`;
+      db.prepare(insert).run('a1', 'with', JSON.stringify({ items: ['Plan', 'Build', 'Test'], done: [0, 2], current: 1, closedAtFinish: [2] }));
+      db.prepare(insert).run('a2', 'without', null);
+      db.prepare(insert).run('a3', 'junk', '{not json');
+      db.close();
+
+      const store = new Store(file);
+      expect(store.appliedMigrations().map((m) => m.id)).toEqual(MIGRATIONS.map((m) => m.id));
+      const rows = store.listAgents();
+      expect(rows.find((r) => r.config.id === 'a1')!.board).toEqual({
+        items: [
+          { id: 'b1', title: 'Plan', status: 'done' },
+          { id: 'b2', title: 'Build', status: 'doing' },
+          { id: 'b3', title: 'Test', status: 'done', closedAtFinish: true },
+        ],
+        next: 4,
+      });
+      expect(rows.find((r) => r.config.id === 'a2')!.board).toBeNull();
+      expect(rows.find((r) => r.config.id === 'a3')!.board).toBeNull();
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+});
+
 describe('Store migration 4 (console-mcp, inbox)', () => {
   it('upgrades a phase-2 database in place: agents, transcript and settings survive; new tables start empty', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-store-'));
@@ -173,12 +210,12 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       expect(store.appliedMigrations().map((m) => m.id)).toEqual(MIGRATIONS.map((m) => m.id));
       const row = store.listAgents()[0]!;
       expect(row.config).toMatchObject({ id: 'a1', name: 'old', systemPrompt: 'keep me', reportsTo: null });
-      expect(row.milestones).toBeNull();
+      expect(row.board).toBeNull();
       expect(store.listTranscript('a1', 0, 10)).toHaveLength(1);
       expect(store.getSetting('permissionMode')).toBe('manual');
       expect(store.listInboxItems()).toEqual([]);
 
-      store.setMilestones('a1', { items: ['a', 'b', 'c'], done: [0], current: 1 });
+      store.setBoard('a1', { items: [{ id: 'b1', title: 'a', status: 'done' }, { id: 'b2', title: 'b', status: 'doing', owner: 'old', note: 'n' }, { id: 'b3', title: 'c', status: 'todo' }], next: 4 });
       store.updateAgentConfig({ ...row.config, reportsTo: 'a1' });
       store.insertInboxItem({
         id: 'i1', agentId: 'a1', kind: 'question', title: 't', detail: null, tool: null, status: 'pending', comment: null,
@@ -190,7 +227,10 @@ describe('Store migration 4 (console-mcp, inbox)', () => {
       store.close();
 
       const reopened = new Store(file);
-      expect(reopened.listAgents()[0]).toMatchObject({ milestones: { items: ['a', 'b', 'c'], done: [0], current: 1 }, config: { reportsTo: 'a1' } });
+      expect(reopened.listAgents()[0]).toMatchObject({
+        board: { items: [{ id: 'b1', title: 'a', status: 'done' }, { id: 'b2', title: 'b', status: 'doing', owner: 'old', note: 'n' }, { id: 'b3', title: 'c', status: 'todo' }], next: 4 },
+        config: { reportsTo: 'a1' },
+      });
       reopened.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

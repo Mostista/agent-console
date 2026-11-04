@@ -236,7 +236,7 @@ export interface UserAction {
 }
 
 /**
- * The orchestrator's milestone state as the SERVER showed it (`agent.status.milestones`), one entry per change. Read from the
+ * The orchestrator's milestone state as the SERVER showed it (`agent.status.board`, as active titles plus done indexes), one entry per change. Read from the
  * server, not from the agent's tool calls, so it holds whichever way the agent set them (`milestones` with `done` or
  * `completed`, or Claude's TodoWrite).
  */

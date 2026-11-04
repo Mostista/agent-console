@@ -42,7 +42,7 @@ import { useStore } from '../state/store';
 import { EdgePopover, type EdgePopoverTarget } from './EdgePopover';
 import { LinkEdgeView, useReducedMotion, type LinkEdge } from './GraphEdges';
 import { Icon } from './Icon';
-import { MilestoneBar } from './MilestonesPane';
+import { BoardBar } from './MilestonesPane';
 import { InlineName, StatusBubble } from './NodeExtras';
 import { Sprite, type SpriteMood } from './Sprite';
 
@@ -125,7 +125,7 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
       {requests > 0 && <span className="rq-chip">{requests === 1 ? '1 request' : `${requests} requests`}</span>}
       <div className="n-left">
         <Sprite sprite={agent.config.sprite} size={48} mood={mood} />
-        <MilestoneBar milestones={agent.status.milestones} working={busy} />
+        <BoardBar board={agent.status.board} working={busy} />
       </div>
       <div className="n-text">
         <InlineName id={id} className="n-name" />

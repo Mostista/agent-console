@@ -1,4 +1,4 @@
-import type { CompletionReport, Milestones } from '@console/shared';
+import { activeItems, type Board, type CompletionReport } from '@console/shared';
 
 /** Pure helpers for finishing an agent and its completion report. Nothing here costs tokens or touches the database. */
 
@@ -25,7 +25,7 @@ export function workedWith(partnerIds: readonly string[], nameOf: (id: string) =
 }
 
 export interface SummaryInput {
-  milestones: Milestones | null;
+  board: Board | null;
   workedWith: CompletionReport['workedWith'];
   /** The agent's last assistant message (any length), or null when it never said anything. */
   lastText: string | null;
@@ -33,18 +33,18 @@ export interface SummaryInput {
 
 /**
  * The free report (zero tokens) for an agent that finishes without writing one: the user marked it, or it crashed.
- * Built from what the console knows: milestones (done of total, with names), who it messaged, and its last message
+ * Built from what the console knows: the board (done of total, with names; blocked items with their note), who it messaged, and its last message
  * trimmed to about 400 characters. Decisions stay empty.
  */
 export function buildSummaryReport(input: SummaryInput): CompletionReport {
   const parts: string[] = [];
-  const m = input.milestones;
-  if (m && m.items.length > 0) {
-    const done = [...m.done].sort((a, b) => a - b).filter((i) => i >= 0 && i < m.items.length);
-    const left = m.items.map((_, i) => i).filter((i) => !done.includes(i));
-    let line = `Milestones: ${done.length} of ${m.items.length} done`;
-    if (done.length > 0) line += ` (${done.map((i) => m.items[i]).join(', ')})`;
-    if (left.length > 0) line += `; not done: ${left.map((i) => m.items[i]).join(', ')}`;
+  const items = activeItems(input.board);
+  if (items.length > 0) {
+    const done = items.filter((i) => i.status === 'done');
+    const left = items.filter((i) => i.status !== 'done');
+    let line = `Milestones: ${done.length} of ${items.length} done`;
+    if (done.length > 0) line += ` (${done.map((i) => i.title).join(', ')})`;
+    if (left.length > 0) line += `; not done: ${left.map((i) => (i.status === 'blocked' ? `${i.title} (blocked${i.note ? `: ${i.note}` : ''})` : i.title)).join(', ')}`;
     parts.push(`${line}.`);
   }
   if (input.workedWith.length > 0) parts.push(`Messaged: ${input.workedWith.map((w) => w.name).join(', ')}.`);

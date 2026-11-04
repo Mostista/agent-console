@@ -1,39 +1,69 @@
-import type { AgentSummary, Milestones } from '@console/shared';
-import { CLOSED_AT_FINISH_TITLE, milestoneBarTitle, milestoneItems } from '../lib/milestones';
+import type { AgentSummary, Board } from '@console/shared';
+import { boardCounts } from '@console/shared';
+import { boardBarItems, boardBarTitle, boardItems, boardStateLabel, CLOSED_AT_FINISH_TITLE, hasBar } from '../lib/board';
+import { useStore } from '../state/store';
 import { Icon } from './Icon';
+import { Sprite } from './Sprite';
 
-/** The thin segmented bar under a node's sprite (mockup: .mbar). Filled = done, pulsing = current (only while the agent is working, as in the mockup). */
-export function MilestoneBar({ milestones, working = false }: { milestones: Milestones | null; working?: boolean }) {
-  if (!milestones || milestones.items.length === 0) return null;
-  const items = milestoneItems(milestones);
+/**
+ * The thin segmented bar under a node's sprite (mockup: .mbar), one segment per active board item (dropped ones take none, so the
+ * total can grow and shrink). Filled = done, pulsing = doing (only while the agent is working, as in the mockup), amber = blocked.
+ */
+export function BoardBar({ board, working = false }: { board: Board | null; working?: boolean }) {
+  if (!board || !hasBar(board)) return null;
+  const { done, total, blocked } = boardCounts(board);
   return (
-    <div className="mbar" title={milestoneBarTitle(milestones)} role="img" aria-label={`${milestones.done.length} of ${milestones.items.length} milestones done`}>
-      {items.map((it, i) => (
-        <i key={i} className={it.state === 'd' ? (it.closed ? 'd x' : 'd') : working && it.state === 'c' ? 'c' : undefined} />
+    <div className="mbar" title={boardBarTitle(board)} role="img" aria-label={`${done} of ${total} board items done${blocked > 0 ? `, ${blocked} blocked` : ''}`}>
+      {boardBarItems(board).map((it) => (
+        <i key={it.id} className={it.state === 'd' ? (it.closed ? 'd x' : 'd') : it.state === 'b' ? 'b' : working && it.state === 'c' ? 'c' : undefined} />
       ))}
     </div>
   );
 }
 
-/** The agent panel's Milestones tab (mockup: .ms): a check for each finished one, a marker on the current one. */
+/** The owner's sprite and name on an item (the agent, or one of its workers). A name that matches no agent shows as text only. */
+function Owner({ name }: { name: string }) {
+  const sprite = useStore((s) => Object.values(s.agents).find((a) => a.config.name === name)?.config.sprite);
+  return (
+    <span className="ms-owner" title={`owner: ${name}`}>
+      {sprite && <Sprite sprite={sprite} size={16} />}
+      <span>{name}</span>
+    </span>
+  );
+}
+
+/**
+ * The agent panel's Board tab (mockup: .ms, the Milestones list): a check for each done item, a marker on the one in progress,
+ * amber for a blocked item with its note under the title, the owner's sprite on items that have one, dropped items muted.
+ */
 export function MilestonesPane({ agent }: { agent: AgentSummary }) {
-  const m = agent.status.milestones;
-  if (!m || m.items.length === 0) {
+  const board = agent.status.board;
+  if (!board || board.items.length === 0) {
     return (
       <div className="ms-wrap">
-        <div className="rq-empty">No milestones yet. {agent.config.name} sets them with the milestones tool when it plans its work.</div>
+        <div className="rq-empty">No board items yet. {agent.config.name} adds them with the board tool as it plans and finds work.</div>
       </div>
     );
   }
+  const { done, total, blocked } = boardCounts(board);
   return (
-    <ul className="ms">
-      {milestoneItems(m).map(({ label, state, closed }, i) => (
-        <li key={i} className={closed ? 'd x' : state} title={closed ? CLOSED_AT_FINISH_TITLE : undefined}>
-          <span className="box">{state === 'd' && <Icon name="check" />}</span>
-          {label}
-          <span className="m">{closed ? 'closed at finish' : state === 'd' ? 'done' : state === 'c' ? 'in progress' : 'pending'}</span>
-        </li>
-      ))}
-    </ul>
+    <>
+      <div className="ms-sum" aria-live="polite">
+        {done} of {total} done{blocked > 0 ? `, ${blocked} blocked` : ''}
+      </div>
+      <ul className="ms">
+        {boardItems(board).map((it) => (
+          <li key={it.id} className={it.closed ? 'd x' : it.state} title={it.closed ? CLOSED_AT_FINISH_TITLE : undefined} data-item={it.id}>
+            <span className="box">{it.state === 'd' && <Icon name="check" />}</span>
+            <span className="ms-main">
+              <span className="ms-title">{it.title}</span>
+              {it.note && <span className="ms-note">{it.note}</span>}
+            </span>
+            {it.owner && <Owner name={it.owner} />}
+            <span className="m">{boardStateLabel(it)}</span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

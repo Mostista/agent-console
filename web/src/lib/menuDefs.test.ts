@@ -10,7 +10,7 @@ function agent(id: string, over: Partial<AgentSummary['config']> = {}, status: P
     config: { id, name: id, role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null, ...over },
     status: {
       agentId: id, state: 'waiting', generation: 1, sessionId: 's', contextTokens: 10, contextWindow: null, handoffThreshold: 100_000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0,
-      fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: 't', ...status,
+      fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: 't', ...status,
     },
   };
 }

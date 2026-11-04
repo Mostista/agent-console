@@ -81,20 +81,55 @@ export interface ResolveInboxResponse {
   item: InboxItem;
 }
 
-/** Progress markers an agent sets for itself (the `milestones` tool). Drives the segmented bar on its graph node. */
-export interface Milestones {
-  /** 3 to 7 short labels. */
-  items: string[];
-  /** Indexes into `items` that are finished. */
-  done: number[];
-  /** Index being worked on now, or null when everything is done. */
-  current: number | null;
-  /** Indexes (a subset of `done`) that `finish` closed itself, because the agent never ticked them. Absent or empty when there are none. */
-  closedAtFinish?: number[];
+/**
+ * The board (docs/looping-plan.md 3.1): the agent's work items, owned by the server and changed only through the `board` tool
+ * (`milestones` is kept as an alias). Items are added at any time, so the total can grow; dropped items stay in the list (history)
+ * but count for nothing. Drives the segmented bar on the graph node and the Board tab of the panel.
+ */
+export type BoardStatus = 'todo' | 'doing' | 'done' | 'blocked' | 'dropped';
+
+export const BOARD_STATUSES: readonly BoardStatus[] = ['todo', 'doing', 'done', 'blocked', 'dropped'];
+
+export interface BoardItem {
+  /** Server-assigned, never reused: "b1", "b2", ... */
+  id: string;
+  title: string;
+  status: BoardStatus;
+  /** The agent (by name) working on it: the agent itself, or one of its workers. */
+  owner?: string;
+  /** One line: why it is blocked, what was found. */
+  note?: string;
+  /** `finish` closed it because the agent never marked it done. */
+  closedAtFinish?: boolean;
 }
 
+export interface Board {
+  items: BoardItem[];
+  /** The number the next item id is made from. */
+  next: number;
+}
+
+/** The alias `milestones` `set` still takes 3 to 7 labels (the pinned protocol note says 3-5). */
 export const MIN_MILESTONES = 3;
 export const MAX_MILESTONES = 7;
+/** Most items a board holds, dropped ones included. */
+export const MAX_BOARD_ITEMS = 100;
+
+/** The items that count: everything not dropped, in board order. */
+export function activeItems(board: Board | null | undefined): BoardItem[] {
+  return board ? board.items.filter((i) => i.status !== 'dropped') : [];
+}
+
+/** True for an item that is still to be done (todo, doing or blocked). */
+export const isOpenItem = (item: BoardItem): boolean => item.status === 'todo' || item.status === 'doing' || item.status === 'blocked';
+
+/** The bar's and the replies' numbers: done over the total of active items, plus how many are blocked or being worked on. */
+export function boardCounts(board: Board | null | undefined): { done: number; total: number; blocked: number; doing: number; open: number } {
+  const items = activeItems(board);
+  const count = (s: BoardStatus) => items.filter((i) => i.status === s).length;
+  const done = count('done');
+  return { done, total: items.length, blocked: count('blocked'), doing: count('doing'), open: items.length - done };
+}
 
 /** Every request whose answer the user has not given yet and that the user can act on. */
 export function isPendingForUser(item: InboxItem): boolean {

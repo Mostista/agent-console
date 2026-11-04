@@ -24,7 +24,7 @@ let messages: AgentMessageRecord[] = [];
 let inbox: InboxItem[] = [];
 let seq = 0;
 
-function agent(id: string, name: string, o: { reportsTo?: string | null; sprite?: string; state?: AgentSummary['status']['state']; role?: 'orchestrator' | 'worker'; milestones?: boolean } = {}): AgentSummary {
+function agent(id: string, name: string, o: { reportsTo?: string | null; sprite?: string; state?: AgentSummary['status']['state']; role?: 'orchestrator' | 'worker'; board?: boolean } = {}): AgentSummary {
   return {
     config: {
       id,
@@ -57,7 +57,9 @@ function agent(id: string, name: string, o: { reportsTo?: string | null; sprite?
       fastMode: null,
       queued: 0,
       paused: false,
-      milestones: o.milestones ? { items: ['Read brief', 'Write code', 'Run tests'], done: [0], current: 1 } : null,
+      board: o.board
+        ? { items: [{ id: 'b1', title: 'Read brief', status: 'done' }, { id: 'b2', title: 'Write code', status: 'doing', owner: name }, { id: 'b3', title: 'Run tests', status: 'blocked', note: 'no fixture yet' }], next: 4 }
+        : null,
       error: null,
       updatedAt: NOW,
     } as AgentSummary['status'],
@@ -73,7 +75,7 @@ function build(name: string): AgentSummary[] {
     case 'three':
       return [agent('a1', 'writer', { sprite: 'monk' }), agent('a2', 'tester', { sprite: 'squire', state: 'working' }), agent('a3', 'reviewer', { sprite: 'sage' })];
     case 'team': {
-      const out = [agent('boss', 'orchestrator', { sprite: 'wizard', role: 'orchestrator', state: 'working', milestones: true })];
+      const out = [agent('boss', 'orchestrator', { sprite: 'wizard', role: 'orchestrator', state: 'working', board: true })];
       ['scraper', 'parser', 'tester', 'writer', 'linter', 'builder'].forEach((n, i) =>
         out.push(agent(`w${i + 1}`, n, { reportsTo: 'boss', sprite: SPRITES[i], state: i % 3 === 0 ? 'working' : 'waiting' })),
       );

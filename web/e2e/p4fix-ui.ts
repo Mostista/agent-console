@@ -40,7 +40,7 @@ function finished(i: number): FinishedInfo {
 function agent(id: string, name: string, sprite: string, over: Record<string, unknown> = {}, state = 'waiting', fin: FinishedInfo | null = null): AgentSummary {
   return {
     config: { id, name, role: 'worker', customRole: null, model: 'claude-haiku-5-5', effort: 'medium', fallbackModel: null, fastMode: false, mode: 'lean', handoffThreshold: 150000, reportsTo: null, sprite, cwd: null, systemPrompt: '', ...over },
-    status: { agentId: id, state, generation: 1, sessionId: 's', contextTokens: 12000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 40000, tokensThisGen: 40000, costUsd: 0, fastMode: null, queued: 0, paused: false, milestones: null, error: null, updatedAt: ts },
+    status: { agentId: id, state, generation: 1, sessionId: 's', contextTokens: 12000, contextWindow: 200000, handoffThreshold: 150000, tokensUsedTotal: 40000, tokensThisGen: 40000, costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: ts },
     finished: fin,
   } as unknown as AgentSummary;
 }

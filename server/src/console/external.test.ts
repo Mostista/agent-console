@@ -67,7 +67,7 @@ describe('creating an external agent', () => {
 
   it('the token authenticates the console endpoints; a wrong one does not', async () => {
     expect((await tool('milestones', { set: ['a', 'b', 'c'] })).json()).toEqual({ text: 'ok 0/3, open: a; b; c' });
-    expect(get().status.milestones?.items).toEqual(['a', 'b', 'c']);
+    expect(get().status.board?.items.map((i) => i.title)).toEqual(['a', 'b', 'c']);
     expect((await tool('milestones', { set: ['x'] }, { ...headers, 'x-agent-token': 'wrong' })).statusCode).toBe(401);
   });
 

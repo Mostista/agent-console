@@ -18,7 +18,7 @@ import type {
   FinishedInfo,
   NotificationSettings,
   MessagePolicy,
-  Milestones,
+  Board,
   PermissionMode,
   AgentState,
   AgentStatus,
@@ -155,7 +155,7 @@ interface Runtime {
   restart: { token: number } | null;
   token: number;
   fastMode: { state: string; reason: string | null } | null;
-  milestones: Milestones | null;
+  board: Board | null;
   /** Pause (one agent, or pause-all): the current turn finishes, then every incoming message goes to `held` until resume. */
   paused: boolean;
   /** The one queue for a paused agent, in arrival order. */
@@ -256,7 +256,7 @@ export class AgentManager {
         restart: null,
         token: 0,
         fastMode: null,
-        milestones: row.milestones,
+        board: row.board,
         paused: false,
         held: [],
         finished: row.finished,
@@ -419,7 +419,7 @@ export class AgentManager {
       restart: null,
       token: 0,
       fastMode: null,
-      milestones: null,
+      board: null,
       paused: this.pauseAllActive, // an agent created during a pause-all joins it
       held: [],
       finished: null,
@@ -590,11 +590,11 @@ export class AgentManager {
     if (boss.config.role !== 'orchestrator') throw badRequest('reportsTo must be an orchestrator');
   }
 
-  /** The agent's own milestones (the `milestones` tool). Persisted and pushed to the UI. */
-  setMilestones(id: string, milestones: Milestones): void {
+  /** The agent's board (the `board` tool and its `milestones` alias). Persisted and pushed to the UI. */
+  setBoard(id: string, board: Board): void {
     const rt = this.mustGet(id);
-    rt.milestones = milestones;
-    this.store.setMilestones(id, milestones);
+    rt.board = board;
+    this.store.setBoard(id, board);
     this.emitAgent(rt);
   }
 
@@ -768,9 +768,9 @@ export class AgentManager {
     rt.session = next;
     rt.contextTokens = 0;
     rt.contextWindow = null;
-    rt.milestones = null;
+    rt.board = null;
     rt.fastMode = null;
-    this.store.setMilestones(id, null);
+    this.store.setBoard(id, null);
     this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'fresh session', detail: 'memory cleared' }]);
     this.setState(rt, 'idle', null);
     return this.summary(rt);
@@ -873,7 +873,7 @@ export class AgentManager {
 
   /**
    * The user's "Mark as finished". A working agent needs `force`, which stops its current turn first (409 without it).
-   * The report is the free summary (no tokens): milestones, who it messaged, its last message.
+   * The report is the free summary (no tokens): the board, who it messaged, its last message.
    */
   async finishByUser(id: string, force: boolean): Promise<AgentSummary> {
     const rt = this.mustGet(id);
@@ -885,7 +885,7 @@ export class AgentManager {
     if (rt.finished) return this.summary(rt); // finished by its own `finish` call while we stopped it
     rt.pendingFinish = null;
     const report = buildSummaryReport({
-      milestones: rt.milestones,
+      board: rt.board,
       workedWith: this.workedWithOf(id),
       lastText: this.lastAssistantText(id),
     });
@@ -1611,7 +1611,7 @@ export class AgentManager {
       fastMode: rt.fastMode,
       queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length + rt.held.length + (rt.config.external ? this.store.countExternal(rt.config.id) : 0),
       paused: rt.paused,
-      milestones: rt.milestones,
+      board: rt.board,
       error: rt.error,
       updatedAt: rt.updatedAt,
     };

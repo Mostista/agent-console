@@ -88,7 +88,7 @@ describe('fresh session', () => {
     expect(before.status.contextTokens).toBeGreaterThan(0);
 
     const after = await post<AgentSummary>(`/api/agents/${id}/fresh-session`);
-    expect(after.status).toMatchObject({ generation: 2, contextTokens: 0, tokensThisGen: 0, state: 'idle', milestones: null });
+    expect(after.status).toMatchObject({ generation: 2, contextTokens: 0, tokensThisGen: 0, state: 'idle', board: null });
     expect(after.status.sessionId).not.toBe(before.status.sessionId);
     expect(after.status.tokensUsedTotal).toBe(before.status.tokensUsedTotal); // used-so-far is a history, not memory
     expect(after.config.effort).toBe('high');
