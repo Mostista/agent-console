@@ -14,7 +14,7 @@ export interface ConsoleMcpOptions {
   token: string;
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
-  /** A worker (spawned subagent): it gets NO console tools (not even `spawn`), only `approve` when includeApprove is set. */
+  /** A worker (spawned subagent): it gets only `request` (to its parent; docs/autonomy-plan.md T3), plus `approve` when includeApprove is set. */
   subagent?: boolean;
   fetch?: typeof fetch;
   /** Wait per long-poll request while a permission prompt is open. */
@@ -76,6 +76,20 @@ export const TOOLS: Tool[] = [
   },
 ];
 
+/**
+ * The one console tool a worker has: a question or approval for its parent (never a suggestion, never the user). The server routes it as
+ * "[request from <name>]" and the parent answers with `message`. Kept tiny: it is in every worker's context on every request.
+ */
+export const WORKER_REQUEST_TOOL: Tool = {
+  name: 'request',
+  description: 'Ask your parent; never blocks. One decision each; options (kind question only) for real choices.',
+  inputSchema: {
+    type: 'object',
+    properties: { title: str, detail: str, kind: { type: 'string', enum: ['question', 'approval'] }, options: { type: 'array', items: str } },
+    required: ['title', 'kind'],
+  },
+};
+
 export const APPROVE_TOOL: Tool = {
   name: 'approve',
   description: 'Internal: permission prompt handler.',
@@ -88,9 +102,9 @@ type TextResult = CallToolResult;
 const text = (t: string, isError = false): TextResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The tools an agent sees: the console tools (top-level agents only), plus `approve` when a person answers permission prompts. */
+/** The tools an agent sees: the console tools (top-level agents) or the worker's `request` (subagents), plus `approve` when a person answers permission prompts. */
 export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent'>): Tool[] {
-  const own = options.subagent ? [] : TOOLS;
+  const own = options.subagent ? [WORKER_REQUEST_TOOL] : TOOLS;
   return options.includeApprove ? [...own, APPROVE_TOOL] : own;
 }
 
@@ -134,8 +148,10 @@ export function createServer(options: ConsoleMcpOptions): Server {
     const args = (req.params.arguments ?? {}) as Args;
     try {
       switch (name) {
-        case 'milestones':
         case 'request':
+          // The same endpoint for both: the server routes a worker's request to its parent and limits its kinds.
+          return text((await call<{ text: string }>('POST', '/api/console/request', args)).text);
+        case 'milestones':
         case 'message':
         case 'spawn':
         case 'team':

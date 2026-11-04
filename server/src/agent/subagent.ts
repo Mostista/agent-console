@@ -50,15 +50,17 @@ export function pickSubagentSprite(all: readonly string[], parentSprite: string,
 }
 
 /**
- * The text of the system prompt note of a worker (docs/workers-spec.md, at most 60 words): short and Claude-like. It replaces the
- * console protocol note, because a worker has no console tools. `own` is a role prompt the user typed for it (normally empty).
+ * The text of the system prompt note of a worker (docs/workers-spec.md, at most 70 words): short and Claude-like. It replaces the
+ * console protocol note, because a worker's only console tool is `request` (docs/autonomy-plan.md, T3): the last sentence is the
+ * whole guidance for it. `own` is a role prompt the user typed for it (normally empty).
  */
 export function subagentPrompt(own: string, parentName: string | null): string {
   const boss = parentName ?? 'its parent';
   const note =
     `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
     'Then reply with a report: what you did, how you verified it, what is left or uncertain. ' +
-    `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task.`;
+    `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task. ` +
+    'Ask your parent with `request` only when you cannot proceed.';
   return own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
 }
 
