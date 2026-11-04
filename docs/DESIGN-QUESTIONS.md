@@ -381,6 +381,13 @@ The lead resolves entries and updates the mockup.
 - Options I see: a different glyph (a dash or a clock) instead of the muted check; a warning tint instead of muted; showing the list on the node's tooltip too.
 - Status: open
 
+### Handoff chain popover: "view transcript" per generation, placement
+- Phase / file: autonomy T4 (threshold handoff) / GenPill.tsx, AgentPanel.tsx, panel.css, lib/generations.ts, lib/transcript.ts
+- What the mockup doesn't cover: the mockup's chain rows end in a "view transcript" button that switches the chat to a read-only transcript of that generation. The console keeps one continuous transcript per agent across generations (the old session's items stay in the same chat, separated by the "handoff" and "session started" lines), so there is no per-generation transcript view to switch to. The mockup also places the popover inside the header, which in the app is height-clamped and clips its overflow.
+- What I did meanwhile (closest mockup pattern): the pill is the mockup's `.gen-pill` button ("gen 3", hover and expanded states), the popover is the mockup's `.genpop` (344px, "Handoff chain" heading, one `gp-row` per generation: "11:40 → 12:55 / handed off at 201k ctx", "memory cleared" for a fresh session, "since 14:02 / current · 42.1k ctx now" for the current one, current row's number in --text) without the "view transcript" button. It is fixed-positioned under the name row (same left edge, 10px below, kept inside the window). Esc and a click outside close it; Esc closes only the popover. The chat shows the handoff as a status divider ("handoff · context 198k · gen 2 continues on a new session") followed by the new session's "session started" line, and the note arrives as a console note card.
+- Options I see: a "view transcript" that scrolls the chat to that generation's first item (the transcript already carries both); a mono "handoff" glyph in the Timeline tab (it reuses the lifecycle glyph now).
+- Status: open
+
 ### Reported and retired workers
 - Phase / file: phase 5 part 1 (docs/workers-spec.md) / lib/agentView.ts, lib/shelfLogic.ts, CompletedShelf.tsx, GraphCanvas.tsx, AgentPanel.tsx
 - What the mockup doesn't cover: how a persistent worker that delivered a report and sits idle looks, where its report count shows, and how a worker retired by its parent differs from a finished agent on the shelf.
