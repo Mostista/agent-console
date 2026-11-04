@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { XY } from '../lib/graphLayout';
 
 /** Where a right-click happened, and what it was on. */
-export type MenuTarget =
+type MenuTarget =
   | { kind: 'agent'; agentId: string; source: 'node' | 'tab'; x: number; y: number }
   | { kind: 'batch'; ids: string[]; x: number; y: number }
   | { kind: 'canvas'; x: number; y: number };
@@ -19,7 +19,7 @@ export type DialogState =
   | { kind: 'sprite'; agentId: string };
 
 /** The small answer bubble for "Ask for a status update". */
-export interface StatusPop {
+interface StatusPop {
   state: 'loading' | 'done' | 'error';
   text: string;
   /** Epoch ms when it was created, so a newer request replaces an older one cleanly. */
@@ -27,7 +27,7 @@ export interface StatusPop {
 }
 
 /** Things only the Graph canvas can do; it registers them while mounted. */
-export interface GraphApi {
+interface GraphApi {
   fitView(): void;
   /** Top-left position of a node as laid out now. */
   positionOf(id: string): XY | undefined;

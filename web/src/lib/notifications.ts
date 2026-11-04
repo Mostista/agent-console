@@ -35,7 +35,7 @@ export interface Notice extends NotifyCandidate {
 export const MILESTONE_EVERY_MIN = 1;
 export const MILESTONE_EVERY_MAX = 100;
 /** Usage crossing this fraction of the 5-hour or weekly window notifies (once per window). */
-export const USAGE_WARN = 0.9;
+const USAGE_WARN = 0.9;
 /** Usage must drop below this before a window can warn again (so 89% to 91% jitter does not repeat). */
 const USAGE_REARM = 0.85;
 /** A reset time that moves forward by more than this means a new window started. */
@@ -43,8 +43,6 @@ const NEW_WINDOW_MS = 60 * 60 * 1000;
 /** Items created this long before the engine started still count as new (clock rounding between server and page). */
 const FRESH_SLACK_MS = 1000;
 const BODY_MAX = 120;
-
-export const NOTIFY_KINDS: readonly NotifyKind[] = ['waiting', 'finished', 'anyRequest', 'errors', 'milestones'];
 
 // ---------- settings ----------
 

@@ -34,7 +34,7 @@ export class BrowserHost {
 }
 
 /** Collects named steps; a step that throws is a failed step with the error as detail. */
-export class Steps {
+class Steps {
   readonly list: CheckStep[] = [];
 
   async run(name: string, fn: () => Promise<string | void>, opts: { soft?: boolean } = {}): Promise<boolean> {

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
-import { USER_SECRET_HEADER, type AgentState, type AgentSummary, type ServerMessage } from '@console/shared';
+import { USER_SECRET_HEADER, type AgentState, type ServerMessage } from '@console/shared';
 import { buildApp, type AppDeps } from '../src/app.js';
 import { createRuntime, type Runtime } from '../src/runtime.js';
 
@@ -46,7 +46,7 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
 export const TEST_AUTH = { secret: 'test-secret', apiPort: 80, webPort: 5173 };
 
 /** Makes `app.inject` send the UI secret by default, as the web app does. Pass your own x-console-secret header to override. */
-export function withSecret(app: FastifyInstance): FastifyInstance {
+function withSecret(app: FastifyInstance): FastifyInstance {
   const inject = app.inject.bind(app) as (opts: unknown) => unknown;
   (app as unknown as { inject: (opts: unknown) => unknown }).inject = (opts: unknown) => {
     if (typeof opts === 'string') return inject(opts);
@@ -79,12 +79,4 @@ export function statesOf(messages: ServerMessage[], agentId: string): AgentState
     }
   }
   return out;
-}
-
-export function lastAgent(messages: ServerMessage[], agentId: string): AgentSummary | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m?.type === 'agent.updated' && m.agent.config.id === agentId) return m.agent;
-  }
-  return undefined;
 }

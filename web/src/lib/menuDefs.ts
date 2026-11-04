@@ -7,15 +7,15 @@ import type { AgentMode, AgentSummary, EffortLevel } from '@console/shared';
 import { isBusy } from './agentView';
 import { finishNeedsConfirm, isFinished } from './shelfLogic';
 
-export type EntryId = string;
+type EntryId = string;
 
-export interface Separator {
+interface Separator {
   type: 'sep';
   id: EntryId;
 }
 
 /** A group label inside a menu (batch menus use one for "3 agents selected"). */
-export interface Heading {
+interface Heading {
   type: 'heading';
   id: EntryId;
   label: string;
@@ -95,7 +95,7 @@ export interface AgentMenuInput {
 const sep = (id: string): Separator => ({ type: 'sep', id });
 
 /** Orchestrators other than `exceptIds`: the choices for "Reports to". */
-export function orchestratorsFor(agents: readonly AgentSummary[], exceptIds: readonly string[]): AgentSummary[] {
+function orchestratorsFor(agents: readonly AgentSummary[], exceptIds: readonly string[]): AgentSummary[] {
   return agents.filter((a) => a.config.role === 'orchestrator' && !exceptIds.includes(a.config.id) && !isFinished(a));
 }
 

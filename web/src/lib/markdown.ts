@@ -10,7 +10,7 @@ import { highlightCode } from './highlight';
 import { findPathsInText, isImagePath, matchAbsoluteAt, pathFromCode, pathFromHref, pathToFileUrl } from './paths';
 import { htmlWithBreaks, htmlWithBreaksInLongWords } from './pathBreaks';
 
-export interface MdEnv {
+interface MdEnv {
   /** Folder that relative paths are resolved against (the agent's working folder). */
   cwd: string | null;
   /** Filled by the renderer: image files the text mentions, in order, without duplicates. */

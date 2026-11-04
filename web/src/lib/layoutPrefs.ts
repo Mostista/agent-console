@@ -18,7 +18,7 @@ export const TOP_H_FULL = 132;
 /** Header plus the context bar: the default, so the chat gets more room than the old full-height header. */
 export const TOP_H_DEFAULT = 80;
 /** Heights the splitter snaps to while dragging: header only, header + context bar, everything. */
-export const TOP_H_STOPS: readonly number[] = [TOP_H_MIN, TOP_H_DEFAULT, TOP_H_FULL];
+const TOP_H_STOPS: readonly number[] = [TOP_H_MIN, TOP_H_DEFAULT, TOP_H_FULL];
 const SNAP_PX = 8;
 
 /** The inbox column: the mockup's --w-inbox by default. */
@@ -223,7 +223,7 @@ export function saveLayoutPrefs(prefs: LayoutPrefs, storage: StorageLike | null 
 let current: LayoutPrefs | null = null;
 const listeners = new Set<() => void>();
 
-export function getLayoutPrefs(): LayoutPrefs {
+function getLayoutPrefs(): LayoutPrefs {
   if (current === null) current = loadLayoutPrefs();
   return current;
 }
@@ -266,16 +266,4 @@ function subscribeViewport(l: () => void): () => void {
 /** The window width, shared by every component that lays itself out against it, so they all re-fit in the same render. */
 export function useViewportWidth(): number {
   return useSyncExternalStore(subscribeViewport, () => window.innerWidth, () => 1280);
-}
-
-/**
- * The slide-over width actually shown. The panel publishes it as --panel-width (it knows whether the inbox takes room beside it);
- * before that, or without a panel, it is the picked width clamped against the window alone.
- */
-export function effectivePanelWidth(viewportW = typeof window === 'undefined' ? 1280 : window.innerWidth): number {
-  if (typeof document !== 'undefined') {
-    const published = Number.parseFloat(document.documentElement.style.getPropertyValue('--panel-width'));
-    if (Number.isFinite(published) && published > 0) return published;
-  }
-  return clampPanelWidth(getLayoutPrefs().panelW, viewportW);
 }

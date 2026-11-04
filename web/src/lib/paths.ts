@@ -53,7 +53,7 @@ export function isImagePath(p: string): boolean {
 const isWinDrive = (p: string) => /^[A-Za-z]:[\\/]/.test(p);
 const isUnc = (p: string) => /^\\\\[^\\]/.test(p);
 
-export function isAbsolutePath(p: string): boolean {
+function isAbsolutePath(p: string): boolean {
   return isWinDrive(p) || isUnc(p) || p.startsWith('/');
 }
 

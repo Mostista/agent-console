@@ -6,7 +6,7 @@ import { Icon } from '../Icon';
 import { useChat } from './ChatContext';
 
 /** The URL an <img> can load for this source, or null while the server secret is still being fetched. */
-export function useImageUrl(source: ImageSource): string | null {
+function useImageUrl(source: ImageSource): string | null {
   const secret = useSecret();
   if (source.kind === 'data') return `data:${source.mediaType};base64,${source.data}`;
   return secret === null ? null : fileUrl(source.path, secret);
@@ -17,7 +17,7 @@ function baseName(source: ImageSource): string {
 }
 
 /** One thumbnail. Click opens the lightbox. Hides itself when the file cannot be loaded (deleted, not an image, server said no). */
-export const Thumb = memo(function Thumb({ source, caption = false }: { source: ImageSource; caption?: boolean }) {
+const Thumb = memo(function Thumb({ source, caption = false }: { source: ImageSource; caption?: boolean }) {
   const url = useImageUrl(source);
   const { openImage } = useChat();
   const [failed, setFailed] = useState(false);

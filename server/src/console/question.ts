@@ -3,9 +3,9 @@ import { MAX_REQUEST_OPTIONS, neutralizeAgentText } from '@console/shared';
 /** Questions with options (docs/interaction-spec.md): validation of what the agent offers and the text of what the user's answer becomes. */
 
 /** Longest single option kept. */
-export const MAX_OPTION_CHARS = 80;
+const MAX_OPTION_CHARS = 80;
 /** Longest answer the user may give (their own text). */
-export const MAX_ANSWER_CHARS = 1000;
+const MAX_ANSWER_CHARS = 1000;
 
 const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 const oneLine = (s: string): string => neutralizeAgentText(s.replace(/\s+/g, ' ').trim());

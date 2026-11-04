@@ -74,7 +74,7 @@ export interface SlashCommand {
  * (`/context` needs a terminal, `/clear` would desync the console's own session bookkeeping, `/model` and `/effort` are the
  * chips under the box).
  */
-export const SLASH_COMMANDS: readonly SlashCommand[] = [{ name: 'compact', description: 'Summarise the conversation to free up context. Add a focus after it.' }];
+const SLASH_COMMANDS: readonly SlashCommand[] = [{ name: 'compact', description: 'Summarise the conversation to free up context. Add a focus after it.' }];
 
 /** Commands that match what has been typed, while the text is a single `/word` at the very start. Null otherwise. */
 export function slashMatches(text: string): SlashCommand[] | null {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 /** Closes on an outside click and on Esc (Esc stops there, so it does not also close the slide-over). */
-export function useDismiss(open: boolean, onClose: () => void, ref: RefObject<HTMLElement | null>): void {
+function useDismiss(open: boolean, onClose: () => void, ref: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {

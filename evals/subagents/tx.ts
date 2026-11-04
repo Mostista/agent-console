@@ -58,7 +58,7 @@ export function closedMilestonesOf(preview: string): number {
 }
 
 /** The text the console records on a question it resolved because the agent finished without an answer (the stale-question path). */
-export const STALE_DECIDED_RE = /decided by the agent \(no answer after/i;
+const STALE_DECIDED_RE = /decided by the agent \(no answer after/i;
 
 /** A decision line the finish report gets for such a question: "Decided myself: <title> (no answer)". */
 export const DECIDED_MYSELF_RE = /^decided myself:/i;
@@ -95,7 +95,7 @@ export interface FinishRefusal {
 }
 
 /** A tool result the CLI produced because the call itself was malformed (unparseable JSON, schema violation): the console never saw it. */
-export const isToolUseError = (preview: string): boolean => preview.trimStart().startsWith('<tool_use_error>');
+const isToolUseError = (preview: string): boolean => preview.trimStart().startsWith('<tool_use_error>');
 
 /**
  * Classifies a refused `finish` by the refusal's sentence structure, not by loose words: the quoted titles inside the sentence

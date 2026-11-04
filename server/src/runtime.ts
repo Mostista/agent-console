@@ -51,7 +51,7 @@ export function resolveMcpServer(url: string, root: string = repoRoot): McpServe
   return { command: process.execPath, args: ['--import', tsx, src], url };
 }
 
-export function loadSpriteIds(file: string = config.spritesFile): string[] {
+function loadSpriteIds(file: string = config.spritesFile): string[] {
   const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Array<{ id: string }>;
   return raw.map((s) => s.id);
 }

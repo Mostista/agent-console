@@ -205,7 +205,7 @@ const modelLabel = (r: SummaryRow): string => `${shortModel(r.model)}${r.variant
 const perRun = (row: SummaryRow, v: number): number => (row.runs === 0 ? 0 : v / row.runs);
 
 /** Main table: tokens by kind and USD per run, API turns, console calls, cache-read share. */
-export function renderTotalsTable(rows: readonly SummaryRow[]): string {
+function renderTotalsTable(rows: readonly SummaryRow[]): string {
   const lines = ['| model | scenario | runs | uncached | c.write | c.read | output | USD | API turns | console calls | c.read % |', '|---|---|---|---|---|---|---|---|---|---|---|'];
   for (const r of rows) {
     const s = r.sum;
@@ -221,7 +221,7 @@ export function renderTotalsTable(rows: readonly SummaryRow[]): string {
  * uses of the call are console calls), calls that mix a console call with other tools, tiny answers, and the rest (the agent's own work).
  * `waste` is part of the other columns (calls whose every tool use failed or repeated), `subagents` is the share of the whole run.
  */
-export function renderSplitTable(rows: readonly SummaryRow[]): string {
+function renderSplitTable(rows: readonly SummaryRow[]): string {
   const lines = ['| model | scenario | runs | prefix % | work % | console-only % | console+work % | tiny % | (waste %) | subagents % |', '|---|---|---|---|---|---|---|---|---|---|'];
   for (const r of rows) {
     const s = r.sum;
@@ -234,7 +234,7 @@ export function renderSplitTable(rows: readonly SummaryRow[]): string {
 }
 
 /** Deliveries: `[console]` notices, `[result from` messages (size, cap), the subagents' share. */
-export function renderDeliveryTable(rows: readonly SummaryRow[]): string {
+function renderDeliveryTable(rows: readonly SummaryRow[]): string {
   const lines = ['| model | scenario | runs | [console] per run (avg chars) | [result from] per run | result avg / max chars | capped | subagent USD % | subagent API turns/run |', '|---|---|---|---|---|---|---|---|---|'];
   for (const r of rows) {
     const c = r.sum.notices.console;
@@ -247,7 +247,7 @@ export function renderDeliveryTable(rows: readonly SummaryRow[]): string {
 }
 
 /** Per console tool (pooled over `rows`): calls per run, the turns that held them, their USD share and the reply sizes. */
-export function renderToolTable(rows: readonly SummaryRow[]): string {
+function renderToolTable(rows: readonly SummaryRow[]): string {
   const lines = ['| model | tool | calls/run | turns/run | solo turns/run | tokens of its turns/run (read+write+out) | its turns USD % | solo USD % | USD per solo turn | avg call / reply chars | errors |', '|---|---|---|---|---|---|---|---|---|---|---|'];
   const models = [...new Set(rows.map(modelLabel))];
   for (const m of models) {
@@ -265,7 +265,7 @@ export function renderToolTable(rows: readonly SummaryRow[]): string {
 }
 
 /** Waste, tiny turns and cache breaks per model (pooled). */
-export function renderWasteTable(rows: readonly SummaryRow[]): string {
+function renderWasteTable(rows: readonly SummaryRow[]): string {
   const lines = ['| model | runs | waste calls/run (finish / console err / slip / resent) | waste USD % | tiny turns/run (closing / waiting / other) | tiny USD % | big writes/run | big-write USD % | cache misses/run |', '|---|---|---|---|---|---|---|---|---|'];
   const models = [...new Set(rows.map(modelLabel))];
   for (const m of models) {

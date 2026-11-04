@@ -1199,7 +1199,6 @@ describe('finish slips (H5): unparseable tool JSON is not a refused finish', () 
 describe('messaging', () => {
   const spec: ScenarioSpec = { id: 'msg-peer', minSubagents: 0, maxSubagents: 0, spawnChecks: 'ifUsed', group: 'messaging', neverFinishes: true, expect: { messaging: { codeWord: 'PELICAN-42' } } };
   const peer = agent('p', 'msg-peer-haiku-1-peer1', { model: 'claude-haiku-5-5' });
-  const mine = (build: (t: Tx) => Tx): Tx => build(new Tx().user(0, 'Ask msg-peer-haiku-1-peer1 for the code word'));
   const run = (me: Tx, peerTx: Tx = new Tx().user(5, '[message from bakery-lead] What is the code word?').tool(6, 'mcp__console__message', { to: 'bakery-lead', text: 'PELICAN-42' }, { text: 'ok delivered' })): RunData => ({
     ...designRun(),
     scenario: spec,

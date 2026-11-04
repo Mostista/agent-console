@@ -21,8 +21,6 @@ export interface Outgoing {
   images?: ImageInput[];
 }
 
-export const asOutgoing = (m: string | Outgoing): Outgoing => (typeof m === 'string' ? { text: m } : m);
-
 /**
  * One stream-json stdin line for a user message. Without images the content is the plain string (as before); with images it
  * is a list of content blocks, images first, then the text (an empty text block is not sent: the API refuses it).

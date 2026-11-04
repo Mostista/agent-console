@@ -67,14 +67,14 @@ export interface UserRule {
 }
 
 /** A moment in the run: when it happens, plus a delay. */
-export interface MessageTrigger {
+interface MessageTrigger {
   event: 'start' | 'spawn' | 'milestones' | 'files';
   delaySec: number;
   /** Send anyway this long after the start if the event has not happened. Default DEFAULT_MESSAGE_FALLBACK_SEC. */
   fallbackSec?: number;
 }
 
-export interface ScriptedMessage {
+interface ScriptedMessage {
   name: string;
   text: string;
   when: MessageTrigger;
@@ -93,7 +93,7 @@ export interface UserScript {
   firstAnswerDelaySec?: number;
 }
 
-export const DEFAULT_MESSAGE_FALLBACK_SEC = 120;
+const DEFAULT_MESSAGE_FALLBACK_SEC = 120;
 
 /**
  * Options (and answers) that are not answers: they only promise one ("I'll type the details", "I'll send everything in my next

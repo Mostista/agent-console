@@ -133,7 +133,6 @@ export function GraphView() {
   const bootError = useStore((s) => s.bootError);
   const boot = useStore((s) => s.boot);
   const panel = useStore((s) => s.panel);
-  const setPanel = useStore((s) => s.setPanel);
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
 
   // Stable while only agent contents change, so the graph does not rebuild its nodes on every live delta.
