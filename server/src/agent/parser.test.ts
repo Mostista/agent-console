@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { NewTranscriptItem } from '@console/shared';
+import { WEEKLY_CUTOFF_DEFAULT, pastCutoff, type NewTranscriptItem } from '@console/shared';
 import {
   EventParser,
   PREVIEW_CHARS,
@@ -455,6 +455,15 @@ describe('rate limits', () => {
     expect(c.parser.rateLimit.fiveHour?.utilization).toBe(0.2);
     expect(c.parser.rateLimit.sevenDay?.utilization).toBe(0.4);
     expect(c.outputs[1]?.rateLimit).toBeDefined();
+  });
+
+  it('fixture: a real-shaped event with the week at 97% (the weekly cutoff fixture) reads as past the default cutoff', () => {
+    const c = run(fixtureLines('rate-limit-97.jsonl'));
+    expect(c.outputs[0]?.rateLimit).toBeDefined();
+    expect(c.parser.rateLimit.sevenDay).toEqual({ utilization: 0.97, resetsAt: '2026-11-04T12:00:00.000Z' });
+    expect(c.parser.rateLimit.fiveHour?.utilization).toBe(0.31);
+    expect(pastCutoff(c.parser.rateLimit.sevenDay, WEEKLY_CUTOFF_DEFAULT)).toBe(true);
+    expect(pastCutoff(c.parser.rateLimit.sevenDay, 0.98)).toBe(false);
   });
 
   it('normalizes reset times', () => {

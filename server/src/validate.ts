@@ -14,7 +14,7 @@ import type {
   UpdateAgentRequest,
   UpdateSettingsRequest,
 } from '@console/shared';
-import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, PICKER_ROLES } from '@console/shared';
+import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, PICKER_ROLES, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN } from '@console/shared';
 import { parseImages } from './agent/input.js';
 import { badRequest } from './errors.js';
 
@@ -218,7 +218,7 @@ export function parseNotifications(value: unknown): NotificationSettings {
 
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications']);
+  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff']);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
   if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
@@ -229,6 +229,13 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   }
   if (b.maxConcurrentAgents !== undefined) out.maxConcurrentAgents = integer('maxConcurrentAgents', b.maxConcurrentAgents, 1, 32);
   if (b.notifications !== undefined) out.notifications = parseNotifications(b.notifications);
+  if (b.weeklyCutoff !== undefined) {
+    const v = b.weeklyCutoff;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < WEEKLY_CUTOFF_MIN || v > WEEKLY_CUTOFF_MAX) {
+      throw badRequest(`weeklyCutoff must be a number between ${WEEKLY_CUTOFF_MIN} and ${WEEKLY_CUTOFF_MAX}`);
+    }
+    out.weeklyCutoff = Math.round(v * 100) / 100;
+  }
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;
 }

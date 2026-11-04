@@ -481,11 +481,18 @@ input[type='range']::-moz-range-thumb {
   background: var(--accent);
   transition: width 0.3s;
 }
+/* past the weekly cutoff (docs/autonomy-plan.md T2): the fill and the percent turn red, the reset time follows in muted */
+.u-fill.over {
+  background: var(--danger);
+}
 .u-v {
   font: var(--fs-sm) var(--mono);
 }
 .u-v span {
   color: var(--muted);
+}
+.u-v.over {
+  color: var(--danger);
 }
 .u-div {
   width: 1px;
@@ -499,6 +506,75 @@ input[type='range']::-moz-range-thumb {
   height: 22px;
   padding: 0 8px;
   font-size: var(--fs-sm);
+}
+/* the mockup's "Team controls" button and popover (#pop-btn / .pop) */
+.usage .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+.usage .icon-btn .ico {
+  transition: transform 0.15s;
+}
+.usage .icon-btn.open .ico {
+  transform: rotate(180deg);
+}
+.usage .icon-btn.open {
+  background: var(--raised);
+  color: var(--text);
+}
+.u-pop {
+  position: absolute;
+  right: 10px;
+  bottom: 38px;
+  width: 320px;
+  padding: 4px 14px 6px;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  z-index: 40;
+}
+.u-pop h3 {
+  margin: 10px 0 4px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.u-pr {
+  padding: 8px 0 6px;
+}
+/* the weekly cutoff slider (usage popover and Settings): label line, the range control, ticks */
+.cutoff {
+  display: grid;
+  gap: var(--sp-2);
+}
+.cutoff-l {
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-md);
+  color: var(--text);
+}
+.cutoff .ticks {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2px;
+  font: var(--fs-2xs) / 1.4 var(--mono);
+  color: var(--muted);
+}
+.cutoff .gs-hint {
+  margin-top: var(--sp-3);
+}
+
+/* the "cut off" chip in the tab strip while the weekly cutoff is on: the request chip's pill, in the danger colour */
+.cutoff-chip {
+  height: 18px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--danger);
+  color: var(--bg);
+  font: 500 10.5px/18px var(--mono);
+  white-space: nowrap;
 }
 
 .pause-result {

@@ -27,6 +27,7 @@ const usage = (five: number, seven = 0.2): UsageSummary => ({
   pastHourTokens: 0,
   windows: { fiveHour: { utilization: five, resetsAt: new Date(Date.now() + 3 * 3600_000).toISOString() }, sevenDay: { utilization: seven, resetsAt: new Date(Date.now() + 3 * 86400_000).toISOString() }, updatedAt: now() },
   perAgent: [],
+  cutoff: null,
 });
 
 interface Mock {
@@ -43,7 +44,7 @@ interface Mock {
 
 function newMock(): Mock {
   return {
-    settings: { permissionMode: 'manual', messagePolicy: 'anyone', workspaceDir: 'C:\\Users\\me\\agent-workspace\\a-rather-long-folder-name\\for-the-team', maxConcurrentAgents: 4 },
+    settings: { permissionMode: 'manual', messagePolicy: 'anyone', workspaceDir: 'C:\\Users\\me\\agent-workspace\\a-rather-long-folder-name\\for-the-team', maxConcurrentAgents: 4, weeklyCutoff: 0.96 },
     agents: [agent('a1', 'Ada', 'wizard'), agent('a2', 'Bo', 'knight', {}, 'a1'), agent('a3', 'Cy', 'sage', {}, 'a1')],
     inbox: [],
     timeline: {},
