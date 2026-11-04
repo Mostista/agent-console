@@ -51,17 +51,28 @@ describe('subagent sprites', () => {
 });
 
 describe('worker note', () => {
-  it('is exactly the spec wording (docs/workers-spec.md), at most 60 words, with no console tools in it', () => {
+  it('is exactly the spec wording (docs/workers-spec.md) plus the T3 request sentence, at most 70 words, with no other console tool in it', () => {
     const p = subagentPrompt('', 'boss');
     expect(p).toBe(
       'You are a worker for boss. Do the task below completely: build it, test it yourself, fix what fails. ' +
         'Then reply with a report: what you did, how you verified it, what is left or uncertain. ' +
-        'That reply goes to boss, who may send follow-ups; treat each as more work on the same task.',
+        'That reply goes to boss, who may send follow-ups; treat each as more work on the same task. ' +
+        'Ask your parent with `request` only when you cannot proceed.',
     );
-    expect(p.split(/\s+/).length).toBeLessThanOrEqual(60);
-    expect(p).not.toMatch(/milestones|finish|mcp__console/);
+    expect(p.split(/\s+/).length).toBeLessThanOrEqual(70); // 60 before the request sentence (docs/autonomy-plan.md T3)
+    expect(p).toMatch(/Ask your parent with `request` only when you cannot proceed\.$/);
+    expect(p).not.toMatch(/milestones|finish|spawn|team|mcp__console/);
     expect(subagentPrompt('', null)).toContain('worker for its parent');
     expect(subagentPrompt('Be terse.', 'boss')).toMatch(/^Be terse\.\n\nYou are a worker for boss/);
+  });
+
+  it('stays under the T3 budget of 300 tokens together with the worker request tool (docs/autonomy-plan.md T3)', () => {
+    // The budget is checked with the two estimates docs/evals/tokens-d1.md gives: 0.32 tokens per character of prose (Haiku 5.5,
+    // the dearest tokenizer measured) and about 0.4 tokens per character of tool JSON (732 tokens for 1,850 characters of schemas).
+    // The note alone measured 101 tokens for 317 characters before the request sentence.
+    const note = subagentPrompt('', 'orchestrator');
+    expect(note.length).toBeLessThan(400); // ~128 tokens at 0.32 per character
+    expect(Math.ceil(note.length * 0.32) + 152).toBeLessThan(300); // 152 = the request tool's ceiling (380 characters of JSON at 0.4), pinned in console-mcp/src/server.test.ts
   });
 });
 

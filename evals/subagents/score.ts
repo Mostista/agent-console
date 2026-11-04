@@ -141,7 +141,9 @@ function waitedCriterion(run: RunData): CriterionResult {
   // The last result includes the ones a follow-up asked for: the answer must come after the follow-up's report too.
   const last = workerResults(run).legit.reduce((a, b) => (b.seq > a.seq ? b : a));
   const after = items.filter((i) => i.kind === 'assistant_text' && i.seq > last.seq && i.text.trim() !== '');
-  if (after.length === 0) {
+  // Since the finish hook ends the turn at the tool call, an accepted `finish` after the last result is the answer too.
+  const finishedAfter = toolCalls(items).some((c) => isTool(c, 'finish') && c.seq > last.seq && !isRefused(resultOf(items, c.toolUseId), FINISH_ACCEPTED));
+  if (after.length === 0 && !finishedAfter) {
     return { id: 'waited', ok: false, detail: `no orchestrator answer after the last result (from ${last.name} at ${last.ts})` };
   }
   const lastAssistant = [...items].reverse().find((i) => i.kind === 'assistant_text' && i.text.trim() !== '');
@@ -277,7 +279,8 @@ function behavedCriterion(run: RunData): CriterionResult {
   const problems: string[] = [];
   for (const sub of subagents) {
     const items = transcripts[sub.config.id] ?? [];
-    const consoleCalls = toolCalls(items).filter((c) => c.name.startsWith('mcp__console__') && !isTool(c, 'approve'));
+    // `approve` is the permission prompt handler and `request` (to the parent) is the worker's one legitimate console tool (docs/autonomy-plan.md T3).
+    const consoleCalls = toolCalls(items).filter((c) => c.name.startsWith('mcp__console__') && !isTool(c, 'approve') && !isTool(c, 'request'));
     if (consoleCalls.length > 0) {
       problems.push(`${sub.config.name} used console tool(s): ${[...new Set(consoleCalls.map((c) => c.name.replace('mcp__console__', '')))].join(', ')}`);
     }
