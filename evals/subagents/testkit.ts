@@ -2,7 +2,7 @@
 import type { AgentState, AgentSummary, TranscriptItem } from '@console/shared';
 import type { RunData, ScenarioSpec } from './types.js';
 
-const T0 = Date.parse('2026-10-31T10:00:00Z');
+export const T0 = Date.parse('2026-10-31T10:00:00Z');
 export const at = (sec: number): string => new Date(T0 + sec * 1000).toISOString();
 
 export function agent(

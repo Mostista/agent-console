@@ -153,3 +153,11 @@ the 96% cutoff; results in docs/evals/looping.md.
 - Risks: over-work loops (mitigated by concrete checks and caps, research item 6); board corruption by many writers (server-owned board,
   item-level updates); an evaluator that nitpicks forever (grading criteria written from the user's brief, three-round cap, user can mark
   "good enough" on any item); the pinned protocol note changing on purpose (new token measurements before merge).
+
+## 6. Status (2026-11-04)
+
+T8 (board replaces milestones: `board` tool with add/update/drop/order, `milestones` kept as an alias, migration 13, worker owner rule,
+handoff note from the board) is merged on master. First live rounds on the merged tree, Opus orchestrator: `team` 3 of 3 and
+followup/tip/pomodoro/palette 8 of 8 (evals/.runs/20261104-154300 and -154303), zero interventions. T9–T13 are not started; before T10
+is built, apply the corrections in docs/next-steps/plan.md section 2 (`deliver.verified` is a gate command the server runs, board items
+carry an optional `check`, "done" shows as claimed until the check ran).

@@ -9,6 +9,7 @@ const ORCHESTRATOR_ALIASES: Record<string, string> = {
   haiku: 'claude-haiku-5-5',
   sonnet: 'claude-sonnet-5-5',
   opus: 'claude-opus-5-5',
+  fable: 'claude-fable-5-1',
 };
 
 /** Per-run timeout when neither --timeout-min nor the scenario says otherwise: app builds with questions take a while. */
@@ -49,7 +50,7 @@ export interface EvalArgs {
 }
 
 export const USAGE = `Usage: npm run eval:subagents -- [options]
-  --orchestrator haiku,sonnet,opus   orchestrator models (default: haiku); full ids such as claude-haiku-5-5 also work
+  --orchestrator haiku,sonnet,opus,fable  orchestrator models (default: haiku); full ids such as claude-haiku-5-5 also work
   --scenarios a,b,...                scenario ids (default: all: ${SCENARIOS.map((s) => s.id).join(', ')})
   --categories requests,approvals    only scenarios that exercise these categories (${CATEGORIES.join(', ')}); finish and app-works match nearly everything
   --runs N                           repetitions per scenario x orchestrator (default 1)
@@ -91,7 +92,7 @@ function positiveInt(name: string, v: string | undefined, fallback: number, max:
 
 export function resolveOrchestrator(name: string): string {
   const id = ORCHESTRATOR_ALIASES[name.toLowerCase()] ?? name;
-  if (!MODELS.some((m) => m.id === id)) throw new Error(`unknown orchestrator model "${name}" (use haiku, sonnet, opus or an explicit id)`);
+  if (!MODELS.some((m) => m.id === id)) throw new Error(`unknown orchestrator model "${name}" (use haiku, sonnet, opus, fable or an explicit id)`);
   return id;
 }
 

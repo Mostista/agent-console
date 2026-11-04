@@ -109,3 +109,14 @@ cutoff is active. Tests on a fixed summary.
 - Local (Max plan, behind the 96% cutoff): the live runs of T5 and the final live check of T3/T4.
 - Each cloud session works on its own branch from `master`, opens a PR, and the coordinator session merges locally after `npm run typecheck
   && npm test && npm run build`.
+
+## Status (2026-11-04)
+
+T1 (team-scoped guards, nudges), T2 (weekly cutoff, default 96%), T3 (playbook, worker `request`), T4 (threshold handoff), T5 (autonomy
+evals) and T7 (cleanup) are merged on master. Measured locally the same day (docs/evals/autonomy.md, docs/evals/autonomy-scoreboard.md):
+group G is zero before and after on every scenario, because the short scenarios never trip the guards; what changed is the behaviour
+the user complained about: `team` spawned a team in 1 of 3 runs before and 5 of 5 after (Sonnet; 5 of 5 on Opus), and the three-piece app
+passed its browser check 0 of 3 before and 5 of 5 after. The playbook needed two rewrites to get there: "do small tasks alone" and any
+"tightly coupled" wording let Sonnet build a three-file app alone; the rule that worked is an action ("spawn at least two workers before
+you write any file yourself"). T6 (governor) is not started; docs/next-steps/plan.md section 2 lists the corrections to T1/T3/T5 that
+come next (stall counter, requests with a default and a timer, an `underspec` scenario).

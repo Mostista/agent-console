@@ -93,6 +93,7 @@ describe('a refused message is retried once when the guard lifts', () => {
     for (let i = 0; i < 6; i++) svc.message(free, { to: 'judge', text: `n${i}` });
     expect(svc.message(free, { to: 'judge', text: 'one more thing' })).toMatch(/^rate limited/);
     svc.tick();
+    await until(() => userTexts(rt, rev).length === 6); // the six deliveries take longer than a pause under load
     await pause();
     expect(userTexts(rt, rev)).toHaveLength(6); // not yet
     advance(GUARD_WINDOW_MS - 1);

@@ -44,6 +44,7 @@ const LIST_PRICES: Record<string, Usage> = {
   'claude-haiku-5-5': { input: 5, cacheWrite: 10, cacheRead: 0.5, output: 25 },
   'claude-sonnet-5-5': { input: 2, cacheWrite: 4, cacheRead: 0.2, output: 10 },
   'claude-opus-5-5': { input: 4, cacheWrite: 8, cacheRead: 0.2, output: 20 },
+  'claude-fable-5-1': { input: 10, cacheWrite: 12.5, cacheRead: 0.25, output: 50 },
 };
 
 export function listUsd(model: string, u: Usage): number {
