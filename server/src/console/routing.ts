@@ -6,16 +6,34 @@ export interface RoutingAgent {
   name: string;
   role: AgentRole;
   reportsTo: string | null;
+  /** The agent that spawned it (a worker, docs/workers-spec.md); null or absent for every top-level agent. */
+  spawnedBy?: string | null;
 }
 
-export type RequestRoute = { to: 'user' } | { to: 'orchestrator'; orchestrator: RoutingAgent };
+/**
+ * A parent and its own worker, either way round: `b` was spawned by or reports to `a`, or the reverse. Messages inside a
+ * family are never rate-limited or loop-blocked (docs/autonomy-plan.md, T1): that is how a lead runs its team.
+ */
+export function isFamily(a: RoutingAgent, b: RoutingAgent): boolean {
+  if (a.id === b.id) return false;
+  const childOf = (child: RoutingAgent, parent: RoutingAgent) => child.spawnedBy === parent.id || child.reportsTo === parent.id;
+  return childOf(a, b) || childOf(b, a);
+}
+
+export type RequestRoute = { to: 'user' } | { to: 'orchestrator'; orchestrator: RoutingAgent } | { to: 'parent'; parent: RoutingAgent };
 
 /**
- * Where a `request` goes. Workers talk to their orchestrator and the orchestrator talks to the user:
+ * Where a `request` goes. Workers talk to whoever is above them and the orchestrator talks to the user:
+ * - a spawned worker whose parent still exists: delivered to that parent as a message, whatever the parent's role (docs/autonomy-plan.md T3)
  * - a worker that reports to an existing orchestrator: delivered to that orchestrator as a message
- * - everyone else (orchestrator, reviewer, "none", governor, or a worker without an orchestrator): the user's inbox
+ * - everyone else (orchestrator, reviewer, "none", governor, a worker without an orchestrator, a spawned worker whose parent is gone): the user's inbox
+ * `agents` holds the agents that can still take a message (the caller leaves finished ones out).
  */
 export function routeRequest(sender: RoutingAgent, agents: readonly RoutingAgent[]): RequestRoute {
+  if (sender.spawnedBy) {
+    const parent = agents.find((a) => a.id === sender.spawnedBy);
+    if (parent && parent.id !== sender.id) return { to: 'parent', parent };
+  }
   if (sender.role === 'worker' && sender.reportsTo) {
     const boss = agents.find((a) => a.id === sender.reportsTo);
     if (boss && boss.role === 'orchestrator' && boss.id !== sender.id) return { to: 'orchestrator', orchestrator: boss };

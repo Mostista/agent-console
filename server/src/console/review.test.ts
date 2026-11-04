@@ -73,48 +73,51 @@ describe('1. approval cards show everything that will run', () => {
   });
 });
 
-describe('2/3. loop guard through the service', () => {
-  function pingPong(svc: ConsoleService, orch: string, w1: string) {
+describe('2/3. loop guard through the service (peers: the free worker and the reviewer)', () => {
+  function pingPong(svc: ConsoleService, free: string, rev: string) {
     for (let i = 0; i < 3; i++) {
-      svc.message(w1, { to: 'boss', text: 'q' });
-      svc.message(orch, { to: 'scraper', text: 'a' });
+      svc.message(free, { to: 'judge', text: 'q' });
+      svc.message(rev, { to: 'loner', text: 'a' });
     }
   }
 
-  it('a pair blocked as a loop is told so, and stays blocked until the user writes to either agent', () => {
-    const { svc, orch, w1 } = team();
-    pingPong(svc, orch, w1);
-    const reply = svc.message(w1, { to: 'boss', text: 'q' });
-    expect(reply).toMatch(/^blocked: .*lifts when the user writes/);
-    expect(svc.message(orch, { to: 'scraper', text: 'a' })).toMatch(/^blocked: /);
+  it('a pair blocked as a loop is told so and when it lifts, and stays blocked until the user writes to either agent', () => {
+    const { svc, free, rev } = team();
+    pingPong(svc, free, rev);
+    const reply = svc.message(free, { to: 'judge', text: 'q' });
+    expect(reply).toMatch(/^blocked: .*after \d\d:\d\d, or sooner if the user writes to either of you/);
+    expect(svc.message(rev, { to: 'loner', text: 'a' })).toMatch(/^blocked: /);
     const note = svc.list().find((i) => i.kind === 'system')!;
-    expect(note.detail).toMatch(/stay blocked until you write to either of them/);
-    svc.noteUserMessage(w1);
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
+    expect(note.detail).toMatch(/blocked until \d\d:\d\d, or until you write to either of them/);
+    svc.noteUserMessage(free);
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
   });
 
   it('approving or denying a permission prompt does NOT reset the guard; answering a request does', () => {
-    const { svc, orch, w1 } = team();
-    pingPong(svc, orch, w1);
-    const approve = svc.approveStart(w1, { tool_name: 'Bash', input: { command: 'ls' } }).id;
+    const { svc, free, rev } = team();
+    pingPong(svc, free, rev);
+    const approve = svc.approveStart(free, { tool_name: 'Bash', input: { command: 'ls' } }).id;
     svc.resolve(approve, 'approve', null);
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toMatch(/^blocked: /);
-    const deny = svc.approveStart(orch, { tool_name: 'Bash', input: { command: 'ls' } }).id;
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^blocked: /);
+    const deny = svc.approveStart(rev, { tool_name: 'Bash', input: { command: 'ls' } }).id;
     svc.resolve(deny, 'deny', null);
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toMatch(/^blocked: /);
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^blocked: /);
 
-    const req = svc.request(orch, { title: 'x', kind: 'question' }).split(' ')[1]!;
+    const req = svc.request(rev, { title: 'x', kind: 'question' }).split(' ')[1]!;
     svc.resolve(req, 'accept', null);
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
   });
 
-  it('caps incoming messages per recipient and tells the sender', () => {
-    const { svc, orch, w1, w2, rev } = team();
-    for (let i = 0; i < 5; i++) expect(svc.message(w1, { to: 'boss', text: `a${i}` })).toBe('ok');
-    for (let i = 0; i < 5; i++) expect(svc.message(w2, { to: 'boss', text: `b${i}` })).toBe('ok');
-    expect(svc.message(rev, { to: 'boss', text: 'c' })).toMatch(/^rate limited: that agent has too many incoming/);
+  it('caps incoming peer messages per recipient and tells the sender; its own workers do not count', () => {
+    const { rt, svc, orch, w1, w2, free, rev } = team();
+    const peers = [free, rev, ...Array.from({ length: 3 }, (_, i) => rt.manager.createAgent({ name: `peer${i}`, role: 'reviewer' }).config.id)];
+    for (let i = 0; i < 10; i++) expect(svc.message(peers[i % peers.length]!, { to: 'boss', text: `p${i}` })).toBe('ok');
+    expect(svc.message(rev, { to: 'boss', text: 'c' })).toMatch(/^rate limited: boss has too many incoming messages right now\. The console will deliver this message after \d\d:\d\d/);
     expect(svc.list().some((i) => i.kind === 'system' && /receiving too many messages/.test(i.title))).toBe(true);
     expect(svc.message(rev, { to: 'scraper', text: 'c' })).toBe('ok'); // other recipients are fine
+    // the orchestrator's own workers still reach it
+    expect(svc.message(w1, { to: 'boss', text: 'done' })).toBe('ok');
+    expect(svc.message(w2, { to: 'boss', text: 'done' })).toBe('ok');
     void orch;
   });
 });

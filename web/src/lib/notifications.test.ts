@@ -209,6 +209,7 @@ describe('observeUsage', () => {
       updatedAt: iso(0),
     },
     perAgent: [],
+    cutoff: null,
   });
 
   it('fires when the 5-hour window crosses 90%, once', () => {

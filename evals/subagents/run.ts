@@ -156,7 +156,8 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       const orch = client.agents.get(orchId);
       if (!orch) throw new Error('the orchestrator disappeared from the server');
       const subs = client.subagentsOf(orchId);
-      for (const item of client.inboxOf(scopeIds())) user.observe(item);
+      const inboxNow = client.inboxOf(scopeIds());
+      for (const item of inboxNow) user.observe(item);
       if (plain && !isBusy(orch) && orch.status.tokensUsedTotal > 0 && orch.status.tokensUsedTotal !== chatTokens) {
         // The agent is idle after a turn: if it ended by asking the user something, the user answers in chat (no card exists).
         const next = nextChatQuestion(await client.transcript(orchId), chatSeen);
@@ -173,9 +174,11 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
         const a = client.agents.get(id);
         return a ? isBusy(a) : false;
       });
-      const phase = combinePhase(runPhase(orch, subs), { userBusy: user.busy, peersBusy });
+      // An away user (`awayMin`) leaves a request unanswered but keeps the run alive while the card is young: a parked orchestrator gets its chance to move on by itself.
+      const away = user.away(inboxNow);
+      const phase = combinePhase(runPhase(orch, subs), { userBusy: user.busy || away, peersBusy });
       const verdict = timer.update(phase, Date.now());
-      const note = `${orch.status.state}, ${subs.filter((s) => s.finished != null).length}/${subs.length} subagents done, ${user.log.length} user action(s)${user.busy ? ', user still to act' : ''}`;
+      const note = `${orch.status.state}, ${subs.filter((s) => s.finished != null).length}/${subs.length} subagents done, ${user.log.length} user action(s)${user.busy ? ', user still to act' : ''}${away ? ', user away with a request open' : ''}`;
       if (note !== lastNote) {
         ctx.log(`${label}: ${note}`);
         lastNote = note;

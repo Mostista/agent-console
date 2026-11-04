@@ -170,43 +170,54 @@ describe('messages between agents', () => {
     expect(svc.message(w1, { to: 'boss', text: 'hi' })).toBe('ok');
   });
 
-  it('answers "rate limited" past 6 messages in 5 minutes and logs one quiet system card', () => {
-    const { rt, svc, orch, w1 } = team();
-    for (let i = 0; i < 6; i++) expect(svc.message(w1, { to: 'boss', text: `n${i}` })).toBe('ok');
-    expect(svc.message(w1, { to: 'boss', text: 'again' })).toBe('rate limited');
-    expect(svc.message(w1, { to: 'boss', text: 'again' })).toBe('rate limited');
+  it('answers "rate limited" with the time it lifts past 6 messages to the same peer in 5 minutes, and logs one quiet system card', () => {
+    const { rt, svc, w1, w2 } = team();
+    for (let i = 0; i < 6; i++) expect(svc.message(w1, { to: 'tester', text: `n${i}` })).toBe('ok');
+    expect(svc.message(w1, { to: 'tester', text: 'again' })).toMatch(/^rate limited: you sent 6 messages to tester in 5 minutes\. The console will deliver this message after \d\d:\d\d; do not resend it/);
+    expect(svc.message(w1, { to: 'tester', text: 'again' })).toMatch(/^rate limited: .*\(It replaces your earlier waiting message to tester\.\)$/);
     const notes = svc.list().filter((i) => i.kind === 'system');
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ agentId: w1, status: 'expired', blocking: false });
     expect(notes[0]!.title).toMatch(/rate limited/);
+    expect(notes[0]!.detail).toMatch(/wait until \d\d:\d\d/);
     expect(inboxEvents(rt).some((e) => e.item.kind === 'system')).toBe(true);
     expect(svc.list({ status: 'pending' })).toEqual([]);
     expect(() => svc.resolve(notes[0]!.id, 'accept', null)).toThrow(/cannot be answered/);
-    // a normal reply from the orchestrator is a different sender
-    expect(svc.message(orch, { to: 'scraper', text: 'ok' })).toBe('ok');
+    // the limit is per pair: a reply from the other side, or a message to another peer, is fine
+    expect(svc.message(w2, { to: 'scraper', text: 'ok' })).toBe('ok');
+    expect(svc.message(w1, { to: 'judge', text: 'ok' })).toBe('ok');
   });
 
-  it('stops a ping-pong after 3 round trips until the user speaks to one of them', () => {
+  it('a worker and its orchestrator are never rate limited: 20 messages each way in a row', () => {
     const { svc, orch, w1 } = team();
-    for (let i = 0; i < 3; i++) {
-      expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
-      expect(svc.message(orch, { to: 'scraper', text: 'a' })).toBe('ok');
+    for (let i = 0; i < 20; i++) {
+      expect(svc.message(w1, { to: 'boss', text: `report ${i}` })).toBe('ok');
+      expect(svc.message(orch, { to: 'scraper', text: `next ${i}` })).toBe('ok');
     }
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toMatch(/^blocked: /);
+    expect(svc.list().filter((i) => i.kind === 'system')).toEqual([]);
+  });
+
+  it('stops a ping-pong between peers after 3 round trips until the user speaks to one of them', () => {
+    const { svc, free, rev } = team();
+    for (let i = 0; i < 3; i++) {
+      expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
+      expect(svc.message(rev, { to: 'loner', text: 'a' })).toBe('ok');
+    }
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^blocked: you and judge have been going back and forth .* after \d\d:\d\d, or sooner if the user writes to either of you/);
     expect(svc.list().some((i) => i.kind === 'system' && /back and forth/.test(i.title))).toBe(true);
-    svc.noteUserMessage(orch);
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
+    svc.noteUserMessage(rev);
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
   });
 
   it('a user answer to a card also resets the chain', () => {
-    const { svc, orch, w1 } = team();
+    const { svc, free, rev } = team();
     for (let i = 0; i < 3; i++) {
-      svc.message(w1, { to: 'boss', text: 'q' });
-      svc.message(orch, { to: 'scraper', text: 'a' });
+      svc.message(free, { to: 'judge', text: 'q' });
+      svc.message(rev, { to: 'loner', text: 'a' });
     }
-    const id = svc.request(orch, { title: 'x', kind: 'question' }).split(' ')[1]!;
+    const id = svc.request(rev, { title: 'x', kind: 'question' }).split(' ')[1]!;
     svc.resolve(id, 'accept', null);
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
   });
 });
 
@@ -426,15 +437,15 @@ describe('HTTP: inbox routes and token auth', () => {
   });
 
   it('a user message through the API resets the loop guard', async () => {
-    const { rt, svc, orch, w1 } = team();
+    const { rt, svc, free, rev } = team();
     const app = await appFor(rt);
     for (let i = 0; i < 3; i++) {
-      svc.message(w1, { to: 'boss', text: 'q' });
-      svc.message(orch, { to: 'scraper', text: 'a' });
+      svc.message(free, { to: 'judge', text: 'q' });
+      svc.message(rev, { to: 'loner', text: 'a' });
     }
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toMatch(/^blocked: /);
-    await app.inject({ method: 'POST', url: `/api/agents/${w1}/messages`, payload: { text: 'carry on' } });
-    expect(svc.message(w1, { to: 'boss', text: 'q' })).toBe('ok');
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^blocked: /);
+    await app.inject({ method: 'POST', url: `/api/agents/${free}/messages`, payload: { text: 'carry on' } });
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
   });
 
   it('PATCH and POST agents accept reportsTo and reject a non-orchestrator', async () => {

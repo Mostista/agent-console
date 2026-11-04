@@ -91,6 +91,20 @@ export interface UserScript {
    * of the answer still follows the question's meaning, so "who is slow" and "what is answered" stay separate.
    */
   firstAnswerDelaySec?: number;
+  /**
+   * The user is away: a request card of the run that the rules leave unanswered (`ignore`) keeps the run alive (the harness keeps
+   * following instead of ending the run at the next idle settle) until the card is this many minutes old. Models a user who is not
+   * looking at the console for a while, so a parked orchestrator has time to be nudged and to decide by itself (docs/autonomy-plan.md,
+   * scenario `team`). The scenario's timeout must leave room beyond it.
+   */
+  awayMin?: number;
+}
+
+/** Whether an unanswered request of the run is still holding the run open for an away user (see `UserScript.awayMin`). */
+export function awayHold(script: Pick<UserScript, 'awayMin'>, items: readonly Pick<InboxItem, 'agentId' | 'status' | 'blocking' | 'kind' | 'createdAt'>[], inScope: (agentId: string) => boolean, nowMs: number): boolean {
+  if (script.awayMin === undefined) return false;
+  const limit = script.awayMin * 60_000;
+  return items.some((i) => i.status === 'pending' && !i.blocking && i.kind !== 'system' && inScope(i.agentId) && nowMs - Date.parse(i.createdAt) < limit);
 }
 
 export const DEFAULT_MESSAGE_FALLBACK_SEC = 120;
@@ -385,6 +399,11 @@ export class SimulatedUser {
   /** True while an answer or a scripted message is still to come: the run is not over. */
   get busy(): boolean {
     return this.due.length > 0 || this.inFlight > 0 || [...this.messageState.values()].some((s) => s !== 'sent');
+  }
+
+  /** True while an unanswered request keeps the run open for an away user (`UserScript.awayMin`). */
+  away(items: readonly InboxItem[]): boolean {
+    return awayHold(this.script, items, (id) => this.ctx.inScope(id), this.clock());
   }
 
   private entry(type: UserAction['type'], rule: string): UserAction {

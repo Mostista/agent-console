@@ -130,7 +130,7 @@ describe('spawn: the subagent it creates', () => {
     expect(new Set([...sprites, get(rt, boss).config.sprite]).size).toBe(4);
   });
 
-  it('a worker prompt replaces the console note; in Bypass it has no MCP config at all (--strict-mcp-config stays)', async () => {
+  it('a worker prompt replaces the console note; in Bypass its MCP server is the subagent one (request only), with no prompt tool (--strict-mcp-config stays)', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hello');
     await until(() => isReported(rt, s));
@@ -138,18 +138,20 @@ describe('spawn: the subagent it creates', () => {
     expect(argOf(rt, s, '--append-system-prompt')).toBe(subagentPrompt('', 'boss'));
     expect(argOf(rt, s, '--append-system-prompt')).not.toContain(PROTOCOL_NOTE);
     expect(args).toContain('--strict-mcp-config');
-    expect(args).not.toContain('--mcp-config');
+    expect(argOf(rt, s, '--mcp-config')).toBe(path.join(rt.dataDir, 'agents', s, 'mcp.json'));
+    expect(argOf(rt, s, '--allowedTools')).toBe('mcp__console');
     expect(args).not.toContain('--permission-prompt-tool');
-    expect(args).not.toContain('--allowedTools');
-    expect(fs.existsSync(path.join(rt.dataDir, 'agents', s, 'mcp.json'))).toBe(false);
+    const file = JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', s, 'mcp.json'), 'utf8')) as { mcpServers: { console: { env: Record<string, string> } } };
+    expect(file.mcpServers.console.env).toMatchObject({ AGENT_ID: s, CONSOLE_SUBAGENT: '1' });
+    expect(file.mcpServers.console.env.CONSOLE_APPROVE).toBeUndefined();
     // the parent keeps the console tools and its note
     rt.manager.sendMessage(boss, 'x');
     await until(() => state(rt, boss) === 'waiting');
     expect(argOf(rt, boss, '--append-system-prompt')).toContain(PROTOCOL_NOTE);
-    expect(args.length).toBeLessThan(rt.manager.inspect(boss).launch!.args.length);
+    expect(rt.manager.inspect(boss).launch!.args).not.toEqual(args);
   });
 
-  it('outside Bypass the subagent MCP server lists only approve', async () => {
+  it('outside Bypass the subagent MCP server lists approve as well', async () => {
     const { rt, boss } = setup({ manual: true });
     const s = spawn(rt, boss, 'scout', 'hang');
     await until(() => state(rt, s) === 'working');
@@ -165,15 +167,15 @@ describe('spawn: the subagent it creates', () => {
 });
 
 describe('spawn: who can, and how many', () => {
-  it('a subagent cannot spawn, and has no other console tool either', () => {
+  it('a subagent cannot spawn, and has no console tool but request', () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
     expect(svc.spawn(s, { name: 'grandchild', task: 'x' })).toBe('error: subagents cannot spawn');
     expect(svc.milestones(s, { set: ['a', 'b', 'c'] })).toBe('error: subagents have no console tools');
     expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
-    expect(svc.request(s, { title: 't', kind: 'question' })).toBe('error: subagents have no console tools');
     expect(svc.handoffNote(s, 'n')).toBe('error: subagents have no console tools');
     expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
+    expect(svc.request(s, { title: 't', kind: 'question' })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
     expect(rt.manager.listAgents()).toHaveLength(2);
     expect(get(rt, s).status.board).toBeNull();
   });
@@ -417,10 +419,77 @@ describe('follow-ups (the parent\'s `message` to its worker)', () => {
     expect(userTexts(rt, s)).toEqual(['hello', 'more 0', 'more 1', 'more 2']);
   });
 
-  it('a worker cannot message its parent (it has no console tools); only its report goes back', () => {
+  it('a worker cannot message its parent (it has no `message` tool); its report and its requests go back', () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
     expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
+  });
+});
+
+describe("a worker's `request` (docs/autonomy-plan.md T3)", () => {
+  it('goes to its parent as "[request from <name>]", whatever the parent\'s role, and never reaches the inbox', async () => {
+    const { rt, svc, boss } = setup(); // boss is a plain worker, not an orchestrator
+    const s = spawn(rt, boss, 'scout', 'hello');
+    await until(() => isReported(rt, s));
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 1);
+    expect(svc.request(s, { title: 'Which port?', detail: '4318 is taken', kind: 'question', options: ['4319', '4320'] })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
+    expect(svc.list()).toEqual([]);
+    await until(() => userTexts(rt, boss).length === 2);
+    expect(userTexts(rt, boss)[1]).toBe('[request from scout] (question) Which port? - 4318 is taken\nOptions: 4319 / 4320');
+    expect(rt.manager.messages(s, boss, 10).map((m) => m.text)).toContain('Request (question): Which port? - 4318 is taken\nOptions: 4319 / 4320');
+    expect(rt.manager.timeline(s, 20).find((e) => e.kind === 'request')).toMatchObject({ text: 'Asked boss: Which port?', otherAgentId: boss });
+    // an approval reads the same way, without options
+    expect(svc.request(s, { title: 'Delete the old folder?', kind: 'approval' })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
+    await until(() => userTexts(rt, boss).length === 3);
+    expect(userTexts(rt, boss)[2]).toBe('[request from scout] (approval) Delete the old folder?');
+  });
+
+  it('is a question or an approval only; the usual checks apply', () => {
+    const { rt, svc, boss } = setup();
+    const s = spawn(rt, boss, 'scout', 'hang');
+    expect(svc.request(s, { title: 'Add a linter', kind: 'suggestion' })).toBe('error: kind must be one of question, approval');
+    expect(svc.request(s, { title: ' ', kind: 'question' })).toBe('error: title is required');
+    expect(svc.request(s, { title: 'x', kind: 'approval', options: ['a', 'b'] })).toBe('error: options are only for kind question');
+    expect(userTexts(rt, boss)).toEqual([]);
+    expect(svc.list()).toEqual([]);
+  });
+
+  it('the parent answers with `message`, which the worker reads as a plain follow-up', async () => {
+    const { rt, svc, boss } = setup();
+    const s = spawn(rt, boss, 'scout', 'hello');
+    await until(() => isReported(rt, s));
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 1);
+    svc.request(s, { title: 'Which port?', kind: 'question' });
+    await until(() => userTexts(rt, boss).length === 2);
+    expect(svc.message(boss, { to: 'scout', text: 'Use 4319.' })).toBe('ok');
+    await until(() => get(rt, s).reports === 2 && isReported(rt, s));
+    expect(userTexts(rt, s)).toEqual(['hello', 'Use 4319.']);
+  });
+
+  it('reaches a parent that is mid-turn inside that turn', async () => {
+    const { rt, svc, boss } = setup();
+    rt.manager.sendMessage(boss, 'merge'); // the parent's turn stays open until another message arrives
+    await until(() => mergeOpen(rt, boss));
+    const s = spawn(rt, boss, 'scout', 'hang');
+    await until(() => state(rt, s) === 'working');
+    expect(svc.request(s, { title: 'Stuck', kind: 'question' })).toMatch(/sent to boss$/);
+    await until(() => replies(rt, boss).length === 1);
+    expect(replies(rt, boss)).toEqual(['echo: merge+[request from scout] (question) Stuck']);
+  });
+
+  it('goes to the user\'s inbox instead when the parent has finished or is gone', async () => {
+    const { rt, svc, boss } = setup();
+    const s = spawn(rt, boss, 'scout', 'merge');
+    await until(() => mergeOpen(rt, s));
+    await rt.manager.finishByUser(boss, true);
+    expect(svc.request(s, { title: 'Now what?', kind: 'question' })).toMatch(/^ok [0-9a-f]{10}$/);
+    expect(svc.list({ status: 'pending' }).map((i) => ({ agentId: i.agentId, kind: i.kind, title: i.title }))).toEqual([{ agentId: s, kind: 'question', title: 'Now what?' }]);
+    expect(userTexts(rt, boss)).toEqual([]);
+    const other = spawn(rt, rt.manager.createAgent({ name: 'gone', role: 'worker', model: 'claude-haiku-5-5' }).config.id, 'orphan', 'merge');
+    await until(() => mergeOpen(rt, other));
+    await rt.manager.archiveAgent(get(rt, other).config.spawnedBy!);
+    expect(svc.request(other, { title: 'Hello?', kind: 'approval' })).toMatch(/^ok [0-9a-f]{10}$/);
+    expect(svc.list({ status: 'pending' })).toHaveLength(2);
   });
 });
 

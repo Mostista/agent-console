@@ -8,14 +8,24 @@ import {
   MAX_RUNNING_SUBAGENTS,
   MESSAGE_POLICIES,
   SPAWN_MODELS,
+  WEEKLY_CUTOFF_DEFAULT,
+  WEEKLY_CUTOFF_MAX,
+  WEEKLY_CUTOFF_MIN,
   consoleToolName,
+  cutoffLifts,
+  cutoffPercent,
+  cutoffRefusal,
+  formatCutoffDate,
+  pastCutoff,
   supportsFastMode,
 } from '@console/shared';
 import type {
   SpawnModel,
   AgentConfig,
   CompletionReport,
+  CutoffState,
   FinishedInfo,
+  GenerationInfo,
   NotificationSettings,
   MessagePolicy,
   Board,
@@ -34,6 +44,7 @@ import type {
   UpdateAgentResponse,
   UpdateSettingsRequest,
   UsageSummary,
+  UsageWindow,
   UsageWindows,
 } from '@console/shared';
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -47,7 +58,9 @@ import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
+import type { WorkerTurn } from '../console/nudges.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
+import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, handoffContinuationText, pickHandoffNote, shouldAskHandoff, type HandoffCheck } from './handoff.js';
 import {
   formatFailureMessage,
   formatResultMessage,
@@ -105,6 +118,8 @@ export interface ConsoleHooks {
   systemNote(agentId: string, title: string, detail: string): void;
   /** A top-level agent's turn ended with nothing else queued for it; `text` is its final message (the console may turn a question in it into an inbox card). */
   onAgentIdle?(agentId: string, text: string): void;
+  /** A worker's turn ended and `text` (its report, possibly empty) was delivered to its parent as `[result from <name>]`. */
+  onWorkerResult?(workerId: string, parentId: string, text: string): void;
 }
 
 /** Tool that answers permission prompts when the global mode is not bypassPermissions. */
@@ -174,6 +189,8 @@ interface Runtime {
   reports: number;
   /** Workers: when the task or follow-up it is on was sent (ms, this.now); null when it owes nothing, or after a server restart. */
   workStartedAt: number | null;
+  /** Tool calls seen since `workStartedAt` (the silent-worker nudge quotes it). */
+  turnToolCalls: number;
   /** Workers: the text of the latest result delivered, kept for the retire report. Null before the first report and after a restart (the transcript is read then). */
   lastReport: string | null;
   /**
@@ -184,6 +201,16 @@ interface Runtime {
   parentName: string | null;
   /** Final text of the turn that just ended, kept until the process reports it is idle (nothing else queued). Null when the turn does not count (error, finish, subagent). */
   turnTail: string | null;
+  /**
+   * Threshold handoff in progress (agent/handoff.ts): the note was asked for at `askedAt` (the next turn end completes the handoff), or
+   * the switch to the next generation is running (the old process is stopping, the new one starts with the note). Messages that
+   * arrive meanwhile wait in `deferred` and reach the new generation.
+   */
+  handoff: { phase: 'asked'; askedAt: string; context: number } | { phase: 'switching' } | null;
+  /** The current turn is the first one of a generation a handoff started (it reads the note): a worker's reply to it is not a report. Cleared when that turn ends. */
+  handoffFirstTurn: boolean;
+  /** A handoff started this generation and no turn boundary has passed since: that first boundary never asks for the next handoff. */
+  handoffGrace: boolean;
 }
 
 interface PendingMessage extends Outgoing {
@@ -216,6 +243,15 @@ export class AgentManager {
   private pauseAllActive = false;
   /** The agents pause-all paused. An agent the user paused on its own stays paused when a pause-all ends. */
   private readonly pausedByAll = new Set<string>();
+  /**
+   * The weekly cutoff (docs/autonomy-plan.md T2). Set when a rate_limit_event reports the weekly window at or above the
+   * `weeklyCutoff` setting: every agent is stopped, the user's starts and messages and the agents' message/spawn tools are
+   * refused, and what the console or an agent sends meanwhile waits in each agent's `held` list (like a pause-all, without
+   * the paused flag). Cleared when a later event reads below the cutoff or the window's reset time has passed.
+   */
+  private cutoff: CutoffState | null = null;
+  /** Wakes the manager at the cutoff's reset time, since no event arrives while everything is stopped. */
+  private cutoffTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly store: Store;
   private readonly opts: ManagerOptions;
   private readonly now: () => number;
@@ -264,9 +300,13 @@ export class AgentManager {
         awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
         reports: row.reports,
         workStartedAt: null,
+        turnToolCalls: 0,
         lastReport: null,
         parentName: null,
         turnTail: null,
+        handoff: null,
+        handoffFirstTurn: false,
+        handoffGrace: false,
       });
     }
 
@@ -277,6 +317,13 @@ export class AgentManager {
         sevenDay: snap.sevenDayUtilization === null || !snap.sevenDayResetsAt ? null : { utilization: snap.sevenDayUtilization, resetsAt: snap.sevenDayResetsAt },
         updatedAt: snap.ts,
       };
+    }
+    // A cutoff survives a restart: the last window on record is still past the cutoff and has not reset.
+    const week = this.windows.sevenDay;
+    const limit = this.getSettings().weeklyCutoff;
+    if (week && pastCutoff(week, limit) && Date.parse(week.resetsAt) > this.now()) {
+      this.cutoff = { utilization: week.utilization, cutoff: limit, resetsAt: week.resetsAt, since: this.windows.updatedAt ?? this.iso() };
+      this.scheduleCutoffTimer();
     }
     fs.mkdirSync(this.getSettings().workspaceDir, { recursive: true });
   }
@@ -293,12 +340,14 @@ export class AgentManager {
     const workspace = this.store.getSetting('workspaceDir');
     const policy = this.store.getSetting('messagePolicy');
     const max = Number(this.store.getSetting('maxConcurrentAgents'));
+    const cutoff = Number(this.store.getSetting('weeklyCutoff'));
     return {
       notifications: this.storedNotifications(),
       messagePolicy: MESSAGE_POLICIES.find((p) => p === policy) ?? DEFAULT_MESSAGE_POLICY,
       permissionMode: (permission as Settings['permissionMode'] | undefined) ?? 'bypassPermissions',
       workspaceDir: workspace ?? path.join(this.opts.dataDir, 'workspace'),
       maxConcurrentAgents: Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_CONCURRENT,
+      weeklyCutoff: Number.isFinite(cutoff) && cutoff >= WEEKLY_CUTOFF_MIN && cutoff <= WEEKLY_CUTOFF_MAX ? cutoff : WEEKLY_CUTOFF_DEFAULT,
     };
   }
 
@@ -336,8 +385,102 @@ export class AgentManager {
     if (patch.workspaceDir !== undefined) fs.mkdirSync(patch.workspaceDir, { recursive: true });
     for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' ? JSON.stringify(value) : String(value));
     if (patch.permissionMode !== undefined && isBypass(patch.permissionMode)) this.consoleHooks?.onBypassEnabled();
+    // A moved cutoff is measured against the last window on record at once: lowered under it, everything stops; raised above it, the cutoff lifts.
+    if (patch.weeklyCutoff !== undefined) this.evaluateCutoff(null);
     this.drain();
     return this.getSettings();
+  }
+
+  // ---- weekly cutoff (docs/autonomy-plan.md T2) ----
+
+  /**
+   * True while the weekly cutoff is on. Checked at every gate (a start, a message, a spawn, the usage summary): no event arrives
+   * while everything is stopped, so a cutoff whose reset time has passed is lifted here, and by the timer.
+   */
+  isCutOff(): boolean {
+    if (this.cutoff && Date.parse(this.cutoff.resetsAt) <= this.now()) this.liftCutoff('the weekly window reset');
+    return this.cutoff !== null;
+  }
+
+  /** The one line every refused start, message and spawn gets while cut off ("weekly cutoff: usage is at 97%, resets ..."); null otherwise. */
+  cutoffRefusal(): string | null {
+    if (!this.isCutOff() || !this.cutoff) return null;
+    return cutoffRefusal(this.cutoff.utilization, this.cutoff.resetsAt);
+  }
+
+  /** Throws the 409 the user's side gets for a start or a message while cut off. */
+  private refuseIfCutOff(): void {
+    const refusal = this.cutoffRefusal();
+    if (refusal) throw new ApiError(409, 'weekly_cutoff', refusal);
+  }
+
+  /** Measures the last weekly window on record against the setting; enters or lifts the cutoff. `agentId`: whose event it was (the inbox note is filed under it). */
+  private evaluateCutoff(agentId: string | null): void {
+    const week = this.windows.sevenDay;
+    const limit = this.getSettings().weeklyCutoff;
+    if (this.cutoff) {
+      if (cutoffLifts(this.cutoff, week, limit, this.now())) this.liftCutoff(week && !pastCutoff(week, limit) ? `usage is at ${cutoffPercent(week.utilization)}%` : 'the weekly window reset');
+      else if (week) this.cutoff = { ...this.cutoff, utilization: week.utilization, resetsAt: week.resetsAt, cutoff: limit };
+      return;
+    }
+    if (week && pastCutoff(week, limit) && Date.parse(week.resetsAt) > this.now()) void this.enterCutoff(week, limit, agentId);
+  }
+
+  /**
+   * The weekly window reached the cutoff: marks the console cut off (gates refuse from here on), stops every running agent now
+   * (a process stop, not a pause at the turn boundary), and files one note in the inbox.
+   */
+  private async enterCutoff(week: UsageWindow, limit: number, agentId: string | null): Promise<void> {
+    this.cutoff = { utilization: week.utilization, cutoff: limit, resetsAt: week.resetsAt, since: this.iso() };
+    this.scheduleCutoffTimer();
+    const pct = cutoffPercent(week.utilization);
+    const when = formatCutoffDate(week.resetsAt);
+    this.log(`weekly cutoff: usage is at ${pct}% (cutoff ${cutoffPercent(limit)}%): stopping every agent until ${when}`);
+    this.emitUsage();
+    // The note is written before the stops are awaited, so it is there as soon as the cutoff is (and never after a shutdown).
+    const targets = this.runningTargets();
+    const noteAgent = agentId ?? targets[0]?.config.id ?? this.runtimes.keys().next().value ?? null;
+    if (noteAgent !== null && this.runtimes.has(noteAgent)) {
+      const names = targets.map((rt) => rt.config.name);
+      const who = names.length === 0 ? 'No agent was running.' : `Stopped ${names.length === 1 ? names[0] : `${names.length} agents (${names.join(', ')})`}.`;
+      this.consoleHooks?.systemNote(
+        noteAgent,
+        `Weekly cutoff: usage is at ${pct}%, everything stopped`,
+        `The weekly Max window reached ${pct}% (the cutoff is ${cutoffPercent(limit)}%). ${who} Starts, messages and spawns are refused until it resets ${when}; messages agents send meanwhile are held and delivered then.`,
+      );
+    }
+    try {
+      await this.stopTargets(targets);
+    } catch (err) {
+      this.log(`weekly cutoff: stopping failed: ${errText(err)}`);
+    }
+    if (!this.shuttingDown) this.emitUsage();
+  }
+
+  /** Ends the cutoff and delivers what was held for every agent that is not paused on its own. */
+  private liftCutoff(reason: string): void {
+    if (!this.cutoff) return;
+    this.cutoff = null;
+    if (this.cutoffTimer) clearTimeout(this.cutoffTimer);
+    this.cutoffTimer = null;
+    let released = 0;
+    for (const rt of this.runtimes.values()) if (!rt.paused) released += this.releaseHeld(rt);
+    this.log(`weekly cutoff lifted: ${reason}; ${released} held message(s) delivered`);
+    this.emitUsage();
+  }
+
+  private scheduleCutoffTimer(): void {
+    if (this.cutoffTimer) clearTimeout(this.cutoffTimer);
+    this.cutoffTimer = null;
+    if (!this.cutoff) return;
+    // A timer cannot wait longer than about 24 days: it checks again then, and lifts the cutoff once the reset time has passed.
+    const delay = Math.min(Math.max(0, Date.parse(this.cutoff.resetsAt) - this.now()) + 1000, 2_000_000_000);
+    const timer = setTimeout(() => {
+      this.cutoffTimer = null;
+      if (this.isCutOff()) this.scheduleCutoffTimer();
+    }, delay);
+    timer.unref();
+    this.cutoffTimer = timer;
   }
 
   // ---- agents ----
@@ -427,9 +570,13 @@ export class AgentManager {
       awaitingResult: config.spawnedBy != null,
       reports: 0,
       workStartedAt: config.spawnedBy != null ? this.now() : null,
+      turnToolCalls: 0,
       lastReport: null,
       parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
       turnTail: null,
+      handoff: null,
+      handoffFirstTurn: false,
+      handoffGrace: false,
     };
     if (rt.paused) this.pausedByAll.add(config.id);
     this.runtimes.set(config.id, rt);
@@ -453,6 +600,20 @@ export class AgentManager {
     return [...this.runtimes.values()]
       .filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error' && (rt.awaitingResult || this.isActive(rt)))
       .map((rt) => rt.config.name);
+  }
+
+  /**
+   * Every worker whose process is in a turn right now (its task or a follow-up; not one still queued for a slot), with when that
+   * turn's message was sent and the tool calls since (ConsoleAgents, for the silent-worker nudge).
+   */
+  workersInTurn(): WorkerTurn[] {
+    const out: WorkerTurn[] = [];
+    for (const rt of this.runtimes.values()) {
+      const parentId = rt.config.spawnedBy;
+      if (parentId == null || rt.finished !== null || !rt.awaitingResult || !this.isActive(rt) || rt.workStartedAt === null) continue;
+      out.push({ id: rt.config.id, name: rt.config.name, parentId, startedAt: rt.workStartedAt, toolCalls: rt.turnToolCalls });
+    }
+    return out;
   }
 
   /** The `team` tool: one entry per worker the agent spawned (retired ones included), in the order they were made. */
@@ -512,6 +673,7 @@ export class AgentManager {
     const parent = this.mustGet(parentId);
     if (parent.config.spawnedBy != null) throw badRequest('subagents cannot spawn');
     if (parent.finished) throw new ApiError(409, 'finished', `${parent.config.name} has finished`);
+    this.refuseIfCutOff();
     const task = input.task.trim();
     if (task === '') throw badRequest('task is required');
     const modelId = SPAWN_MODELS[input.model];
@@ -614,24 +776,33 @@ export class AgentManager {
     if (rt.config.spawnedBy != null && !rt.awaitingResult) {
       rt.awaitingResult = true;
       rt.workStartedAt = this.now();
+      rt.turnToolCalls = 0;
       this.store.setResultSent(rt.config.id, false);
     }
     const msg: Outgoing = options.images && options.images.length > 0 ? { text, images: options.images } : { text };
+    // Cut off: the user's own message is refused (nothing may start); what the console or an agent sends is held (route).
+    if (options.automated !== true) this.refuseIfCutOff();
     if (options.automated !== true && this.pauseAllActive) this.resumeAll(); // the user spoke: a pause-all is over
     if (rt.paused) {
       // Paused: nothing reaches the agent (a message from an agent or the console must not wake an agent the user
       // stopped). The message waits in `held` and is delivered in order on resume.
-      rt.held.push(msg);
-      this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'held' }]);
-      this.emitAgent(rt);
-      return { queued: true, agent: this.summary(rt) };
+      return this.hold(rt, msg, null);
     }
     return this.route(rt, msg);
   }
 
-  /** Hands a message to a running agent, starts it if a slot is free, or queues it for a slot. */
+  /** Puts the message in the agent's `held` list (delivered in order when the pause or the cutoff ends) and shows that in its chat. */
+  private hold(rt: Runtime, msg: Outgoing, detail: string | null): { queued: boolean; agent: AgentSummary } {
+    rt.held.push(msg);
+    this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'held', ...(detail ? { detail } : {}) }]);
+    this.emitAgent(rt);
+    return { queued: true, agent: this.summary(rt) };
+  }
+
+  /** Hands a message to a running agent, starts it if a slot is free, or queues it for a slot. Held while the weekly cutoff is on. */
   private route(rt: Runtime, msg: Outgoing): { queued: boolean; agent: AgentSummary } {
     const id = rt.config.id;
+    if (this.isCutOff()) return this.hold(rt, msg, 'weekly cutoff');
     if (rt.config.external) return this.queueForExternal(rt, msg);
     if (this.isActive(rt) || this.hasFreeSlot()) {
       this.dispatch(rt, msg);
@@ -667,30 +838,35 @@ export class AgentManager {
    */
   async pauseAll(): Promise<PauseAllResponse> {
     this.pauseAllActive = true;
-    const targets = [...this.runtimes.values()].filter(
-      (rt) => this.isActive(rt) || rt.restart !== null || rt.deferred.length > 0 || this.pending.some((p) => p.agentId === rt.config.id),
-    );
-    // Everyone is paused, so nothing an agent or the console sends meanwhile wakes anybody up. An agent that was already
-    // paused keeps the messages it held (stop() would drop them).
-    const keptHeld = new Map<string, Outgoing[]>();
+    // Everyone is paused, so nothing an agent or the console sends meanwhile wakes anybody up.
     const newlyPaused: Runtime[] = [];
     for (const rt of this.runtimes.values()) {
-      if (rt.finished) continue; // nothing to pause: no process, takes no messages
-      if (rt.paused) {
-        if (targets.includes(rt)) keptHeld.set(rt.config.id, rt.held);
-        continue;
-      }
+      if (rt.finished || rt.paused) continue; // finished: nothing to pause (no process, takes no messages)
       rt.paused = true;
       this.pausedByAll.add(rt.config.id);
       newlyPaused.push(rt);
     }
+    const targets = this.runningTargets();
+    await this.stopTargets(targets);
+    for (const rt of newlyPaused) if (this.runtimes.has(rt.config.id)) this.emitAgent(rt);
+    return { stopped: targets.length, names: targets.map((rt) => rt.config.name) };
+  }
+
+  /** Every agent that is working, starting, queued, or waiting to restart: what pause-all and the weekly cutoff stop. */
+  private runningTargets(): Runtime[] {
+    return [...this.runtimes.values()].filter(
+      (rt) => this.isActive(rt) || rt.restart !== null || rt.deferred.length > 0 || this.pending.some((p) => p.agentId === rt.config.id),
+    );
+  }
+
+  /** Stops the agents (pause-all and the weekly cutoff). Each one keeps the messages it held: stop() alone drops them, as the user's Stop means to. */
+  private async stopTargets(targets: Runtime[]): Promise<void> {
+    const keptHeld = new Map(targets.map((rt) => [rt.config.id, rt.held] as const));
     await Promise.all(targets.map((rt) => this.stop(rt.config.id)));
     for (const [id, held] of keptHeld) {
       const rt = this.runtimes.get(id);
-      if (rt) rt.held = held;
+      if (rt) rt.held = [...held, ...rt.held]; // plus anything held for it while it was being stopped
     }
-    for (const rt of newlyPaused) if (this.runtimes.has(rt.config.id)) this.emitAgent(rt);
-    return { stopped: targets.length, names: targets.map((rt) => rt.config.name) };
   }
 
   /**
@@ -744,6 +920,14 @@ export class AgentManager {
   private release(rt: Runtime): number {
     if (!rt.paused) return 0;
     rt.paused = false;
+    const released = this.releaseHeld(rt);
+    this.emitAgent(rt);
+    return released;
+  }
+
+  /** Delivers the agent's held messages in order. Nothing moves while the weekly cutoff is on: they wait for it to lift. Returns how many. */
+  private releaseHeld(rt: Runtime): number {
+    if (this.cutoff !== null || rt.held.length === 0) return 0;
     const held = rt.held;
     rt.held = [];
     for (const m of held) this.route(rt, m);
@@ -975,6 +1159,28 @@ export class AgentManager {
     return this.store.listTimeline(agentId, limit);
   }
 
+  /**
+   * The handoff chain (the gen pill's popover): one entry per generation, oldest first. A generation is "ended" only when it was
+   * left for good (a handoff, a fresh session); a stopped or crashed process of the current generation does not end it, since the
+   * next message resumes the same session. The current generation reports the live context size.
+   */
+  generations(agentId: string): GenerationInfo[] {
+    const rt = this.mustGet(agentId);
+    return this.store.listSessions(agentId).map((s) => {
+      const current = rt.session?.sessionId === s.sessionId;
+      const reason = s.reason === 'handoff' || s.reason === 'fresh' ? s.reason : null;
+      return {
+        gen: s.gen,
+        sessionId: s.sessionId,
+        startedAt: s.startedAt,
+        endedAt: !current && reason ? s.endedAt : null,
+        reason: current ? null : reason,
+        contextTokens: current ? rt.contextTokens : s.contextTokens,
+        tokensUsed: current ? (rt.session?.tokensUsed ?? s.tokensUsed) : s.tokensUsed,
+      };
+    });
+  }
+
   /** "<name> 2", "<name> 3", ... the first that no live agent uses. */
   uniqueName(base: string): string {
     const stem = base.replace(/ \d+$/, '');
@@ -991,6 +1197,8 @@ export class AgentManager {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true; // processes stopped now are not failures: subagents must not report to parents that are going down too
+    if (this.cutoffTimer) clearTimeout(this.cutoffTimer);
+    this.cutoffTimer = null;
     for (const id of [...this.externalWaiters.keys()]) this.wakeExternal(id);
     this.pending = [];
     for (const rt of this.runtimes.values()) {
@@ -1019,6 +1227,7 @@ export class AgentManager {
     return {
       pastHourTokens: this.store.tokensSince(since),
       windows: this.windows,
+      cutoff: this.isCutOff() ? this.cutoff : null,
       perAgent: [...this.runtimes.values()].map((rt) => {
         const totals = this.store.agentTotals(rt.config.id);
         return {
@@ -1142,7 +1351,7 @@ export class AgentManager {
 
   /** Sends queued messages, oldest first, to agents that are active or can take a free slot. */
   private drain(): void {
-    if (this.pending.length === 0) return;
+    if (this.pending.length === 0 || this.cutoff !== null) return;
     const order = [...new Set(this.pending.map((p) => p.agentId))];
     for (const agentId of order) {
       const rt = this.runtimes.get(agentId);
@@ -1166,7 +1375,7 @@ export class AgentManager {
   /** Role prompt plus the console protocol note (only when the agent gets console tools). */
   private fullPrompt(rt: Runtime): string {
     if (rt.config.spawnedBy != null) {
-      // A subagent knows nothing about the console: only the short Claude-style note (plus a prompt the user typed for it).
+      // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
       return subagentPrompt(rt.config.systemPrompt, rt.parentName);
     }
@@ -1185,9 +1394,8 @@ export class AgentManager {
     const spec = this.opts.mcpServer;
     if (!spec || !this.consoleHooks) return null;
     const subagent = rt.config.spawnedBy != null;
-    // A subagent has no console tools. Without a permission prompt to answer it has no MCP server at all (--strict-mcp-config
-    // stays, so nothing else is picked up either); otherwise the server lists `approve` only.
-    if (subagent && !withApprove) return null;
+    // A subagent's server (CONSOLE_SUBAGENT=1) lists only `request`, routed to its parent (docs/autonomy-plan.md T3), plus `approve`
+    // when a person answers prompts. --strict-mcp-config stays, so nothing else is picked up.
     const file = path.join(agentDir, 'mcp.json');
     const config = {
       mcpServers: {
@@ -1212,9 +1420,9 @@ export class AgentManager {
   }
 
   private dispatch(rt: Runtime, msg: Outgoing): void {
-    // A restart is in flight, or the process is mid-turn with an outdated config: hold the message until the
-    // turn has ended, then restart and send (flushDeferred).
-    if (rt.restart || (this.isOutdated(rt) && this.isActive(rt))) {
+    // A restart or a handoff is in flight, or the process is mid-turn with an outdated config: hold the message until the
+    // turn has ended, then restart and send (flushDeferred). During a handoff that means the new generation gets it.
+    if (rt.restart || rt.handoff || (this.isOutdated(rt) && this.isActive(rt))) {
       rt.deferred.push(msg);
       this.emitAgent(rt);
       return;
@@ -1228,7 +1436,7 @@ export class AgentManager {
 
   /** Sends held-back messages once the turn has ended (restarting first when the config changed meanwhile). */
   private flushDeferred(rt: Runtime): void {
-    if (rt.deferred.length === 0 || rt.restart) return;
+    if (rt.deferred.length === 0 || rt.restart || rt.handoff) return;
     const texts = rt.deferred;
     rt.deferred = [];
     if (this.isOutdated(rt)) this.restartAndSend(rt, texts);
@@ -1363,11 +1571,109 @@ export class AgentManager {
     if (status === 'starting' || status === 'working' || status === 'waiting') {
       this.setState(rt, status, null);
       if (status === 'waiting') {
-        this.flushDeferred(rt);
+        // A handoff ask or switch takes the turn boundary: what is queued for the agent waits for the new generation.
+        const handingOff = this.handoffStep(rt);
+        if (!handingOff) this.flushDeferred(rt);
         this.drain();
-        this.announceIdle(rt);
+        if (!handingOff) this.announceIdle(rt);
       }
     }
+  }
+
+  // ---- threshold handoff (docs/autonomy-plan.md T4; the rules and texts are in agent/handoff.ts) ----
+
+  /**
+   * At a turn end: completes a handoff whose note was asked for at the previous turn end, or asks for one when the context is at or
+   * past the threshold. Returns true when the boundary was used for the handoff (the ask was sent, or the switch is running), so the
+   * caller leaves deferred and queued messages for the new generation.
+   */
+  private handoffStep(rt: Runtime): boolean {
+    const firstTurn = rt.handoffGrace;
+    rt.handoffGrace = false;
+    if (rt.handoff?.phase === 'switching') return true;
+    const check: HandoffCheck = {
+      contextTokens: rt.contextTokens,
+      handoffThreshold: rt.config.handoffThreshold,
+      finished: rt.finished !== null || rt.pendingFinish !== null,
+      external: rt.config.external === true,
+      paused: rt.paused,
+      restarting: rt.restart !== null,
+      processAccepting: rt.proc?.accepting === true,
+      firstTurnAfterHandoff: firstTurn,
+    };
+    if (rt.handoff?.phase === 'asked') {
+      const ask = rt.handoff;
+      rt.handoff = null; // the ask is consumed either way; a blocked agent is asked again at a later turn end
+      const blocker = handoffBlocker(check);
+      if (blocker !== null) {
+        this.log(`[${rt.config.name}] handoff dropped after the ask: ${blocker}`);
+        return false;
+      }
+      this.switchGeneration(rt, ask);
+      return true;
+    }
+    if (!shouldAskHandoff(check) || !rt.proc) return false;
+    const hasConsoleTools = !this.opts.plainAgents && this.opts.mcpServer !== undefined && rt.config.spawnedBy == null;
+    rt.handoff = { phase: 'asked', askedAt: this.iso(), context: rt.contextTokens };
+    rt.turnTail = null; // the turn that just ended is not announced: the ask is what reaches the agent next
+    try {
+      rt.proc.send(handoffAskText({ hasConsoleTools, contextTokens: rt.contextTokens, threshold: rt.config.handoffThreshold }));
+    } catch (err) {
+      rt.handoff = null;
+      this.log(`[${rt.config.name}] could not ask for the handoff note: ${errText(err)}`);
+      return false;
+    }
+    this.journal.event(rt.config.id, 'handoff', `Asked for a handoff note: context ${formatContext(rt.contextTokens)} is past ${formatContext(rt.config.handoffThreshold)}`);
+    this.emitAgent(rt);
+    return true;
+  }
+
+  /**
+   * The turn after the ask ended: takes the note (saved with `handoff_note` since the ask, else the last reply, else a fallback built
+   * from the milestones), ends the session with reason `handoff`, starts generation N+1 on a new session id with the milestones kept,
+   * and sends the note as its first message. Like a config-change restart, the agent never shows as stopped in between; messages
+   * that arrive meanwhile are deferred and follow the note.
+   */
+  private switchGeneration(rt: Runtime, ask: { askedAt: string; context: number }): void {
+    const old = rt.proc;
+    const oldSession = rt.session;
+    if (!old || !oldSession) return;
+    const id = rt.config.id;
+    const picked = pickHandoffNote(this.store.latestHandoffNote(id), ask.askedAt, this.lastAssistantText(id));
+    const note = picked?.text ?? fallbackHandoffNote(rt.board);
+    const nextGen = oldSession.gen + 1;
+    const token = rt.token;
+    rt.restart = { token }; // the exit handler treats the stop as a restart (the session is ended with reason 'handoff')
+    rt.handoff = { phase: 'switching' };
+    rt.turnTail = null;
+    this.log(`[${rt.config.name}] handoff: context ${formatContext(ask.context)}, gen ${nextGen} starts with ${picked ? (picked.source === 'note' ? 'the saved note' : 'the reply as its note') : 'a fallback note (none was written)'}`);
+    void (async () => {
+      try {
+        await old.stop(this.opts.stopGraceMs);
+        if (rt.token !== token) return; // stopped, archived or shut down meanwhile
+        const nowIso = this.iso();
+        this.store.endSession(oldSession.sessionId, 'handoff', nowIso);
+        // The status line closes the old generation's transcript; the new generation's "started" line follows.
+        this.record(rt, [{ kind: 'status', ts: nowIso, status: 'handoff', detail: `context ${formatContext(ask.context)} · gen ${nextGen} continues on a new session` }]);
+        const next = { ...blankSession(id, crypto.randomUUID(), nowIso, rt.config.model), gen: nextGen };
+        this.store.createSession({ agentId: id, gen: next.gen, sessionId: next.sessionId, startedAt: next.startedAt, model: rt.config.model });
+        rt.session = next;
+        rt.contextTokens = 0;
+        rt.contextWindow = null;
+        rt.fastMode = null;
+        this.journal.event(id, 'handoff', `Handed off to gen ${nextGen} at ${formatContext(ask.context)} context (${picked ? (picked.source === 'note' ? 'note saved' : 'note from the reply') : 'no note: milestones only'})`);
+        rt.handoffFirstTurn = true;
+        rt.handoffGrace = true;
+        this.ensureProcess(rt).send(handoffContinuationText(nextGen, note));
+        this.emitAgent(rt);
+      } catch (err) {
+        this.setState(rt, 'error', errText(err));
+      } finally {
+        if (rt.restart?.token === token) rt.restart = null;
+        if (rt.handoff?.phase === 'switching') rt.handoff = null;
+      }
+      if (rt.token === token) this.flushDeferred(rt);
+    })();
   }
 
   /** The agent is idle after a turn (no message waiting for it): the console may turn a question in its last message into an inbox card. */
@@ -1389,12 +1695,15 @@ export class AgentManager {
     const crashed = proc.status === 'error';
     const nowIso = this.iso();
     if (!crashed && exit.requested && rt.restart !== null && rt.restart.token === rt.token) {
-      // Config-change restart: the new process follows right away, so the agent never shows as stopped.
-      this.store.endSession(sessionId, 'restart', nowIso);
+      // Config-change restart or handoff: the new process follows right away, so the agent never shows as stopped.
+      this.store.endSession(sessionId, rt.handoff?.phase === 'switching' ? 'handoff' : 'restart', nowIso);
       return;
     }
     rt.deferred = [];
     rt.pendingFinish = null; // it died before its turn ended: a crash does not finish an agent
+    rt.handoff = null; // a handoff that was asked for (or under way) dies with the process; the next turn end asks again if the context is still past the threshold
+    rt.handoffFirstTurn = false;
+    rt.handoffGrace = false;
     if (crashed) {
       const message = exit.stderrTail || `claude exited unexpectedly (code ${exit.code ?? exit.signal ?? 'unknown'})`;
       this.store.endSession(sessionId, 'crashed', nowIso);
@@ -1421,6 +1730,7 @@ export class AgentManager {
       this.store.confirmSession(sessionId);
     }
     if (out.items.length > 0) this.record(rt, out.items);
+    for (const item of out.items) if (item.kind === 'tool_call') rt.turnToolCalls++;
     for (const delta of out.deltas) this.opts.broadcast({ type: 'transcript.delta', agentId, delta });
     for (const r of out.tokenRecords) this.store.upsertTokenRecord(agentId, sessionId, r);
 
@@ -1450,12 +1760,15 @@ export class AgentManager {
       rt.lastIncludesPrior = t.cumulativeIncludesPrior;
       changed = true;
     }
-    if (out.rateLimit) this.updateWindows(agentId, out.rateLimit.fiveHour, out.rateLimit.sevenDay);
+    if (out.rateLimit) {
+      this.updateWindows(agentId, out.rateLimit.fiveHour, out.rateLimit.sevenDay);
+      this.evaluateCutoff(agentId);
+    }
     if (changed) this.emitAgent(rt);
     if (out.turnEnded || out.rateLimit) this.emitUsage();
     if (out.turnEnded) {
       // Remember what the turn said; announceIdle hands it to the console once the process reports nothing else is queued.
-      const counts = !out.turnEnded.isError && !rt.pendingFinish && !rt.awaitingResult && rt.config.spawnedBy == null && !rt.finished;
+      const counts = !out.turnEnded.isError && !rt.pendingFinish && !rt.awaitingResult && rt.config.spawnedBy == null && !rt.finished && rt.handoff === null;
       rt.turnTail = counts ? out.turnEnded.resultText.trim() || (this.lastAssistantText(agentId) ?? '').trim() : null;
     }
     if (out.turnEnded && rt.pendingFinish) {
@@ -1463,7 +1776,10 @@ export class AgentManager {
       const pending = rt.pendingFinish;
       void this.completeFinish(rt, { ...pending, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
     }
-    if (out.turnEnded && rt.config.spawnedBy != null && !rt.finished) this.onSubagentTurnEnded(rt, out.turnEnded);
+    // A worker's reply to the handoff ask (its note) and to the continuation message (reading the note) are not results for the parent.
+    const noteTurn = rt.handoffFirstTurn;
+    if (out.turnEnded) rt.handoffFirstTurn = false;
+    if (out.turnEnded && rt.config.spawnedBy != null && !rt.finished && rt.handoff?.phase !== 'asked' && !noteTurn) this.onSubagentTurnEnded(rt, out.turnEnded);
   }
 
   // ---- internals: worker reports ----
@@ -1494,8 +1810,15 @@ export class AgentManager {
     rt.lastReport = text;
     this.store.setReports(id, rt.reports);
     const status = this.status(rt);
-    this.reportToParent(rt, formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }), text, false);
+    const delivered = this.reportToParent(rt, formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }), text, false);
     this.emitAgent(rt); // `reported` / `reports` changed
+    if (delivered && rt.config.spawnedBy) {
+      try {
+        this.consoleHooks?.onWorkerResult?.(id, rt.config.spawnedBy, text);
+      } catch (err) {
+        this.log(`[${name}] report hook failed: ${errText(err)}`);
+      }
+    }
   }
 
   /** A worker that will never produce the result it owes (crashed, stopped, deleted before it finished): the parent is told, once. */
@@ -1521,13 +1844,14 @@ export class AgentManager {
    * Delivers a subagent's result (or failure notice) to its parent as a normal message: queued while the parent is mid-turn,
    * a new turn when it is idle. Logged like an agent message, so the graph edge lights up and both timelines show it.
    * A parent that has finished gets nothing; the user gets a short inbox note instead. A parent that was deleted: dropped.
+   * True when the parent got the message.
    */
-  private reportToParent(child: Runtime, message: string, logText: string, failed: boolean): void {
+  private reportToParent(child: Runtime, message: string, logText: string, failed: boolean): boolean {
     const parentId = child.config.spawnedBy;
     const parent = parentId ? this.runtimes.get(parentId) : undefined;
     if (!parent) {
       this.log(`[${child.config.name}] its parent is gone: the result was dropped`);
-      return;
+      return false;
     }
     const childName = child.config.name;
     if (parent.finished) {
@@ -1537,17 +1861,18 @@ export class AgentManager {
         `${childName} ${failed ? 'failed' : 'finished'} after ${parent.config.name} had finished`,
         `${shown.length > 300 ? `${shown.slice(0, 299)}…` : shown} (the whole text is in ${childName}'s chat)`,
       );
-      return;
+      return false;
     }
     try {
       this.sendMessage(parent.config.id, message, { automated: true });
     } catch (err) {
       this.log(`[${childName}] could not deliver its result to ${parent.config.name}: ${errText(err)}`);
-      return;
+      return false;
     }
     this.journal.message(child.config.id, parent.config.id, logText);
     this.journal.event(parent.config.id, 'message_received', failed ? `${childName} failed` : `Result from ${childName}`, child.config.id);
     this.journal.event(child.config.id, 'message_sent', `Reported to ${parent.config.name}`, parent.config.id);
+    return true;
   }
 
   private updateWindows(agentId: string, fiveHour: UsageWindows['fiveHour'], sevenDay: UsageWindows['sevenDay']): void {

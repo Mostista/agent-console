@@ -167,6 +167,64 @@
   border-radius: var(--r-pill);
   font: 500 var(--fs-xs) / 16px var(--mono);
   color: var(--muted);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.gen-pill:hover,
+.gen-pill[aria-expanded='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+/* the "Handoff chain" popover behind the pill (mockup .genpop): fixed under the name row, since the header clips its overflow */
+.genpop {
+  position: fixed;
+  z-index: 30;
+  padding: 4px 14px 4px;
+  background: var(--panel);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+}
+.genpop h3 {
+  margin: 10px 0 2px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.gp-row {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  padding: 9px 0;
+}
+.gp-row + .gp-row {
+  border-top: 1px solid var(--border);
+}
+.gp-n {
+  font: 500 var(--fs-sm) var(--mono);
+  color: var(--muted);
+}
+.gp-row.cur .gp-n {
+  color: var(--text);
+}
+.gp-m {
+  font: var(--fs-sm) / 1.4 var(--mono);
+  color: var(--text);
+}
+.gp-s {
+  font-size: var(--fs-xs2);
+  color: var(--muted);
+}
+.gp-empty {
+  padding: 12px 0 14px;
+  font-size: var(--fs-xs2);
+  color: var(--muted);
 }
 /* meta line: role · model · status. It is laid out right-to-left and wraps inside a one-line box, so when the column is too narrow
    the role drops out whole, then the model; the status stays and ends in an ellipsis if it alone is too long. Words are never chopped. */

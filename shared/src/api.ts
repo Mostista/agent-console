@@ -82,6 +82,11 @@ export interface Settings {
   workspaceDir: string;
   /** Concurrency cap on agents that are starting or working. */
   maxConcurrentAgents: number;
+  /**
+   * Fraction of the weekly Max window (WEEKLY_CUTOFF_MIN..WEEKLY_CUTOFF_MAX, default WEEKLY_CUTOFF_DEFAULT) at which the console
+   * stops every agent and refuses starts, messages and spawns until the window resets (docs/autonomy-plan.md T2).
+   */
+  weeklyCutoff: number;
   /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */
   notifications?: NotificationSettings;
 }
