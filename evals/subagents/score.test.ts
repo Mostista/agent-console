@@ -457,7 +457,7 @@ describe('helpers', () => {
 
   it('H7: FINISH_ACCEPTED takes the "Marked ... done." prefix, the finish metric counts what it closed', () => {
     const mk = (preview: string) => ({ kind: 'tool_result' as const, seq: 1, ts: '', toolUseId: 'x', ok: true, preview, fullLength: 1, durationMs: 1 });
-    // the replies quoted in docs/evals/round5.md
+    // the replies quoted in docs/evals/history.md (round 5)
     for (const reply of [
       'Marked the last milestone done. ok: you are finished. Reply with one short closing line.',
       'Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.',

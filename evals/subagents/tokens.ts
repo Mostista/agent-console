@@ -1,5 +1,5 @@
 /**
- * Token accounting for stored eval runs (docs/evals/token-plan.md, directions D2, D5, D6, D8, D9). Pure: it reads text and objects,
+ * Token accounting for stored eval runs (docs/evals/tokens.md section 1, directions D2, D5, D6, D8, D9). Pure: it reads text and objects,
  * never the disk (tokens-folder.ts does that).
  *
  * Where the numbers come from. The transcript `turn_end` item carries the CLI's usage per RESULT (one per user message, all API
