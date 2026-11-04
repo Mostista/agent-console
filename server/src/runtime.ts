@@ -30,6 +30,8 @@ export interface RuntimeOptions {
    * index.ts). Default false: a PostToolUse hook ends the turn right after `finish`, which saves one API call that re-reads the whole context.
    */
   finishClosingLine?: boolean;
+  /** Injected clock for tests (the manager's and the console service's "now"). */
+  now?: () => number;
   log?: (message: string) => void;
   /** The clock the manager and the console service share (tests: a fake one). Default Date.now. */
   now?: () => number;
@@ -75,6 +77,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     stopGraceMs: options.stopGraceMs,
     mcpServer: options.plainAgents ? undefined : (options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`)),
     plainAgents: options.plainAgents,
+    now: options.now,
     log: options.log,
     now: options.now,
   });

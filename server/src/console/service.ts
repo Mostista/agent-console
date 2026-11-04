@@ -69,6 +69,8 @@ export interface ConsoleAgents {
   workersInTurn?(): WorkerTurn[];
   /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
   retireWorkers?(parentId: string): Promise<string[]>;
+  /** While the weekly cutoff is on (docs/autonomy-plan.md T2): the one line `message` and `spawn` answer with. Null otherwise. */
+  cutoffRefusal?(): string | null;
   /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
   externalPending?(id: string, waitMs: number, aborted?: () => boolean): Promise<ExternalQueueItem[]>;
   externalSay?(id: string, text: string): void;
@@ -330,6 +332,9 @@ export class ConsoleService {
     if (denied) return denied;
     if (this.isFinished(recipient.id)) return `error: ${recipient.name} has finished`;
     const body = clip(text, MAX_MESSAGE);
+    // The weekly cutoff refuses before the loop guard counts anything: nothing is delivered, so nothing is spent.
+    const cutOff = this.agents.cutoffRefusal?.();
+    if (cutOff) return cutOff;
     const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
     if (!verdict.ok) return this.refuse(sender, recipient, body, verdict);
     return this.send(sender, recipient, body);
@@ -446,6 +451,8 @@ export class ConsoleService {
     const model = input.model === undefined || input.model === null || input.model === '' ? DEFAULT_SPAWN_MODEL : input.model;
     if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(SPAWN_MODELS, model)) return `error: model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`;
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
+    const cutOff = this.agents.cutoffRefusal?.();
+    if (cutOff) return cutOff;
     try {
       const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel });
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';

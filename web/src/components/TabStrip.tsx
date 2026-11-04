@@ -1,5 +1,6 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { isBusy, present } from '../lib/agentView';
+import { cutoffChip } from '../lib/cutoff';
 import { hasBlockingPending } from '../lib/inbox';
 import type { PermissionMode } from '@console/shared';
 import { switchPermissionOptions } from '../lib/models';
@@ -133,6 +134,8 @@ export function TabStrip() {
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
   const updateSettings = useStore((s) => s.updateSettings);
   const openSettings = useStore((s) => s.openSettings);
+  const cutoff = useStore((s) => s.usage?.cutoff ?? null);
+  const chip = cutoffChip(cutoff);
 
   return (
     <header className="tabbar">
@@ -154,6 +157,11 @@ export function TabStrip() {
         </button>
       </nav>
       <div className="tabbar-right">
+        {chip && (
+          <span className="cutoff-chip" role="status" title={chip.title} data-cutoff-chip>
+            {chip.text}
+          </span>
+        )}
         <span className="lbl">Permissions</span>
         <Segmented
           label="Permission mode"
