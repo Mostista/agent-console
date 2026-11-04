@@ -35,7 +35,7 @@ async function call<T>(method: 'GET' | 'PATCH', url: string, body?: unknown, ret
 }
 
 /** PATCH /api/settings. Returns the saved settings. */
-export const patchSettings = (patch: UpdateSettingsRequest): Promise<Settings> => call<Settings>('PATCH', '/api/settings', patch);
+const patchSettings = (patch: UpdateSettingsRequest): Promise<Settings> => call<Settings>('PATCH', '/api/settings', patch);
 
 /** Saves the whole notification block. */
 export const saveNotifications = (notifications: NotificationSettings): Promise<Settings> => patchSettings({ notifications });

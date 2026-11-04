@@ -3,9 +3,9 @@ import type { AgentMessageRecord, ServerMessage, TimelineEvent, TimelineKind } f
 import type { Store } from './store.js';
 
 /** Longest message text kept in the log. */
-export const MAX_LOGGED_MESSAGE = 2000;
+const MAX_LOGGED_MESSAGE = 2000;
 /** Longest timeline line. */
-export const MAX_TIMELINE_TEXT = 160;
+const MAX_TIMELINE_TEXT = 160;
 
 const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();

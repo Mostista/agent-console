@@ -6,7 +6,7 @@ export function sortNewestFirst(items: Iterable<InboxItem>): InboxItem[] {
   return [...items].sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1));
 }
 
-export const isPending = (i: InboxItem): boolean => i.status === 'pending';
+const isPending = (i: InboxItem): boolean => i.status === 'pending';
 
 /** Still needs the user: unanswered, or answered but the answer never reached the agent (the card offers a retry). */
 export const needsUser = (i: InboxItem): boolean => i.status === 'pending' || i.deliveryFailed;
@@ -243,7 +243,7 @@ export interface InboxPos {
 }
 export const DEFAULT_INBOX_POS: InboxPos = { side: 'right', top: null };
 /** Space between a floating inbox and the edges (and the agent panel). */
-export const INBOX_GAP = 12;
+const INBOX_GAP = 12;
 
 /** The side whose edge is nearest to the middle of the dragged inbox. */
 export function snapSide(centerX: number, containerWidth: number): InboxSide {
@@ -256,9 +256,9 @@ export function clampTop(top: number, containerHeight: number, height: number, g
 }
 
 /** A floating inbox is as tall as the area allows, up to this (matches the CSS in inbox.css). */
-export const INBOX_FLOAT_MAX = 620;
+const INBOX_FLOAT_MAX = 620;
 /** Dropped (or nudged) this close to the top, the inbox docks again: full height against its side. */
-export const INBOX_DOCK_SNAP = 20;
+const INBOX_DOCK_SNAP = 20;
 /** One arrow-key nudge of the drag handle. */
 export const INBOX_NUDGE = 32;
 

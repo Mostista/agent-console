@@ -33,7 +33,7 @@ export const GRAPH_TAB = 'graph';
 /** The global Settings page lives in the tab list like an agent tab (closable, remembered), under this id. It is not an agent id. */
 export const SETTINGS_TAB = 'page:settings';
 /** Tab ids that are not agents: boot() and removeAgent() leave them alone. */
-export const isPageTab = (id: string): boolean => id === SETTINGS_TAB;
+const isPageTab = (id: string): boolean => id === SETTINGS_TAB;
 const FIRST_PAGE = 200;
 const OLDER_PAGE = 100;
 const TABS_KEY = 'console.tabs';

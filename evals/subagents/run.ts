@@ -50,7 +50,7 @@ const REFRESH_EVERY = 4; // polls
 const PEER_READY_MS = 120_000;
 
 /** What the simulated user does when a scenario gives no script: answer everything the obvious way, say nothing. */
-export const SILENT_USER: UserScript = { delaySec: 4, rules: [], messages: [] };
+const SILENT_USER: UserScript = { delaySec: 4, rules: [], messages: [] };
 
 export const timeoutMsFor = (ctx: Pick<EvalContext, 'timeoutOverrideMs'>, scenario: Pick<Scenario, 'timeoutMin'>): number =>
   ctx.timeoutOverrideMs ?? (scenario.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000;

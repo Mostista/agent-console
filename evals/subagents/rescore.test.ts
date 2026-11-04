@@ -157,7 +157,7 @@ describe('--rescore', () => {
   });
 
   it('H15: a stored run refused once then finished rescores to finish-clean failing (hard) and finish-soft passing', () => {
-    const { root, result, data } = storedBatch();
+    const { root, data } = storedBatch();
     const items = (data.transcripts.o ?? []).flatMap((i) =>
       i.kind === 'tool_call' && /finish$/.test(i.name)
         ? [

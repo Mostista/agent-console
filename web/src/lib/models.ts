@@ -2,7 +2,7 @@ import type { AgentMode, PermissionMode } from '@console/shared';
 import spriteList from '../../../assets/sprites.json';
 
 // Models, efforts and roles live in @console/shared (one list for server and UI).
-export { CURRENT_MODELS, EFFORT_OPTIONS, MODELS, OLDER_MODELS, PICKER_ROLES, ROLE_INFO, effortLabel, findModel, modelLabel, roleName, supportsFastMode } from '@console/shared';
+export { CURRENT_MODELS, EFFORT_OPTIONS, OLDER_MODELS, PICKER_ROLES, ROLE_INFO, effortLabel, findModel, roleName, supportsFastMode } from '@console/shared';
 export type { ModelInfo } from '@console/shared';
 
 /** Model and sprite a new agent of each role starts with. Mirrors server/src/agent/roles.ts. */

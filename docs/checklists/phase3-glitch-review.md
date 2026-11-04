@@ -1,6 +1,6 @@
 # Phase 3 UI glitch review
 
-Mocked data (2 agents plus one named `research-assistant-for-literature-review`, a transcript with a long message from another agent, a code block, a table, a long Windows path, and the agent panel open). Viewports 1280x800 and 1920x1080, panel 360px and 900px, inbox snapped left and right. Screenshots are in `docs/screens/review-*.png`.
+Mocked data (2 agents plus one named `research-assistant-for-literature-review`, a transcript with a long message from another agent, a code block, a table, a long Windows path, and the agent panel open). Viewports 1280x800 and 1920x1080, panel 360px and 900px, inbox snapped left and right. Screenshots (`review-*.png`) were removed from `docs/screens` on 2026-11-04 and live in git history.
 
 Severity: high = hides or cuts off content or a control; medium = clearly visible, hurts reading or finding things; low = polish.
 

@@ -1,5 +1,5 @@
 /**
- * The PLAIN condition (`--plain`, docs/evals/token-plan.md D3): the orchestrator is a bare `claude` process with no console MCP, no
+ * The PLAIN condition (`--plain`, docs/evals/tokens.md section 1, direction D3): the orchestrator is a bare `claude` process with no console MCP, no
  * protocol note and no chat-question cards, so there is no inbox, no milestones, no `finish`, no `spawn`. Everything here is pure:
  *
  *  - finding the questions the agent asks in plain chat, and turning one into the synthetic question item the simulated user decides on

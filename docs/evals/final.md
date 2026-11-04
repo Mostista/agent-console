@@ -1,6 +1,6 @@
 # Final: console reliability and token cost, frozen 2026-10-31
 
-The outcome of docs/mcp-reliability-plan.md (Steps A-D) and docs/evals/token-plan.md. Everything below is measured on real `claude` processes against isolated console servers with a simulated user; ~290 live runs across five rounds (reports: baseline, round2-*, round3-*, round4-*, round5, tokens-*).
+The outcome of docs/mcp-reliability-plan.md (Steps A-D) and the token plan in docs/evals/tokens.md (section 1). Everything below is measured on real `claude` processes against isolated console servers with a simulated user; ~290 live runs across five rounds (reports: baseline-subagents.md, history.md for rounds 2 to 5, tokens.md for the token studies).
 
 ## 1. What is frozen
 - **Default orchestrator: Sonnet 5.5** (role default changed from Opus). Workers (`spawn`) default to Haiku 5.5. Opus stays selectable per agent; Haiku stays selectable as the cheap/weak orchestrator.
@@ -23,27 +23,27 @@ The outcome of docs/mcp-reliability-plan.md (Steps A-D) and docs/evals/token-pla
 
 Opus (round 4, 9 runs): every convention followed, 7/9 clean after harness fixes, 2.8x Sonnet's cost per task.
 
-Trend for Sonnet whole-run clean: baseline ~60% → round 3 75% → round 4 53% raw / 76% soft (new criteria) → round 5 96%.
+Trend for Sonnet whole-run clean: baseline ~60% → round 3 75% → round 4 53% raw / 76% soft (new criteria) → round 5 96% (per round: history.md).
 
 ## 3. Token cost
 | measure | value | source |
 |---|---|---|
-| Fixed console overhead per API request (orchestrator) | **946 input tokens** (732 tool schemas + 214 note), cached after the first call | tokens-d1 |
-| Same for a subagent | 101 | tokens-d1 |
-| Lean launch vs a default `claude` session | 10.8k vs ~27k per request | tokens-d1, research |
-| Sonnet small-app task (rounds 4-5 avg) | 16 uncached + 7.1k cache write + 66.5k cache read + 4.5k output; **$0.093**; 7.4 API turns | tokens-stored |
-| Haiku same tasks | 173k tokens, "$0.34" by the CLI (unreliable for Haiku 5.5); window share 0.4x-1.7x Sonnet per task | tokens-stored, tokens-ab |
-| Console vs plain Claude, Sonnet, task with steps | +55% USD (+$0.064): console's own turns 9-14%, the rest extra verification turns the stepwise note induces (high variance: 8.8 vs 14 Bash calls between rounds) | tokens-ab, tokens-cadence |
-| Console vs plain, Sonnet, no-steps task | ~0 (0.99x without the cold-cache run) | tokens-ab |
-| Cache | no cache break in 2,206 API calls; cache-read share > 90% | tokens-stored |
-| Deliveries | `[result from]` avg 736 chars, max 2,958 (cap 8,000 never hit); no lost or duplicate notices | tokens-stored, scoreboard |
-| Waste (errors, resends, refused calls) | <= 2.4% of USD in any round | tokens-stored |
+| Fixed console overhead per API request (orchestrator) | **946 input tokens** (732 tool schemas + 214 note), cached after the first call | tokens.md §2 |
+| Same for a subagent | 101 | tokens.md §2 |
+| Lean launch vs a default `claude` session | 10.8k vs ~27k per request | tokens.md §2, research |
+| Sonnet small-app task (rounds 4-5 avg) | 16 uncached + 7.1k cache write + 66.5k cache read + 4.5k output; **$0.093**; 7.4 API turns | tokens.md §3 |
+| Haiku same tasks | 173k tokens, "$0.34" by the CLI (unreliable for Haiku 5.5); window share 0.4x-1.7x Sonnet per task | tokens.md §3, §4 |
+| Console vs plain Claude, Sonnet, task with steps | +55% USD (+$0.064): console's own turns 9-14%, the rest extra verification turns the stepwise note induces (high variance: 8.8 vs 14 Bash calls between rounds) | tokens.md §4, §5 |
+| Console vs plain, Sonnet, no-steps task | ~0 (0.99x without the cold-cache run) | tokens.md §4 |
+| Cache | no cache break in 2,206 API calls; cache-read share > 90% | tokens.md §3 |
+| Deliveries | `[result from]` avg 736 chars, max 2,958 (cap 8,000 never hit); no lost or duplicate notices | tokens.md §3, scoreboard |
+| Waste (errors, resends, refused calls) | <= 2.4% of USD in any round | tokens.md §3 |
 | Closing line after finish | removed (was 14.5k cached tokens, 1 API call per task) | finish-hook |
 
-Targets from token-plan.md: fixed overhead <= 1,000 ✓ (946); console overhead per task <= 25% of plain ✗ on stepwise tasks (+55%, see lever 1), ✓ on others; no waste category above 5% ✓.
+Targets from tokens.md section 1: fixed overhead <= 1,000 ✓ (946); console overhead per task <= 25% of plain ✗ on stepwise tasks (+55%, see lever 1), ✓ on others; no waste category above 5% ✓.
 
 ## 4. Optimisation levers, measured
-1. **Milestone cadence** (the only open cost item). Progressive ticks cost about +$0.02-0.07 per stepwise task because the model re-verifies each step. Two softer wordings were A/B'd (tokens-cadence): one kept ticks but saved nothing, the other saved 21% but stopped ticking progressively. Kept the current clause: live progress was the user's requirement. A proper test needs 8-10 runs per arm.
+1. **Milestone cadence** (the only open cost item). Progressive ticks cost about +$0.02-0.07 per stepwise task because the model re-verifies each step. Two softer wordings were A/B'd (tokens.md section 5): one kept ticks but saved nothing, the other saved 21% but stopped ticking progressively. Kept the current clause: live progress was the user's requirement. A proper test needs 8-10 runs per arm.
 2. **Model choice.** Sonnet orchestrator + Haiku workers is the measured default. The CLI's USD overstates Haiku by 2.5-10x; only window deltas tell the truth, and they say Haiku is roughly at parity per task, not 4x cheaper nor dearer.
 3. **Finish hook** (done): -1 API call per task.
 4. Spawn only for large pieces; tick in the same message as work: each under $0.01 per task on Sonnet, not pursued.

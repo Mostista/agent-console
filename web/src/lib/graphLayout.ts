@@ -25,7 +25,7 @@ const LOOSE_GAP = 112;
 const LOOSE_GAP_Y = 44;
 
 /** Id prefix of the stacked card that stands in for a collapsed team. */
-export const STACK_PREFIX = 'stack:';
+const STACK_PREFIX = 'stack:';
 export const stackId = (leaderId: string): string => `${STACK_PREFIX}${leaderId}`;
 export const isStackId = (id: string): boolean => id.startsWith(STACK_PREFIX);
 export const leaderOfStack = (id: string): string => id.slice(STACK_PREFIX.length);
@@ -201,7 +201,7 @@ export function freeSpotNextTo(origin: XY, taken: readonly XY[], gap = 24): XY {
   return { x: origin.x + NODE_W + gap, y: origin.y };
 }
 
-export type Side = 't' | 'b' | 'l' | 'r';
+type Side = 't' | 'b' | 'l' | 'r';
 
 export interface Route {
   /** True when the line starts at the second card (`b`) instead of the first (`a`). */

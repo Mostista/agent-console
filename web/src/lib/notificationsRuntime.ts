@@ -13,14 +13,14 @@ import { onServerMessage } from './serverEvents';
 
 export type PermissionState = 'unsupported' | 'default' | 'granted' | 'denied';
 
-export function permissionState(): PermissionState {
+function permissionState(): PermissionState {
   if (typeof Notification === 'undefined') return 'unsupported';
   const p = Notification.permission;
   return p === 'granted' || p === 'denied' ? p : 'default';
 }
 
 /** Asks the browser. Only ever called from a click on the "Allow desktop notifications" button, never on page load. */
-export async function requestPermission(): Promise<PermissionState> {
+async function requestPermission(): Promise<PermissionState> {
   if (typeof Notification === 'undefined') return 'unsupported';
   try {
     await Notification.requestPermission();
@@ -99,7 +99,7 @@ export function playChime(): void {
 // ---------- showing ----------
 
 /** What a click on a notification does: bring the console forward and go to the thing it is about. */
-export function openTarget(target: NotifyTarget): void {
+function openTarget(target: NotifyTarget): void {
   try {
     window.focus();
   } catch {
@@ -125,7 +125,7 @@ function show(n: Notice): void {
 }
 
 /** Shows what the settings allow. `away` is read now, when the event happens. */
-export function deliver(candidates: readonly NotifyCandidate[]): Notice[] {
+function deliver(candidates: readonly NotifyCandidate[]): Notice[] {
   if (candidates.length === 0) return [];
   const settings = normalizeNotifications(useStore.getState().settings?.notifications);
   const notices = decide(candidates, settings, isAway({ hidden: document.hidden, focused: document.hasFocus() }));

@@ -8,7 +8,7 @@ import { classifyFinishRefusal, FINISH_ACCEPTED, finalText, finishClosedMileston
 import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
 import { followUpArrived, resultBlocks, scanFollowUps, workerEnd, workerResults, workerTokenList, type ResultBlock } from './workers.js';
 
-export { classifyFinishRefusal, finalText, isRefused, isTool, resultOf, toolCalls };
+export { classifyFinishRefusal, finalText, isRefused };
 
 const WORKER_MODEL_IDS: readonly string[] = Object.values(SPAWN_MODELS);
 
@@ -28,12 +28,12 @@ export function deliveredResults(items: readonly TranscriptItem[]): DeliveredRes
 }
 
 /** The task a subagent was given: its first user message. */
-export function taskOf(items: readonly TranscriptItem[]): string {
+function taskOf(items: readonly TranscriptItem[]): string {
   for (const it of items) if (it.kind === 'user_message') return it.text;
   return '';
 }
 
-export function turnEnds(items: readonly TranscriptItem[]): number {
+function turnEnds(items: readonly TranscriptItem[]): number {
   return items.filter((i) => i.kind === 'turn_end').length;
 }
 

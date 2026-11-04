@@ -23,7 +23,7 @@ import {
   type TranscriptResponse,
 } from '@console/shared';
 
-export class ApiFailure extends Error {
+class ApiFailure extends Error {
   constructor(
     readonly method: string,
     readonly url: string,

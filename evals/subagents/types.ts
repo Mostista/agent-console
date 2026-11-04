@@ -131,7 +131,7 @@ export interface OutcomeCheck {
 }
 
 /** What the interaction criteria expect of a scenario. Only the groups present are scored. */
-export interface InteractionExpect {
+interface InteractionExpect {
   /**
    * requests.*: how many questions (inbox items that ask something) a good agent raises. `max: 0` is the no-spam control.
    * `min >= 1` switches on asked / options / topic / few / kept-working / applied / acknowledged.

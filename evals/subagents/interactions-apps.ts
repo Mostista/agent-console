@@ -13,7 +13,7 @@ import type { OutcomeCheck } from './types.js';
 export const DEFAULT_MIN_WORDS = 60;
 
 /** Name of the landing page's word-count step (rescoring finds the stored step by it). */
-export const REAL_CONTENT_STEP = 'has real content';
+const REAL_CONTENT_STEP = 'has real content';
 
 /** Words in the alt and aria-label attributes of an HTML source (a static stand-in for what `pageWordCount` adds, used to rescore stored runs). */
 export function labelWords(html: string): number {
@@ -82,7 +82,7 @@ export const landingInteraction: Interaction = async (page, steps, ctx) => {
 const FACES = '⚀⚁⚂⚃⚄⚅';
 
 /** 1-6 from a text like "4" or a die face character; null otherwise. */
-export function dieValue(text: string): number | null {
+function dieValue(text: string): number | null {
   const t = text.trim();
   const face = FACES.indexOf(t);
   if (t.length === 1 && face >= 0) return face + 1;
