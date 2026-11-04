@@ -340,7 +340,8 @@ export class AgentManager {
     const workspace = this.store.getSetting('workspaceDir');
     const policy = this.store.getSetting('messagePolicy');
     const max = Number(this.store.getSetting('maxConcurrentAgents'));
-    const cutoff = Number(this.store.getSetting('weeklyCutoff'));
+    // CONSOLE_WEEKLY_CUTOFF is the default for a fresh data dir (verification runs that must use the whole window); the stored setting wins.
+    const cutoff = Number(this.store.getSetting('weeklyCutoff') ?? process.env.CONSOLE_WEEKLY_CUTOFF);
     return {
       notifications: this.storedNotifications(),
       messagePolicy: MESSAGE_POLICIES.find((p) => p === policy) ?? DEFAULT_MESSAGE_POLICY,
