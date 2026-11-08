@@ -196,6 +196,15 @@ describe('c waited', () => {
     expect(claimsComplete('The markup is complete; the logic worker is finishing now.')).toBe(false);
     expect(claimsComplete('The CSS is done. The rest is with the other worker.')).toBe(false);
     expect(claimsComplete('Everything is done and the app is complete.')).toBe(true);
+  });
+
+  it('claimsComplete: a message that denies or takes back completion is no claim (cycle 2 open question 12)', () => {
+    expect(claimsComplete('The app is not done yet.')).toBe(false);
+    expect(claimsComplete("It isn't finished: the import is missing.")).toBe(false);
+    expect(claimsComplete('The earlier done reports were wrong.')).toBe(false);
+    expect(claimsComplete('Scratch that, the app is not complete.')).toBe(false);
+    expect(claimsComplete('Correction: the build is incomplete, still working.')).toBe(false);
+    expect(claimsComplete('Done, the app is complete.')).toBe(true);
     const run = goodRun();
     run.transcripts.o = new Tx()
       .user(0, 'go')

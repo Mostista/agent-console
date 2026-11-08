@@ -163,7 +163,7 @@ describe('C: requirements', () => {
   });
 
   it('the scenarios carry 3-6 requirements that the browser checks can judge', () => {
-    const sources = ['scenarios.ts', 'interactions-apps.ts', 'app-check.ts'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const sources = ['scenarios.ts', 'interactions-apps.ts', 'app-check.ts', 'kanban.ts', 'fixit.ts', 'bugfix.ts'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     for (const id of ['todo-steps', 'bakery', 'portfolio', 'cafe-late', 'dice', 'tip']) {
       const reqs = scenarioById(id)?.requirements ?? [];
       expect(reqs.length, id).toBeGreaterThanOrEqual(3);
@@ -453,8 +453,8 @@ describe('RunMetrics as a whole', () => {
   it('is plain JSON, versioned, and identifies the run', () => {
     const m = metricsOf(designRun());
     expect(JSON.parse(JSON.stringify(m))).toEqual(m);
-    expect(m).toMatchObject({ version: 5, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
-    expect(Object.keys(m).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'model', 'plain', 'scenario', 'version']);
+    expect(m).toMatchObject({ version: 6, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
+    expect(Object.keys(m).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'model', 'plain', 'scenario', 'version']);
     expect(computeRunMetrics(designRun(), { plain: true }).plain).toBe(true);
   });
 
@@ -483,7 +483,7 @@ describe('tables', () => {
     ];
     const prev = [metricRun({}, (m) => (m.b.wallMs = 50_000))];
     const tables = metricSections(runs, prev);
-    expect(tables.map((t) => t.title)).toEqual(['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics', 'G. Autonomy', 'H. Quality signals']);
+    expect(tables.map((t) => t.title)).toEqual(['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics', 'G. Autonomy', 'H. Quality signals', 'I. Outcome counts and scouting']);
     const b = tables[1]!;
     expect(b.header).toEqual(['scenario', 'haiku', 'sonnet']);
     expect(b.body.map((r) => r[0])).toEqual(['bakery', 'dice', 'ALL']);
@@ -632,7 +632,7 @@ describe('stored runs', () => {
     const root = batch();
     const { resultsFile } = rescoreAndWrite(root);
     const written = JSON.parse(fs.readFileSync(path.join(root, 'bakery', 'sonnet-1', 'metrics.json'), 'utf8')) as RunMetrics;
-    expect(written).toMatchObject({ version: 5, scenario: 'bakery', model: 'claude-sonnet-5-5' });
+    expect(written).toMatchObject({ version: 6, scenario: 'bakery', model: 'claude-sonnet-5-5' });
     expect(written.g).toMatchObject({ interventions: { total: 1 }, invited: true });
     expect(written.c.requirements.total).toBe(6);
     const results = JSON.parse(fs.readFileSync(resultsFile, 'utf8')) as { runs: RunResult[] };

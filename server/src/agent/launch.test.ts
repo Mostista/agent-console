@@ -135,9 +135,9 @@ describe('buildLaunch', () => {
     expect(l.args[l.args.indexOf('--resume') + 1]).toBe(SESSION);
   });
 
-  it('omits --effort when null, and partial messages when disabled', () => {
+  it('uses --effort medium when null with no lever, and omits partial messages when disabled', () => {
     const l = buildLaunch({ ...base, effort: null }, { ...globals, partialMessages: false });
-    expect(l.args).not.toContain('--effort');
+    expect(l.args.slice(l.args.indexOf('--effort'), l.args.indexOf('--effort') + 2)).toEqual(['--effort', 'medium']);
     expect(l.args).not.toContain('--include-partial-messages');
   });
 
@@ -321,9 +321,29 @@ describe('cycle 2 orchestrator levers', () => {
     expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('low');
     expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'medium' } }, globals).args)).toBe('medium');
     expect(effortOf(buildLaunch({ ...lean, effort: 'high', levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('high');
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'default' } }, globals).args)).toBeUndefined();
-    expect(effortOf(buildLaunch({ ...lean, levers: top }, globals).args)).toBeUndefined();
-    expect(effortOf(buildLaunch({ ...lean, levers: { worker: true, orchestrator: false, orchestratorEffort: 'low' } }, globals).args)).toBeUndefined();
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'default' } }, globals).args)).toBe('medium');
+    expect(effortOf(buildLaunch({ ...lean, levers: top }, globals).args)).toBe('medium');
+    expect(effortOf(buildLaunch({ ...lean, levers: { worker: true, orchestrator: false, orchestratorEffort: 'low' } }, globals).args)).toBe('medium');
+  });
+
+  it('workerEffort low/medium fills in a missing effort for a worker; a per-agent effort wins; default and top-level agents are unchanged', () => {
+    const w = { worker: true, orchestrator: false };
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'low' } }, globals).args)).toBe('low');
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'medium' } }, globals).args)).toBe('medium');
+    expect(effortOf(buildLaunch({ ...lean, effort: 'high', levers: { ...w, workerEffort: 'low' } }, globals).args)).toBe('high');
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'default' } }, globals).args)).toBe('medium');
+    expect(effortOf(buildLaunch({ ...lean, levers: w }, globals).args)).toBe('medium');
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, workerEffort: 'low' } }, globals).args)).toBe('medium');
+  });
+
+  it('effort resolution: explicit wins, null+default is the old medium argv, null+low is low, a Haiku worker (stored low) ignores workerEffort', () => {
+    const w = { worker: true, orchestrator: false };
+    expect(effortOf(buildLaunch({ ...lean, effort: 'xhigh', levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('xhigh');
+    const dflt = buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'default' } }, globals).args;
+    expect(dflt.slice(dflt.indexOf('--effort'), dflt.indexOf('--effort') + 2)).toEqual(['--effort', 'medium']);
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('low');
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'low' } }, globals).args)).toBe('low');
+    expect(effortOf(buildLaunch({ ...lean, effort: 'low', levers: { ...w, workerEffort: 'medium' } }, globals).args)).toBe('low');
   });
 
   it('orchestratorAdvisor opus: advisorModel only for a top-level, non-Opus agent, written to the settings file', () => {

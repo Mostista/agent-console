@@ -210,7 +210,7 @@ describe('parked time', () => {
 describe('the group as a whole', () => {
   it('is part of RunMetrics (version 4) as plain JSON', () => {
     const m = computeRunMetrics(designRun());
-    expect(m.version).toBe(5);
+    expect(m.version).toBe(6);
     expect(m.g).toBeDefined();
     expect(JSON.parse(JSON.stringify(m.g))).toEqual(m.g);
     expect(m.g).toMatchObject({ interventions: { total: 1 }, unnecessary: { total: 1 }, refusedMessages: { total: 0 }, nudges: { count: 0 }, invited: true, appTask: false });

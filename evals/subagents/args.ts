@@ -30,7 +30,8 @@ export interface EvalArgs {
   settleSec: number;
   stuckSec: number;
   maxAgents: number;
-  effort: EffortLevel;
+  /** The orchestrator's `--effort` (--orchestrator-effort / --effort). null = `none`: the harness sends no effort, so the `orchestratorEffort` setting can apply. */
+  effort: EffortLevel | null;
   fake: boolean;
   /** --plain: the control condition. The orchestrator is a bare `claude` process: no console MCP, no protocol note. */
   plain: boolean;
@@ -69,6 +70,9 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
   --settle-sec N                     idle time before a run counts as over (default 6)
   --stuck-sec N                      idle-but-unfinished subagents are scored after this long (default 120)
   --max-agents N                     the server's concurrent-agent cap (default 12)
+  --orchestrator-effort low|medium|high|xhigh|max|none
+                                     orchestrator effort (default medium, so older rounds stay comparable); none sends no effort, so the
+                                     server's orchestratorEffort setting applies. --effort is the same flag under its old name
   --effort low|medium|high|xhigh|max orchestrator effort (default medium)
   --plain                            control condition: the same scenarios with a bare claude orchestrator (no console MCP, no protocol note, no chat-question cards);
                                      the simulated user answers questions in chat; scores app-works, finish-soft ("turn ended with the task done"), tokens, time and questions
@@ -142,6 +146,15 @@ export function parseRevisitDelay(v: string | undefined): number {
   return n;
 }
 
+/** --orchestrator-effort (alias --effort): a level, or `none` (null: no effort is sent). Default medium. */
+export function parseOrchestratorEffort(flag: string | undefined, legacy?: string): EffortLevel | null {
+  if (flag !== undefined && legacy !== undefined && flag !== legacy) throw new Error('--orchestrator-effort and --effort are the same flag: give one');
+  const v = (flag ?? legacy ?? 'medium').trim().toLowerCase();
+  if (v === 'none') return null;
+  if (!EFFORTS.includes(v)) throw new Error(`--orchestrator-effort must be one of ${EFFORTS.join(', ')} or none (got "${v}")`);
+  return v as EffortLevel;
+}
+
 function parseArm(v: string | undefined): string | null {
   if (v === undefined) return null;
   const label = v.trim();
@@ -164,6 +177,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       'stuck-sec': { type: 'string' },
       'max-agents': { type: 'string' },
       effort: { type: 'string' },
+      'orchestrator-effort': { type: 'string' },
       fake: { type: 'boolean' },
       plain: { type: 'boolean' },
       list: { type: 'boolean' },
@@ -199,8 +213,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     });
     if (needsConsole.length > 0) throw new Error(`--plain cannot run ${needsConsole.join(', ')}: those scenarios need the console (a second agent to message, or permission prompts it answers)`);
   }
-  const effort = values.effort ?? 'medium';
-  if (!EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}`);
+  const effort = parseOrchestratorEffort(values['orchestrator-effort'], values.effort);
   return {
     workerModel: parseWorkerModel(values['worker-model']),
     settings: parseSettingsJson(values.settings),
@@ -216,7 +229,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     settleSec: positiveInt('settle-sec', values['settle-sec'], 6, 120),
     stuckSec: positiveInt('stuck-sec', values['stuck-sec'], 120, 900),
     maxAgents: positiveInt('max-agents', values['max-agents'], 12, 32),
-    effort: effort as EffortLevel,
+    effort,
     fake: values.fake === true || env.EVAL_FAKE_CLI === '1',
     plain: values.plain === true,
     list: values.list === true,

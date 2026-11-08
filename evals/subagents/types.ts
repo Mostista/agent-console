@@ -221,6 +221,13 @@ export interface ScenarioSpec {
    * See `evaluateRequirement` in metrics.ts.
    */
   requirements?: string[];
+  /**
+   * `fixit` (metrics group I): the outcome steps that are the seeded defects, and the steps those defects make fail too (not counted as regressions).
+   * `defectsFixed` is the number of defect steps that passed, `regressions` the hard steps that failed and are in neither list.
+   */
+  defects?: { steps: readonly string[]; exempt: readonly string[] };
+  /** `bugfix` (metrics group I): the outcome steps that say the tests pass and that tests/ was not modified. */
+  tests?: { pass: string; unchanged: string };
 }
 
 /** What the simulated user did, with timestamps. One entry per API call it made. */

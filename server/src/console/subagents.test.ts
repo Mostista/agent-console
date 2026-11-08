@@ -91,7 +91,7 @@ describe('spawn: the subagent it creates', () => {
       role: 'worker',
       customRole: null,
       model: SPAWN_MODELS.sonnet,
-      effort: 'medium',
+      effort: null, // the launcher resolves it: --effort medium at the 'default' lever
       mode: 'lean',
       reportsTo: boss,
       spawnedBy: boss,
@@ -106,13 +106,15 @@ describe('spawn: the subagent it creates', () => {
     await until(() => isReported(rt, s.config.id));
     expect(userTexts(rt, s.config.id)).toEqual(['hello\nsecond line']);
     expect(rt.manager.inspect(s.config.id).launch!.cwd).toBe(folder);
+    expect(argOf(rt, s.config.id, '--effort')).toBe('medium');
   });
 
   it('defaults to Sonnet with medium effort (Haiku is selectable, with low effort); a bad model or an empty task is refused', () => {
     const { rt, svc, boss } = setup();
     expect(DEFAULT_SPAWN_MODEL).toBe('sonnet');
     spawn(rt, boss, 'quick', 'hang');
-    expect(byName(rt, 'quick').config).toMatchObject({ model: SPAWN_MODELS.sonnet, effort: 'medium', cwd: null });
+    expect(byName(rt, 'quick').config).toMatchObject({ model: SPAWN_MODELS.sonnet, effort: null, cwd: null });
+    expect(argOf(rt, byName(rt, 'quick').config.id, '--effort')).toBe('medium');
     spawn(rt, boss, 'cheap', 'hang', 'haiku');
     expect(byName(rt, 'cheap').config).toMatchObject({ model: SPAWN_MODELS.haiku, effort: 'low' });
     expect(svc.spawn(boss, { name: 'x', task: 'hang', model: 'opus' })).toBe('error: model must be one of haiku, sonnet');

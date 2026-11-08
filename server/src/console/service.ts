@@ -33,6 +33,7 @@ import {
   parseSpawnFields,
   renderBrief,
   reportCheckCommand,
+  rewriteUnrunPass,
   siblingsFirst,
   TEST_WRITER_OWNS,
   verifiedIsEmpty,
@@ -40,6 +41,7 @@ import {
   type SpawnKind,
   type TeamEntry,
 } from '../agent/subagent.js';
+import { evaluatorRefusal, type EvaluatorOutcome } from './evaluator.js';
 import { formatGate, gateFailed, runGate } from './gate.js';
 import { shapesText } from './shapes.js';
 import { detectChatQuestion } from './chat-question.js';
@@ -123,6 +125,13 @@ export interface ConsoleAgents {
   qualitySettings?(): QualitySettings;
   /** The folder the agent works in (gate commands run there). */
   workingDir?(id: string): string;
+  /** Setting reviewerRuns: writes the headless check helper (console-check.mjs) into the agent's work folder, once and only over its own copy. Returns false when it could not. */
+  installCheckHelper?(id: string): boolean;
+  /**
+   * Setting evaluator: runs the one-shot evaluator for the orchestrator's first `finish` (the manager adds the user's request and the file list).
+   * Resolves with the outcome (it never rejects); null when it cannot run.
+   */
+  runEvaluator?(id: string, input: { outcome: string; decisions: string[]; board: Board | null; gateOutput: string | null }): Promise<EvaluatorOutcome | null>;
   /** While the weekly cutoff is on (docs/autonomy-plan.md T2): the one line `message` and `spawn` answer with. Null otherwise. */
   cutoffRefusal?(): string | null;
   /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
@@ -140,7 +149,7 @@ const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, ro
 
 /** The settings of briefs, reports, gates and the board that this service reads (all off by default). */
 export type QualitySettings = Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit'> &
-  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes'>>;
+  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator'>>;
 const QUALITY_OFF: QualitySettings = { briefSchema: false, gate: 'off', gateCommand: '', boardAuto: false, briefLimit: 0 };
 
 /** The text of the owns-guard hook's block message (hooks/owns-guard-hook.mjs); a failed tool result containing it is a denied write. */
@@ -158,7 +167,13 @@ interface WorkerRecord {
   gateBounced: boolean;
   /** Writes the owns-guard hook denied since the last delivered report. */
   denied: number;
+  /** Setting reviewerRuns, kind 'review': the Check command the reviewer was given (its report must show it ran), and the switch itself. */
+  reviewCheck?: string | null;
+  reviewerRuns?: boolean;
 }
+
+/** What `finish` still has to do before it can be accepted: run the gate command, or run the evaluator with these. */
+type FinishStep = { gateCommand: string } | { evaluate: { outcome: string; decisions: string[] } };
 
 /** What the console decides about a worker's report before the parent sees it: send the worker back once, or deliver this text. */
 export type ReportReview = { bounce: string } | { text: string };
@@ -307,6 +322,10 @@ export class ConsoleService {
   private readonly turnRing = new Map<string, TurnChange[]>();
   /** The gate command a test writer's report set for an orchestrator's team (setting testWriter), when `gateCommand` is empty. In memory only. */
   private readonly adoptedGate = new Map<string, string>();
+  /** The last gate result text (formatGate) per orchestrator: from a worker's report or from `finish`. The evaluator reads it. In memory only. */
+  private readonly lastGate = new Map<string, string>();
+  /** Orchestrators whose first `finish` already went past the evaluator (setting evaluator). A server restart resets it. */
+  private readonly evaluated = new Set<string>();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ConsoleServiceOptions) {
@@ -667,6 +686,14 @@ export class ConsoleService {
       if (!quality.testWriter) return 'error: test writers are off (setting testWriter): spawn a build worker instead; this call started nobody';
       if (!fields.brief.owns) fields.brief.owns = [TEST_WRITER_OWNS];
     }
+    // Setting reviewerRuns: a reviewer's brief always carries a Check line (its own, else the team's gate command, else the test writer's), and the helper is in the work folder.
+    const reviewerRuns = fields.kind === 'review' && quality.reviewerRuns === true;
+    const ownCheck = fields.brief.check ?? null;
+    let reviewCheck: string | null = null;
+    if (reviewerRuns) {
+      reviewCheck = ownCheck ?? (quality.gateCommand.trim() || this.adoptedGate.get(agentId) || null);
+      if (reviewCheck && !fields.brief.check) fields.brief.check = reviewCheck;
+    }
     // Any structured field present: the fixed-layout brief is the task text, whatever the briefSchema setting (a free-text `task` follows as Notes).
     const structured = hasBriefFields(fields.brief);
     const task = (structured ? renderBrief(fields.brief, str(input.task)?.trim() ?? '') : str(input.task)?.trim()) ?? '';
@@ -682,7 +709,14 @@ export class ConsoleService {
     if (cutOff) return cutOff;
     try {
       const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel, ...(typeof turns === 'number' ? { maxTurns: turns } : {}), ...(fields.brief.owns ? { owns: fields.brief.owns } : {}), ...(fields.kind !== 'build' ? { kind: fields.kind } : {}) });
-      this.workers.set(sub.config.id, { check: fields.brief.check ?? null, kind: fields.kind, written: new Set(), verifiedBounced: false, gateBounced: false, denied: 0 });
+      this.workers.set(sub.config.id, { check: ownCheck, kind: fields.kind, written: new Set(), verifiedBounced: false, gateBounced: false, denied: 0, reviewCheck, reviewerRuns });
+      if (reviewerRuns) {
+        try {
+          if (this.agents.installCheckHelper?.(agentId) === false) this.log(`could not write the check helper for ${sub.config.name}`);
+        } catch (err) {
+          this.log(`could not write the check helper for ${sub.config.name}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
       const roster = this.rosterLine(agentId);
       const notes = [this.assignNote(agentId, sub.config.name, fields.items, quality), briefLimitNote(task.length, quality.briefLimit)].filter((n) => n !== '');
@@ -724,10 +758,14 @@ export class ConsoleService {
    * either one bounce back to the worker (no Verified section after writing files; a red gate), or the text the parent gets:
    * "For siblings" lines first, "claimed but not written: ..." and "gate: <cmd> exit N" appended. A promise when the gate has to run.
    */
-  reviewWorkerReport(workerId: string, parentId: string, text: string): ReportReview | Promise<ReportReview> | null {
+  reviewWorkerReport(workerId: string, parentId: string, reported: string): ReportReview | Promise<ReportReview> | null {
     const rec = this.workers.get(workerId);
     const quality = this.quality();
-    if (!rec || text.trim() === '') return null;
+    if (!rec || reported.trim() === '') return null;
+    // Setting reviewerRuns: a PASS that shows no run in its Verified section is a FIX ("nothing was run").
+    let text = reported;
+    if (rec.kind === 'review' && rec.reviewerRuns) text = rewriteUnrunPass(reported, parseReport(reported).verified, rec.reviewCheck ?? null);
+    const rewritten = text !== reported;
     const typed = quality.briefSchema;
     const check = quality.gate !== 'off' ? rec.check : null;
     // A test writer's `Check: <command>` line becomes the team's gate command when none is set (setting testWriter).
@@ -739,7 +777,7 @@ export class ConsoleService {
         adoptNote = `gate command set: ${cmd}`;
       }
     }
-    if (!typed && !check && rec.denied === 0 && !adoptNote) return null;
+    if (!typed && !check && rec.denied === 0 && !adoptNote && !rewritten) return null;
     const sections = typed ? parseReport(text) : null;
     if (sections && !rec.verifiedBounced && rec.written.size > 0 && verifiedIsEmpty(sections.verified)) {
       rec.verifiedBounced = true;
@@ -767,7 +805,9 @@ export class ConsoleService {
         rec.gateBounced = true;
         return { bounce: gateBounce(res.tail || (res.timedOut ? 'timed out' : `exit ${res.exitCode ?? 'n/a'}`)) };
       }
-      return deliver(formatGate(check, res));
+      const gateText = formatGate(check, res);
+      this.lastGate.set(parentId, gateText);
+      return deliver(gateText);
     });
   }
 
@@ -863,19 +903,46 @@ export class ConsoleService {
    * how long it took and the tokens used. Returns the short reply the agent sees.
    */
   finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string | Promise<string> {
-    const first = this.tryFinish(agentId, input, false);
+    const first = this.tryFinish(agentId, input, { gate: false, evaluator: false });
     if (typeof first === 'string') return first;
-    // Setting gate 'report+finish': the team's command runs first; a red result refuses this finish with its output (a guard catch).
-    const cmd = first.gateCommand;
-    return runGate(cmd, this.workDir(agentId)).then((res) => {
-      if (gateFailed(res)) return `error: you cannot finish yet: ${formatGate(cmd, res)}`;
-      const again = this.tryFinish(agentId, input, true);
-      return typeof again === 'string' ? again : 'error: you cannot finish yet';
-    });
+    return this.finishSteps(agentId, input, first);
+  }
+
+  /** The asynchronous steps before a finish is accepted: the gate (setting gate 'report+finish'), then the evaluator (setting evaluator, first finish only). */
+  private async finishSteps(agentId: string, input: { outcome?: unknown; decisions?: unknown }, first: FinishStep): Promise<string> {
+    let step: FinishStep = first;
+    const done = { gate: false, evaluator: false };
+    if ('gateCommand' in step) {
+      // The team's command runs first; a red result refuses this finish with its output (a guard catch).
+      const cmd = step.gateCommand;
+      const res = await runGate(cmd, this.workDir(agentId));
+      const text = formatGate(cmd, res);
+      this.lastGate.set(agentId, text);
+      if (gateFailed(res)) return `error: you cannot finish yet: ${text}`;
+      done.gate = true;
+      const next = this.tryFinish(agentId, input, done);
+      if (typeof next === 'string') return next;
+      step = next;
+    }
+    if ('evaluate' in step) {
+      // The first finish of this agent's life is the only one evaluated, whatever the verdict. Marked before the wait so a second call cannot start another.
+      this.evaluated.add(agentId);
+      let outcome: EvaluatorOutcome | null = null;
+      try {
+        outcome = (await this.agents.runEvaluator?.(agentId, { ...step.evaluate, board: this.agentById(agentId)?.board ?? null, gateOutput: this.lastGate.get(agentId) ?? null })) ?? null;
+      } catch (err) {
+        this.log(`evaluator failed for ${agentId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (outcome && outcome.verdict === 'fail' && outcome.misses.length > 0) return evaluatorRefusal(outcome.misses);
+      done.evaluator = true;
+      const next = this.tryFinish(agentId, input, done);
+      if (typeof next === 'string') return next;
+    }
+    return 'error: you cannot finish yet';
   }
 
   /** All of `finish`, except that it hands back `{ gateCommand }` instead of finishing when the gate still has to run (gateDone: it has). */
-  private tryFinish(agentId: string, input: { outcome?: unknown; decisions?: unknown }, gateDone: boolean): string | { gateCommand: string } {
+  private tryFinish(agentId: string, input: { outcome?: unknown; decisions?: unknown }, done: { gate: boolean; evaluator: boolean }): string | FinishStep {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: workers do not finish themselves: your parent retires you when it finishes';
     const outcome = str(input.outcome)?.trim();
@@ -895,6 +962,14 @@ export class ConsoleService {
     // Questions the user never answered: once every one of them is older than STALE_QUESTION_MS they no longer hold the finish up; they are
     // skipped below and listed in the report as the agent's own decisions (a CLI agent in the same spot would sit idle for hours).
     const stale = this.staleQuestions(agentId);
+    // Setting finishWaits (docs/evals/cycle2.md, open question 9): running workers alone are a wait, not an error. Nothing changes: the agent
+    // stays alive, nothing is retired, the board is untouched, and the reply has no `error:` prefix, so it is not counted as a refused finish.
+    if (this.quality().finishWaits) {
+      const running = this.agents.runningSubagents?.(agentId) ?? [];
+      if (running.length > 0 && this.openWork(agentId, true, stale.length > 0, true) === null) {
+        return `waiting: ${running.length} worker${running.length === 1 ? '' : 's'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}); finish again when they report`;
+      }
+    }
     if (this.openWork(agentId, true, stale.length > 0) !== null) {
       // Full wording, milestones left untouched. Running workers get the roster line, so the refusal shows who is still out.
       const roster = (this.agents.runningSubagents?.(agentId) ?? []).length > 0 ? this.rosterLine(agentId) : '';
@@ -902,7 +977,12 @@ export class ConsoleService {
     }
     const quality = this.quality();
     const gateCommand = quality.gateCommand.trim() || this.adoptedGate.get(agentId) || '';
-    if (!gateDone && quality.gate === 'report+finish' && gateCommand !== '') return { gateCommand };
+    if (!done.gate && quality.gate === 'report+finish' && gateCommand !== '') return { gateCommand };
+    // Setting evaluator 'firstFinish': this finish would be accepted. The first time in the agent's life, the evaluator looks at the files first (finishSteps).
+    if (!done.evaluator && quality.evaluator === 'firstFinish' && !this.evaluated.has(agentId) && this.agents.runEvaluator) {
+      const decided = stale.map((q) => `Decided myself: ${clip(q.title.replace(/\s+/g, ' ').trim(), MAX_DECISION - 30)} (no answer)`);
+      return { evaluate: { outcome: clip(outcome, MAX_OUTCOME), decisions: [...decisions, ...decided].slice(0, MAX_DECISIONS) } };
+    }
     const decided = stale.map((q) => `Decided myself: ${clip(q.title.replace(/\s+/g, ' ').trim(), MAX_DECISION - 30)} (no answer)`);
     decisions = [...decisions, ...decided].slice(0, MAX_DECISIONS);
     try {
@@ -1241,7 +1321,7 @@ export class ConsoleService {
   }
 
   /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. `ignoreMilestones`: the caller (finish) closes open milestones itself and only wants the other blockers. */
-  private openWork(agentId: string, ignoreMilestones = false, ignoreQuestions = false): string | null {
+  private openWork(agentId: string, ignoreMilestones = false, ignoreQuestions = false, ignoreWorkers = false): string | null {
     const parts: string[] = [];
     const open = ignoreMilestones ? [] : openItems(this.agentById(agentId)?.board ?? null);
     if (open.length > 0) {
@@ -1253,7 +1333,7 @@ export class ConsoleService {
     if (asked.length > 0) {
       parts.push(`${asked.length === 1 ? `your question "${clip(asked[0]!.title, 60)}" is` : `${asked.length} of your questions are`} still unanswered: end your turn and wait for the reply (after 10 min you may finish).`);
     }
-    const running = this.agents.runningSubagents?.(agentId) ?? [];
+    const running = ignoreWorkers ? [] : this.agents.runningSubagents?.(agentId) ?? [];
     if (running.length > 0) {
       parts.push(`${running.length} subagent${running.length === 1 ? ' is' : 's are'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}): end your turn and wait for ${running.length === 1 ? 'its result' : 'their results'}.`);
     }

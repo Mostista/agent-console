@@ -175,9 +175,16 @@ const COMPLETE_CLAIM = /\b(done|complete[d]?|finished|all set|ready to use|here'
 const STILL_WAITING =
   /\b(wait(ing)?|still|pending|remaining|remain|not yet|until|once|while|when the|when they|when it|in progress|running|working on|next|finish(es|ing)|completes|completing|other (worker|subagent|one|part)s?|the (rest|others?)|meanwhile)\b/i;
 
+/**
+ * A message that denies or takes back completion ("not done", "isn't finished", "the earlier done reports were wrong", "scratch that", "still working")
+ * is the opposite of a claim (cycle 2 open question 12: the `waited` criterion matched a retracting message).
+ */
+const RETRACTION =
+  /\b(not|never|\w+n['’]t)\s+(yet\s+|quite\s+|really\s+|actually\s+|fully\s+)?(be(en)?\s+)?(done|complete[d]?|finished|ready|built)\b|\b(was|were|is|are|am)\s+(wrong|incorrect|mistaken|premature|false|inaccurate)\b|\b(retract\w*|scratch that|take (that|it) back|disregard\w*|ignore (my|that|the) (last|previous|earlier)|my mistake|correction|too early|prematurely|not so fast|false alarm|still working|incomplete)\b/i;
+
 /** Heuristic: an interim message that tells the user the work is finished while results are still outstanding. */
 export function claimsComplete(text: string): boolean {
-  return COMPLETE_CLAIM.test(text) && !STILL_WAITING.test(text);
+  return COMPLETE_CLAIM.test(text) && !STILL_WAITING.test(text) && !RETRACTION.test(text);
 }
 
 function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: number; refusedFinishes: number; refusedFinishesQuestion: number; closedMilestones: number } {

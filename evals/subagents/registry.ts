@@ -1,9 +1,10 @@
 /** All scenarios, and which report categories each one exercises (for `--categories`). */
 import { SPAWN_SCENARIOS, type Scenario } from './scenarios.js';
+import { CYCLE3_SCENARIOS } from './scenarios-cycle3.js';
 import { INTERACTION_SCENARIOS } from './scenarios-interaction.js';
 import { CATEGORIES, type Category, type ScenarioSpec } from './types.js';
 
-export const SCENARIOS: Scenario[] = [...SPAWN_SCENARIOS, ...INTERACTION_SCENARIOS];
+export const SCENARIOS: Scenario[] = [...SPAWN_SCENARIOS, ...INTERACTION_SCENARIOS, ...CYCLE3_SCENARIOS];
 
 export function scenarioById(id: string): Scenario | undefined {
   return SCENARIOS.find((s) => s.id === id);

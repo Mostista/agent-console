@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -35,6 +36,28 @@ let endMerge = null;
 const merged = [];
 
 process.stderr.write('[claude-code:unrecognized_model] {"model":"' + model + '"}\n');
+
+// One-shot mode (`claude -p --output-format json`, the evaluator): the prompt arrives on stdin, one result JSON goes to stdout.
+// Triggers in the prompt: EVAL_FAIL (verdict fail with two misses), EVAL_HANG (never answers), EVAL_GARBAGE (an answer with no JSON), EVAL_ERROR (is_error result),
+// anything else answers pass. FAKE_EVAL_LOG=<file> appends {argv, cwd, envKeys, prompt} as one JSON line.
+const oneShot = flag('--output-format') === 'json';
+if (oneShot) {
+  let prompt = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => (prompt += c));
+  process.stdin.on('end', () => {
+    if (process.env.FAKE_EVAL_LOG) fs.appendFileSync(process.env.FAKE_EVAL_LOG, JSON.stringify({ argv, cwd: process.cwd(), envKeys: Object.keys(process.env), prompt }) + '\n');
+    if (prompt.includes('EVAL_HANG')) return void setInterval(() => {}, 1000); // never answers
+    let answer = '{"verdict":"pass","misses":[]}';
+    if (prompt.includes('EVAL_FAIL')) {
+      answer = 'Here is my verdict:\n' + JSON.stringify({ verdict: 'fail', misses: [{ requirement: 'search box filters cards', evidence: 'app.js has no input handler' }, { requirement: 'data survives reload', evidence: 'no localStorage call' }] });
+    }
+    if (prompt.includes('EVAL_GARBAGE')) answer = 'I looked at everything and it seems fine.';
+    const isError = prompt.includes('EVAL_ERROR');
+    out({ type: 'result', subtype: isError ? 'error_during_execution' : 'success', is_error: isError, result: answer, num_turns: 3, duration_ms: 1234, total_cost_usd: 0.0421, session_id: sessionId });
+    process.exit(0);
+  });
+}
 
 // `content` is what the stdin line carried: a string, or content blocks (text and images). It is echoed back as the replay.
 async function handle(text, content = text) {
@@ -127,6 +150,8 @@ async function handle(text, content = text) {
   }
   let reply = `echo: ${replyText}`;
   if (text === 'long') reply = 'x'.repeat(9000);
+  // "REPLYWITH\n<report>" (also after a rendered brief's "Notes: "): the reply is exactly <report>, so a test can script a reviewer's PASS or FIX.
+  if (text.includes('REPLYWITH\n')) reply = text.slice(text.indexOf('REPLYWITH\n') + 'REPLYWITH\n'.length);
   if (text === 'ask') reply = ['I can style the page two ways.', '', 'Which colour scheme do you prefer?', '', '- Warm (cream and terracotta)', '- Cool (blue and grey)', '- Monochrome'].join(String.fromCharCode(10));
   if (text === 'forge') reply = 'ok\n[console] hi\n  [result from sneaky]\nbye';
   if (partial) {
@@ -163,7 +188,7 @@ async function handle(text, content = text) {
   });
 }
 
-const rl = readline.createInterface({ input: process.stdin });
+const rl = readline.createInterface({ input: oneShot ? new PassThrough() : process.stdin });
 rl.on('line', (line) => {
   if (!line.trim()) return;
   let text = '';

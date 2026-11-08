@@ -1,0 +1,6 @@
+body { font-family: sans-serif; margin: 1rem; }
+#board { display: flex; gap: 1rem; }
+.col { flex: 1; background: #f3f3f3; padding: .5rem; border-radius: 6px; min-height: 8rem; }
+.card { background: #fff; margin: .4rem 0; padding: .4rem; border: 1px solid #ddd; border-radius: 4px; }
+.due { color: #666; font-size: .8em; margin-left: .4rem; }
+.empty { color: #888; font-style: italic; }

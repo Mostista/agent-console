@@ -62,7 +62,7 @@ export const AUTO_COMPACT_WINDOW = 300_000;
 /** Env vars removed from the inherited environment (every CLAUDE* / ANTHROPIC* variable, any case). */
 const STRIPPED_ENV = /^(CLAUDE|ANTHROPIC)/i;
 
-const LEAN_ENV: Readonly<Record<string, string>> = {
+export const LEAN_ENV: Readonly<Record<string, string>> = {
   ENABLE_TOOL_SEARCH: 'false',
   CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
@@ -110,8 +110,10 @@ export interface LaunchLevers {
   maxTurns?: number;
   /** '5m': a top-level agent (not a worker) gets CLAUDE_CODE_PROMPT_CACHE_TTL=5m. '1h' or omitted: no env var. */
   orchestratorCacheTtl?: '1h' | '5m';
-  /** 'low' | 'medium': a top-level agent whose config has no effort gets `--effort <level>`. 'default' or omitted: nothing. */
+  /** 'low' | 'medium': a top-level agent whose config has no effort gets `--effort <level>`. 'default' or omitted: `--effort medium` (a null effort means medium). */
   orchestratorEffort?: 'default' | 'low' | 'medium';
+  /** 'low' | 'medium': a worker whose config has no effort gets `--effort <level>`. 'default' or omitted: `--effort medium` (a null effort means medium). */
+  workerEffort?: 'default' | 'low' | 'medium';
   /** Setting `ownership` 'warn' | 'block' and the worker's `owns` (non-empty): the owns-guard hook gets them as CONSOLE_OWNS / CONSOLE_OWNS_MODE / CONSOLE_WORKDIR. */
   owns?: { mode: 'warn' | 'block'; paths: readonly string[] };
 }
@@ -186,8 +188,10 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
   args.push('--model', config.model);
   const lv = config.levers;
   const orchEffort = lv && !lv.worker && (lv.orchestratorEffort === 'low' || lv.orchestratorEffort === 'medium') ? lv.orchestratorEffort : null;
-  const effort = config.effort ?? orchEffort; // a per-agent effort always wins
-  if (effort) args.push('--effort', effort);
+  const workerEffort = lv?.worker && (lv.workerEffort === 'low' || lv.workerEffort === 'medium') ? lv.workerEffort : null;
+  // A per-agent effort always wins; else the lever level; at 'default' (or no lever) the old default 'medium' keeps the argv as it was.
+  const effort = config.effort ?? orchEffort ?? workerEffort ?? 'medium';
+  args.push('--effort', effort);
   if (config.fallbackModel && config.fallbackModel !== config.model) args.push('--fallback-model', config.fallbackModel);
   args.push('--permission-mode', globals.permissionMode);
   if (config.permissionPromptTool) args.push('--permission-prompt-tool', config.permissionPromptTool);

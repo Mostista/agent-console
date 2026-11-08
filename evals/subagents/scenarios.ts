@@ -8,7 +8,7 @@ import type { Interaction } from './app-check.js';
 import { checkRoundTrip, toCsv } from './csv.js';
 import { amountRegex, bodyText, classifyFields, clockSeconds, findButton, hexCodes, readClock, sleep } from './dom.js';
 import type { PermissionMode } from '@console/shared';
-import type { ScenarioSpec } from './types.js';
+import type { OutcomeCheck, ScenarioSpec } from './types.js';
 import type { UserScript } from './user.js';
 
 /** A second top-level agent a scenario starts before the prompt (messaging). Its prompt is sent first; the primary agent's prompt follows once it is idle. */
@@ -38,6 +38,16 @@ export interface Scenario extends ScenarioSpec {
   peers?: PeerSpec[];
   /** Per-run timeout in minutes when --timeout-min is not given. */
   timeoutMin?: number;
+  /**
+   * A folder under evals/subagents/fixtures that is copied into the work folder before the prompt is sent (the work starts from an existing
+   * app or library: `fixit`, `bugfix`). `setup.files` are written after it.
+   */
+  seed?: string;
+  /**
+   * An outcome check that is not a browser page (`bugfix`: run the library's tests): gets the work folder, and the seed folder when the scenario has one.
+   * Takes the place of `kind`'s check.
+   */
+  workCheck?: (workDir: string, seedDir: string | null) => OutcomeCheck | Promise<OutcomeCheck>;
 }
 
 // ---------- todo list ----------
@@ -583,7 +593,7 @@ export async function findAddFields(page: Page): Promise<{ title: Field; tags: F
 }
 
 /** Types a note with one tag into the add form and submits it (Add button in the form, else Enter in the tag box). */
-async function addTaggedNote(page: Page, title: string, tag: string): Promise<void> {
+export async function addTaggedNote(page: Page, title: string, tag: string): Promise<void> {
   const f = await findAddFields(page);
   if (!f.tags) throw new Error('the add form has no tags field (nothing whose name, label or placeholder says "tag")');
   await f.title.loc.fill(title);

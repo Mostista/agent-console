@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CURRENT_MODELS, MODELS, OLDER_MODELS, findModel, supportsFastMode } from './models.js';
-import { EFFORT_OPTIONS, PICKER_ROLES, roleName } from './roles.js';
+import { EFFORT_OPTIONS, PICKER_ROLES, effortLabel, roleName } from './roles.js';
 
 describe('MODELS', () => {
   it('has unique explicit ids and the current family first', () => {
@@ -41,5 +41,10 @@ describe('roles and effort', () => {
     expect(EFFORT_OPTIONS.map((o) => o.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(EFFORT_OPTIONS.find((o) => o.id === 'xhigh')?.label).toBe('extra high');
     expect(EFFORT_OPTIONS.filter((o) => o.hint).map((o) => o.id)).toEqual(['xhigh', 'max']);
+  });
+
+  it('labels a missing effort as the default (medium)', () => {
+    expect(effortLabel(null)).toBe('default (medium)');
+    expect(effortLabel('xhigh')).toBe('extra high');
   });
 });

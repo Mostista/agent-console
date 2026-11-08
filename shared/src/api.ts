@@ -90,6 +90,15 @@ export const ORCHESTRATOR_EFFORTS: readonly OrchestratorEffort[] = ['default', '
 /** Opus advisor for a Sonnet orchestrator. */
 export type OrchestratorAdvisor = 'off' | 'opus';
 export const ORCHESTRATOR_ADVISORS: readonly OrchestratorAdvisor[] = ['off', 'opus'];
+/** Model for new orchestrators (cycle 3); an agent's own model setting wins. */
+export type OrchestratorModel = 'claude-opus-5-5' | 'claude-sonnet-5-5';
+export const ORCHESTRATOR_MODELS: readonly OrchestratorModel[] = ['claude-opus-5-5', 'claude-sonnet-5-5'];
+/** Independent check of the brief on the first finish (cycle 3). */
+export type EvaluatorMode = 'off' | 'firstFinish';
+export const EVALUATOR_MODES: readonly EvaluatorMode[] = ['off', 'firstFinish'];
+/** `--effort` for workers whose config has none (cycle 3). */
+export type WorkerEffort = 'default' | 'low' | 'medium';
+export const WORKER_EFFORTS: readonly WorkerEffort[] = ['default', 'low', 'medium'];
 /** briefLimit: 0 is off, otherwise MIN..MAX characters of `spawn.task`. */
 export const BRIEF_LIMIT_MIN = 300;
 export const BRIEF_LIMIT_MAX = 4000;
@@ -172,6 +181,18 @@ export interface Settings {
   claimGuard: boolean;
   /** `team { shapes: true }` returns the three team shapes. Default off. */
   teamShapes: boolean;
+  /** Model for new orchestrators; an agent's own model wins. Default 'claude-opus-5-5'. */
+  orchestratorModel: OrchestratorModel;
+  /** A finish while own workers are running answers 'waiting' instead of an error. Default on. */
+  finishWaits: boolean;
+  /** A reviewer gets the check command and a headless page check; PASS without a run becomes FIX. Default on. */
+  reviewerRuns: boolean;
+  /** 'firstFinish': a fresh read-only Sonnet process checks the brief against the files on the first finish. Default 'off'. */
+  evaluator: EvaluatorMode;
+  /** With the advisor on, the playbook asks for one advisor call before the plan and one before finish. Default off. */
+  advisorPrompt: boolean;
+  /** `--effort` for workers whose config has none. Default 'default' (none). */
+  workerEffort: WorkerEffort;
   /** Read-only: whether rtk.exe was found at startup. Not accepted by PATCH. */
   tokenToolsStatus?: { rtk: 'ready' | 'missing' };
   /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */

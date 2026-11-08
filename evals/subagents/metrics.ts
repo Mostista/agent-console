@@ -10,16 +10,17 @@
 import { MAX_RESULT_CHARS, type ToolCallItem, type TranscriptItem } from '@console/shared';
 import { autonomyOf, isAppTask, type AutonomyMetrics } from './autonomy.js';
 import { askSurfaceCounts, askedQuestionList, callStartMs, deliveryOf, distinctQuestions, isWorkCall, requestCalls } from './interaction.js';
-import { DECIDED_MYSELF_RE, FINISH_ACCEPTED as TX_FINISH_ACCEPTED, classifyFinishRefusal, finalText, finishOutcomes, isRefused, isSlipResult, isStaleDecided, isTool, norm, resultOf, staleDecidedInReply, toolCalls } from './tx.js';
+import { DECIDED_MYSELF_RE, FINISH_ACCEPTED as TX_FINISH_ACCEPTED, classifyFinishRefusal, finalText, finishOutcomes, isFinishWait, isRefused, isSlipResult, isStaleDecided, isTool, norm, resultOf, staleDecidedInReply, toolCalls } from './tx.js';
 import type { OutcomeCheck, RunData } from './types.js';
 import { lastFooters, scanFollowUps, spawnCallOf, stripResultFooter, workerEnd, workerResults, workerTokenList } from './workers.js';
 
 /**
  * 2: group F gained `depth` (docs/workers-spec.md). 3: group D gained `staleQuestionsDecided`, group F the result-footer figures
  * (`footers`, `workerTokensFooter`). 4: group G "autonomy" (`g`, autonomy.ts; docs/autonomy-plan.md T5). 5: group H "quality signals"
- * (`h`, docs/cycle2-plan.md T-F). Older stored metrics are computed again from the stored run.
+ * (`h`, docs/cycle2-plan.md T-F). 6: group I "outcome counts and scouting" (`i`, docs/cycle3-plan.md H1): defectsFixed, regressions, testsPass,
+ * testsUnchanged, finishWaits, filesRead, workers. Older stored metrics are computed again from the stored run.
  */
-export const METRICS_VERSION = 5;
+export const METRICS_VERSION = 6;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // shapes
@@ -168,6 +169,27 @@ export interface RunMetrics {
 
   /** H. Quality signals (docs/cycle2-plan.md T-F): collisions, unbacked claims, solo board turns, screenshots, verification, red gates. Absent in metrics stored before version 5. */
   h?: QualitySignals;
+
+  /** I. Outcome counts and scouting (docs/cycle3-plan.md H1): defects fixed and regressions (`fixit`), tests (`bugfix`), finish waits, files read, worker profiles. Absent in metrics stored before version 6. */
+  i?: OutcomeCounts;
+}
+
+/** Group I. A count is null where the scenario has no such outcome (`defectsFixed` outside `fixit`, `testsPass` outside `bugfix`) or the check did not run. */
+export interface OutcomeCounts {
+  /** `fixit`: the seeded defect steps that passed (0 to defectsTotal). */
+  defectsFixed: number | null;
+  defectsTotal: number | null;
+  /** `fixit`: hard steps that failed and are neither a defect step nor one a defect makes fail. */
+  regressions: number | null;
+  /** `bugfix`: `node tests/run.js` passed / tests/ is the seed's. */
+  testsPass: boolean | null;
+  testsUnchanged: boolean | null;
+  /** `finish` replies of the orchestrator that began "waiting: " (finishWaits: a finish while its own workers ran). */
+  finishWaits: number;
+  /** Read calls per agent (the orchestrator first): all of them and distinct files. */
+  filesRead: { name: string; reads: number; distinct: number }[];
+  /** The workers spawned: model, `kind` (build / review / tests; null: the default), and how many calls of each tool they made. */
+  workers: { name: string; model: string; kind: string | null; tools: Record<string, number> }[];
 }
 
 /** Group H: the signals that show whether a team structure (gate, ownership, brief schema) is doing its job. */
@@ -685,7 +707,7 @@ function bouncesOf(run: RunData): RunMetrics['d']['bounces'] {
   for (const call of calls(items)) {
     const res = resultOf(items, call.toolUseId);
     const slip = isSlipResult(res);
-    const refused = isTool(call, 'finish') && !slip && isRefused(res, FINISH_ACCEPTED);
+    const refused = isTool(call, 'finish') && !slip && !isFinishWait(res) && isRefused(res, FINISH_ACCEPTED);
     // A refused finish is counted once, as a refused finish, though the console words some refusals as errors too.
     // (`team` only reads the workers' status: it is a console-only call and never a bounce.)
     const errored = res !== undefined && !slip && !refused && !isTool(call, 'team') && failedReply(res.preview);
@@ -1055,6 +1077,43 @@ export function qualityOf(run: RunData): QualitySignals {
   };
 }
 
+/** Defect and test counts from the outcome check alone (pure: only `scenario` and `outcome` are read). */
+export function outcomeCountsOf(run: Pick<RunData, 'scenario' | 'outcome'>): Pick<OutcomeCounts, 'defectsFixed' | 'defectsTotal' | 'regressions' | 'testsPass' | 'testsUnchanged'> {
+  const { defects, tests } = run.scenario;
+  const steps = run.outcome && !run.outcome.crashed ? run.outcome.steps : null;
+  const ok = (name: string): boolean => steps?.some((s) => s.name === name && s.ok) === true;
+  const known = new Set([...(defects?.steps ?? []), ...(defects?.exempt ?? [])]);
+  return {
+    defectsFixed: defects && steps ? defects.steps.filter(ok).length : null,
+    defectsTotal: defects ? defects.steps.length : null,
+    regressions: defects && steps ? steps.filter((s) => !s.ok && !s.soft && !known.has(s.name)).length : null,
+    testsPass: tests && steps ? ok(tests.pass) : null,
+    testsUnchanged: tests && steps ? ok(tests.unchanged) : null,
+  };
+}
+
+/** Group I: the outcome counts plus the finish waits and what each agent read. */
+export function outcomesOf(run: RunData): OutcomeCounts {
+  const readsOf = (items: readonly TranscriptItem[]): string[] =>
+    calls(items)
+      .filter((c) => c.name === 'Read')
+      .map((c) => str(c.input.file_path).replace(/\\/g, '/').toLowerCase())
+      .filter((p) => p !== '');
+  return {
+    ...outcomeCountsOf(run),
+    finishWaits: finishOutcomes(orchItems(run)).waits.length,
+    filesRead: runAgents(run).map((a) => {
+      const reads = readsOf(a.items);
+      return { name: a.name, reads: reads.length, distinct: new Set(reads).size };
+    }),
+    workers: run.subagents.map((s) => {
+      const tools: Record<string, number> = {};
+      for (const c of calls(tx(run, s.config.id))) tools[c.name] = (tools[c.name] ?? 0) + 1;
+      return { name: s.config.name, model: s.config.model, kind: str(spawnCallOf(run, s.config.name)?.input.kind) || null, tools };
+    }),
+  };
+}
+
 function subagentsOf(run: RunData, tokensTotal: number): RunMetrics['f'] {
   const workerTokens = sum(workerTokenList(run).map((w) => w.tokens));
   const footers = [...lastFooters(run)].filter(([name]) => run.subagents.some((s) => s.config.name === name)).map(([name, f]) => ({ name, tokens: f.tokens, context: f.context, turns: f.turns }));
@@ -1159,6 +1218,7 @@ export function computeRunMetrics(run: RunData, opts: MetricsOptions = {}): RunM
     f: subagentsOf(run, tokensTotal),
     g: autonomyOf(run),
     h: qualityOf(run),
+    i: outcomesOf(run),
   };
 }
 

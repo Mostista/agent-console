@@ -112,6 +112,8 @@ async function main(): Promise<void> {
   log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}${args.plain ? '; PLAIN (bare claude, no console)' : ''}`);
   if (args.revisitDelayMin > 0) log(`revisit delay: the user waits ${args.revisitDelayMin} min after the orchestrator finished before the change request`);
   if (args.arm || args.settings || args.workerModel) log(`arm ${args.arm ?? '(no label)'}${args.workerModel ? `; workers ${args.workerModel}` : ''}`);
+  if (args.effort === null) log('orchestrator effort: none (no effort is sent; the orchestratorEffort setting applies)');
+  log(`private scratch folder ${path.join(runRoot, 'tmp')} (TMP/TEMP/TMPDIR of the agents), app port ${args.webPort + 100} (EVAL_APP_PORT)`);
   log(`isolated server on 127.0.0.1:${args.serverPort} (web port ${args.webPort} for the session secret only)`);
 
   const server: ServerHandle = await startServer({
@@ -122,6 +124,8 @@ async function main(): Promise<void> {
     fake: args.fake,
     variantFile: args.variant ?? undefined,
     plain: args.plain,
+    scratchDir: path.join(runRoot, 'tmp'),
+    appPort: args.webPort + 100,
   });
   const browser = new BrowserHost();
   const results: RunResult[] = [];
@@ -139,6 +143,7 @@ async function main(): Promise<void> {
       runsPerCell: args.runs,
       fake: args.fake,
       plain: args.plain,
+      orchestratorEffort: args.effort ?? 'none',
       arm,
     };
     fs.writeFileSync(path.join(runRoot, 'results.json'), JSON.stringify({ meta, arm, groups: aggregate(results), runs: results }, null, 2));

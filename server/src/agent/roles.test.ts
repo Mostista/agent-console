@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ORCHESTRATOR_PLAYBOOK, OWNERSHIP_RULE, REVIEW_RULE, ROLE_PROMPTS, TESTS_RULE, TEAM_SHAPES_RULE, TEAM_SIZE_RULE, TEXT_FIRST_RULE, effectiveRolePrompt, orchestratorPlaybook } from './roles.js';
+import { ADVISOR_RULE, ORCHESTRATOR_PLAYBOOK, OWNERSHIP_RULE, REVIEW_RULE, ROLE_PROMPTS, TESTS_RULE, TEAM_SHAPES_RULE, TEAM_SIZE_RULE, TEXT_FIRST_RULE, effectiveRolePrompt, orchestratorPlaybook } from './roles.js';
 
 /**
  * The orchestrator's playbook (docs/autonomy-plan.md, T3). The brief lists the points it must make and a budget of 400 tokens; the
@@ -94,5 +94,15 @@ describe('cycle 2 playbook lines (docs/cycle2-plan.md, T-C)', () => {
     expect(effectiveRolePrompt({ role: 'orchestrator', systemPrompt: '' }, { teamShapes: true })).toContain('shapes: true');
     expect(effectiveRolePrompt({ role: 'orchestrator', systemPrompt: 'Mine.' }, { teamShapes: true, textFirstChecks: true })).toBe('Mine.');
     expect(effectiveRolePrompt({ role: 'worker', systemPrompt: '' }, { teamShapes: true })).toBe(ROLE_PROMPTS.worker);
+  });
+});
+
+describe('advisor rule (cycle 3, A1)', () => {
+  const words = (t: string): number => t.trim().split(/\s+/).length;
+  it('is 25 words or fewer, added only with advisorPrompt', () => {
+    expect(words(ADVISOR_RULE)).toBeLessThanOrEqual(25);
+    expect(orchestratorPlaybook({ advisorPrompt: true })).toBe(ORCHESTRATOR_PLAYBOOK + ADVISOR_RULE);
+    expect(orchestratorPlaybook({ advisorPrompt: false })).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(ADVISOR_RULE).toContain('ask your advisor once for the biggest risk you are missing');
   });
 });

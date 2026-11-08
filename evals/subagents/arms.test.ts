@@ -352,8 +352,27 @@ const CYCLE2_ARMS: Record<string, Partial<Settings>> = {
   guards: { stallRule: true, claimGuard: true },
 };
 
+/** The cycle 3 arm files (docs/cycle3-plan.md sections 2 and 4). The Sonnet orchestrator itself is `--orchestrator sonnet`, not a setting of the arm. */
+const CYCLE3_ARMS: Record<string, Partial<Settings>> = {
+  'sonnet-finishwaits': { finishWaits: true },
+  'reviewer-runs': { reviewWorkers: true, reviewerRuns: true },
+  evaluator: { evaluator: 'firstFinish' },
+  'review-eval': { reviewWorkers: true, reviewerRuns: true, evaluator: 'firstFinish' },
+  testwriter: { testWriter: true, gate: 'report+finish' },
+  'worker-effort-low': { workerEffort: 'low' },
+  'advisor-prompt': { orchestratorAdvisor: 'opus', advisorPrompt: true },
+};
+
 describe('evals/arms/*.json', () => {
   const dir = path.resolve(__dirname, '..', 'arms');
+
+  it('has a file for every cycle 3 setting arm, with exactly the settings of the plan', () => {
+    for (const [name, settings] of Object.entries(CYCLE3_ARMS)) {
+      const file = path.join(dir, `${name}.json`);
+      expect(fs.existsSync(file), name).toBe(true);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')), name).toEqual(settings);
+    }
+  });
 
   it('has a file for every cycle 2 setting arm, with exactly the settings of the plan', () => {
     for (const [name, settings] of Object.entries(CYCLE2_ARMS)) {

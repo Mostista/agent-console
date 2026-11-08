@@ -478,7 +478,7 @@ export class Store {
     this.run(
       `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, external, state, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
-      config.id, config.name, config.role, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
+      config.id, config.name, config.role, config.customRole, config.model, config.effort ?? '', config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
       config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, config.external ? 1 : 0, createdAt,
     );
   }
@@ -495,7 +495,7 @@ export class Store {
   updateAgentConfig(config: AgentConfig): void {
     this.run(
       `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ?, reports_to = ?, cwd = ? WHERE id = ?`,
-      config.name, config.customRole, config.model, config.effort, config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.id,
+      config.name, config.customRole, config.model, config.effort ?? '', config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.id,
     );
   }
 
@@ -917,7 +917,7 @@ function toAgentRow(r: Row): AgentRow {
       role: String(r.role) as AgentRole,
       customRole: r.custom_role === null || r.custom_role === undefined ? null : String(r.custom_role),
       model: String(r.model),
-      effort: String(r.effort) as EffortLevel,
+      effort: r.effort === null || r.effort === undefined || String(r.effort) === '' ? null : (String(r.effort) as EffortLevel),
       fallbackModel: r.fallback_model === null || r.fallback_model === undefined ? null : String(r.fallback_model),
       fastMode: Number(r.fast_mode ?? 0) === 1,
       mode: String(r.mode) as AgentMode,

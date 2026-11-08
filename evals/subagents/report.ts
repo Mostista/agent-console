@@ -268,6 +268,8 @@ export interface SummaryMeta {
   categories?: string[];
   /** --arm / --settings / --worker-model of the round (arm.ts). */
   arm?: ArmInfo;
+  /** The effort the harness sent for the orchestrator ('none': none was sent). Absent in rounds before --orchestrator-effort. */
+  orchestratorEffort?: string;
 }
 
 /** What the simulated user did, one short line per call. */
@@ -291,6 +293,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   out.push(`- orchestrators: ${meta.orchestrators.map(shortModel).join(', ')}; scenarios: ${meta.scenarios.join(', ')}; runs per cell: ${meta.runsPerCell}`);
   if (meta.categories && meta.categories.length > 0) out.push(`- categories: ${meta.categories.join(', ')}`);
   out.push(`- protocol variant: ${meta.variant ?? 'default (server wording)'}`);
+  if (meta.orchestratorEffort !== undefined && meta.orchestratorEffort !== 'medium') out.push(`- orchestrator effort sent by the harness: ${meta.orchestratorEffort}`);
   if (meta.arm && (meta.arm.label !== null || meta.arm.settings !== null || meta.arm.workerModel !== null)) out.push(`- arm: ${armLine(meta.arm)}`);
   if (meta.plain) out.push('- PLAIN: the orchestrator is a bare claude process (no console MCP, no protocol note, no chat-question cards); the simulated user answers questions in chat. Only app-works, finish-soft (the last turn ended with the task done), tokens, time and questions are scored; every console criterion is n/a.');
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
@@ -337,8 +340,8 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
 // tracked metrics (docs/evals/metrics.md): one table per group, models as columns, scenarios as rows
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type MetricGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H';
-export const METRIC_GROUPS: readonly MetricGroup[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+export type MetricGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I';
+export const METRIC_GROUPS: readonly MetricGroup[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 export const METRIC_GROUP_TITLE: Record<MetricGroup, string> = {
   A: 'A. Cost',
   B: 'B. Speed',
@@ -348,6 +351,7 @@ export const METRIC_GROUP_TITLE: Record<MetricGroup, string> = {
   F: 'F. Subagent economics',
   G: 'G. Autonomy',
   H: 'H. Quality signals',
+  I: 'I. Outcome counts and scouting',
 };
 
 /** Group A figures that come from a run's tokens.json (tokens.ts); absent without it. */
@@ -515,6 +519,13 @@ export const METRIC_DEFS: readonly MetricDef[] = [
   { id: 'screenshots', group: 'H', label: 'screenshots read', value: (r) => r.metrics.h?.screenshots.total ?? null, agg: 'mean', fmt: one, cell: true },
   { id: 'verifyMean', group: 'H', label: 'verification steps per worker (mean)', value: (r) => r.metrics.h?.verificationPerWorker ?? null, agg: 'mean', fmt: one, cell: true },
   { id: 'gateRed', group: 'H', label: 'red gates', value: (r) => r.metrics.h?.gateRed ?? null, agg: 'sum', fmt: one, cell: true },
+  // I. outcome counts and scouting (docs/cycle3-plan.md H1): metrics.i is absent in metrics stored before version 6 (read as not measured).
+  { id: 'defectsFixed', group: 'I', label: 'defects fixed (of 4)', value: (r) => r.metrics.i?.defectsFixed ?? null, agg: 'mean', fmt: one, cell: true, target: { text: '4 of 4', ok: (v) => v >= 4 } },
+  { id: 'regressions', group: 'I', label: 'regressions', value: (r) => r.metrics.i?.regressions ?? null, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'testsPass', group: 'I', label: 'tests pass', value: (r) => (r.metrics.i?.testsPass == null ? null : Number(r.metrics.i.testsPass)), agg: 'mean', fmt: pct, cell: true },
+  { id: 'testsUnchanged', group: 'I', label: 'tests unchanged', value: (r) => (r.metrics.i?.testsUnchanged == null ? null : Number(r.metrics.i.testsUnchanged)), agg: 'mean', fmt: pct, cell: true, target: { text: '100%', ok: (v) => v === 1 } },
+  { id: 'finishWaits', group: 'I', label: 'finish waits', value: (r) => r.metrics.i?.finishWaits ?? null, agg: 'sum', fmt: one, cell: true },
+  { id: 'filesRead', group: 'I', label: 'files read (distinct, all agents)', value: (r) => (r.metrics.i ? r.metrics.i.filesRead.reduce((n, a) => n + a.distinct, 0) : null), agg: 'mean', fmt: one, cell: true },
 ];
 
 /** A cell's number for one metric over its runs, or null when none of them measured it. */

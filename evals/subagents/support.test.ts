@@ -115,7 +115,7 @@ describe('scenarios', () => {
   it('every scenario has a prompt and a check', () => {
     for (const s of SCENARIOS) {
       expect(s.prompt.length).toBeGreaterThan(5);
-      expect(s.kind === 'app' ? typeof s.interact : s.kind === 'answer' ? s.answer instanceof RegExp : s.outcomeCheck === false).toBeTruthy();
+      expect(s.kind === 'app' ? typeof s.interact : s.kind === 'answer' ? s.answer instanceof RegExp : s.workCheck !== undefined || s.outcomeCheck === false).toBeTruthy();
       expect(s.minSubagents).toBeLessThanOrEqual(s.maxSubagents);
     }
     expect(SCENARIOS.filter((s) => s.maxSubagents === 0).map((s) => s.id)).toEqual(['control', 'msg-peer']);

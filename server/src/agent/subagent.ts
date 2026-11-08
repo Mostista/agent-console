@@ -60,11 +60,11 @@ export const TYPED_REPORT_ASK =
  * console protocol note, because a worker's only console tool is `request` (docs/autonomy-plan.md, T3): the last sentence is the
  * whole guidance for it. `own` is a role prompt the user typed for it (normally empty).
  */
-export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null, typedReport = false, kind: SpawnKind = 'build'): string {
+export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null, typedReport = false, kind: SpawnKind = 'build', reviewerRuns = false): string {
   const boss = parentName ?? 'its parent';
   const note =
     kind === 'review'
-      ? reviewerNote(boss)
+      ? reviewerNote(boss, reviewerRuns)
       : kind === 'tests'
         ? testWriterNote(boss)
         : `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
@@ -77,14 +77,43 @@ export function subagentPrompt(own: string, parentName: string | null, terseStyl
   return terse ? `${base}\n\n${terse}` : base;
 }
 
+/** Setting reviewerRuns: the reviewer is told to run the headless page check and the Check command and to quote their output. */
+export const REVIEWER_RUNS_ASK = 'Run `node console-check.mjs index.html` (a headless page check; it prints JSON) and the Check command from the brief, and quote their output in Verified. ';
+
+/** The helper the server writes into the work folder for reviewers (setting reviewerRuns); its first line carries this marker so the server only overwrites its own copy. */
+export const CHECK_HELPER_NAME = 'console-check.mjs';
+export const CHECK_HELPER_MARKER = '// console-check.mjs: agent console helper';
+
+/** The finding the server puts first when a reviewer says PASS without any sign of a run. */
+export const NOTHING_RAN_FINDING = 'nothing was run: PASS requires running the check';
+
+const RUN_MARKER = /"(?:ok|mode)"\s*:|console-check|exit(?:ed)?(?: code| status)?\s*(?:0|zero)\b|tests?\s+pass|all\s+tests?\s+pass/i;
+
+/**
+ * Setting reviewerRuns: a reviewer's report that starts with PASS must show a run in its Verified section: the helper's JSON, the Check
+ * command text, "exit 0" or "tests pass". Otherwise the first line becomes FIX and a finding is put first. Returns the text unchanged
+ * when it is not a PASS or when a run is shown. `verified` is the report's Verified section (null: there is none).
+ */
+export function rewriteUnrunPass(text: string, verified: string | null, check: string | null): string {
+  const lines = text.split(/\r?\n/);
+  const first = lines.findIndex((l) => l.trim() !== '');
+  if (first === -1 || !/^\W*PASS\b/i.test(lines[first]!)) return text;
+  const v = verified ?? '';
+  const quotesCheck = check !== null && check.trim() !== '' && v.toLowerCase().includes(check.trim().toLowerCase());
+  if (!verifiedIsEmpty(verified) && (RUN_MARKER.test(v) || quotesCheck)) return text;
+  const rest = lines.slice(first + 1).join('\n');
+  return `FIX\nFinding: ${NOTHING_RAN_FINDING}${rest.trim() === '' ? '' : `\n${rest}`}`;
+}
+
 /**
  * The prompt note of a reviewer (spawn kind 'review', setting reviewWorkers; docs/next-steps/cycle2-structures.md row 4, at most 100 words).
  * It gets the rendered brief only, never a builder's transcript; its tools are read-only (launch.ts REVIEW_TOOLS).
  * PASS needs a run: cycle 2 reviewers passed work they had only read.
  */
-export const reviewerNote = (boss: string): string =>
+export const reviewerNote = (boss: string, reviewerRuns = false): string =>
   `You are a reviewer for ${boss}. You cannot edit files. Check the work in the files below against each "Done when" bullet (or the task). ` +
   "PASS is allowed only after you ran something: the Check command, the app's tests, or a headless check of index.html. " +
+  (reviewerRuns ? REVIEWER_RUNS_ASK : '') +
   'Reply with PASS or FIX on the first line, then a Verified line that starts with what you ran ("I did not run it" means FIX with a finding), ' +
   'then at most five findings, each naming the requirement, file:line and what you saw. Skip style. ' +
   'Ask your parent with `request` only when you cannot proceed.';

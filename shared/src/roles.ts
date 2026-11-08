@@ -37,6 +37,7 @@ export const EFFORT_OPTIONS: readonly EffortOption[] = [
   { id: 'max', label: 'max', hint: HIGH_HINT },
 ];
 
-export function effortLabel(level: EffortLevel): string {
+export function effortLabel(level: EffortLevel | null): string {
+  if (level === null) return 'default (medium)';
   return EFFORT_OPTIONS.find((o) => o.id === level)?.label ?? level;
 }

@@ -23,6 +23,9 @@ export const REVIEW_RULE =
 export const TESTS_RULE =
   ' Before the builders, spawn one `kind: "tests"` worker that writes the acceptance script; its Check command becomes the gate.';
 
+/** Behind the `advisorPrompt` option (24 words; only with orchestratorAdvisor 'opus'): ask the advisor for the biggest missed risk. */
+export const ADVISOR_RULE = ' Before your plan and again before `finish`, ask your advisor once for the biggest risk you are missing.';
+
 /** Optional playbook lines, all off by default so a caller that passes nothing gets ORCHESTRATOR_PLAYBOOK unchanged. */
 export interface PlaybookOptions {
   textFirstChecks?: boolean;
@@ -30,6 +33,7 @@ export interface PlaybookOptions {
   ownership?: boolean;
   reviewWorkers?: boolean;
   testWriter?: boolean;
+  advisorPrompt?: boolean;
 }
 
 export const ORCHESTRATOR_PLAYBOOK =
@@ -77,7 +81,8 @@ export function orchestratorPlaybook(options: PlaybookOptions = {}): string {
     (options.teamShapes ? TEAM_SHAPES_RULE : '') +
     (options.ownership ? OWNERSHIP_RULE : '') +
     (options.testWriter ? TESTS_RULE : '') +
-    (options.reviewWorkers ? REVIEW_RULE : '')
+    (options.reviewWorkers ? REVIEW_RULE : '') +
+    (options.advisorPrompt ? ADVISOR_RULE : '')
   );
 }
 

@@ -8,7 +8,8 @@ import type { AgentSummary, EffortLevel, SpawnModel, TimelineEvent, TranscriptIt
 import { BrowserHost, checkApp } from './app-check.js';
 import { DEFAULT_TIMEOUT_MIN } from './args.js';
 import type { ConsoleClient } from './client.js';
-import { ensureRunPackageJson, readWorkFiles, writeSetup } from './files.js';
+import { ensureRunPackageJson, readWorkFiles, seedWork, writeSetup } from './files.js';
+import { FIXTURES_DIR } from './fixtures-dir.js';
 import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
 import { computeRunMetrics } from './metrics.js';
 import { shortModel } from './report.js';
@@ -32,7 +33,8 @@ export interface EvalContext {
   settleMs: number;
   /** ... or when the orchestrator is idle and some subagent is neither finished nor working, for this long. */
   stuckMs: number;
-  effort: EffortLevel;
+  /** null (`--orchestrator-effort none`): no effort is sent for the orchestrator. */
+  effort: EffortLevel | null;
   /** --plain: the server runs bare `claude` agents (CONSOLE_PLAIN_AGENTS); the user answers their questions in chat and the run is scored on app-works, finish-soft, tokens, time and questions. */
   plain?: boolean;
   /** --revisit-delay: minutes the user stays away after the orchestrator finished, before the change request of `revisit` (default 0). */
@@ -101,8 +103,11 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   const peerIds: string[] = [];
 
   try {
+    // The seed (a fixture app / library) goes in first, then the scenario's own files; both before any agent exists.
+    const seedDir = scenario.seed ? path.join(FIXTURES_DIR, scenario.seed) : null;
+    if (seedDir) seedWork(work, seedDir);
     writeSetup(work, scenario.setup?.files);
-    const created = await client.createAgent({ name: runName, role: 'orchestrator', model: job.orchestrator, effort: ctx.effort, mode: 'lean' });
+    const created = await client.createAgent({ name: runName, role: 'orchestrator', model: job.orchestrator, ...(ctx.effort ? { effort: ctx.effort } : {}), mode: 'lean' });
     orchId = created.config.id;
     client.agents.set(orchId, created);
     const withCwd = await client.setCwd(orchId, work);
@@ -138,7 +143,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       { resolve: (id, body) => client.resolveInbox(id, body), send: (id, text) => client.send(id, text) },
       { primaryId: orchId, inScope: (id) => scopeIds().has(id) },
     );
-    const setupNames = Object.keys(scenario.setup?.files ?? {}).map((n) => n.split('/')[0] as string);
+    const setupNames = [...(seedDir ? fs.readdirSync(seedDir) : []), ...Object.keys(scenario.setup?.files ?? {}).map((n) => n.split('/')[0] as string)];
 
     ctx.log(`${label}: started`);
     const t0 = Date.now();
@@ -278,6 +283,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     const finalAnswer = finalText(transcripts[orchId] ?? []);
     let outcome: OutcomeCheck;
     const runCheck = (): Promise<OutcomeCheck> => {
+      if (scenario.workCheck) return Promise.resolve(scenario.workCheck(work, seedDir));
       if (scenario.kind === 'answer') return Promise.resolve(checkAnswer(finalAnswer, scenario.answer as RegExp));
       if (scenario.kind === 'files') return Promise.resolve({ ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] });
       return checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'), { minWords: scenario.minWords });

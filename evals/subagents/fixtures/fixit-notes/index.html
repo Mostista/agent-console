@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shared notes</title><link rel="stylesheet" href="styles.css"></head>
+<body>
+  <h1>Notes</h1>
+  <div id="add-form">
+    <input id="title" placeholder="Note title">
+    <input id="tags" placeholder="Tags (comma separated)">
+    <button id="add" type="button">Add</button>
+  </div>
+  <div>
+    <input id="filter" placeholder="Filter by tag">
+    <button id="export" type="button">Export CSV</button>
+    <input id="import" type="file" accept=".csv">
+  </div>
+  <ul id="notes"></ul>
+  <script src="app.js"></script>
+</body>
+</html>

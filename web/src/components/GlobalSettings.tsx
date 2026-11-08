@@ -5,15 +5,18 @@ import {
   GATE_COMMAND_MAX,
   WORKER_MAX_TURNS_MAX,
   WORKER_MAX_TURNS_MIN,
+  type EvaluatorMode,
   type GateMode,
   type MessagePolicy,
   type NotificationSettings,
   type OrchestratorAdvisor,
   type OrchestratorEffort,
+  type OrchestratorModel,
   type OrchestratorTools,
   type OwnershipMode,
   type PermissionMode,
   type WorkerCacheTtl,
+  type WorkerEffort,
 } from '@console/shared';
 import { clampEvery, MILESTONE_EVERY_MAX, MILESTONE_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
 import { playChime, sendTest, useNotificationPermission, type PermissionState } from '../lib/notificationsRuntime';
@@ -250,6 +253,7 @@ function AgentsSection() {
   const workspaceDir = useStore((s) => s.settings?.workspaceDir ?? '');
   const maxConcurrent = useStore((s) => s.settings?.maxConcurrentAgents);
   const updateSettings = useStore((s) => s.updateSettings);
+  const orchestratorModel = useStore((s) => s.settings?.orchestratorModel ?? 'claude-opus-5-5');
 
   const [maxText, setMaxText] = useState(maxConcurrent === undefined ? '' : String(maxConcurrent));
   const editingMax = useRef(false);
@@ -277,6 +281,9 @@ function AgentsSection() {
           options={MESSAGE_POLICY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
           onChange={(value) => void updateSettings({ messagePolicy: value })}
         />
+      </Row>
+      <Row label="Orchestrator model" hint="Model for new orchestrators; an agent's own model setting wins." stack>
+        <Segmented full label="Orchestrator model" value={orchestratorModel} options={ORCHESTRATOR_MODEL_OPTIONS} onChange={(value) => void updateSettings({ orchestratorModel: value })} />
       </Row>
       <Row label="Workspace folder" hint="Where agents work, unless one has a folder of its own." stack>
         <div className="gs-folder">
@@ -315,12 +322,13 @@ function AgentsSection() {
 
 // ---------- Team ----------
 
-const TEAM_TOGGLES: ReadonlyArray<{ key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'stallRule' | 'claimGuard' | 'teamShapes'; label: string; hint?: string; on?: boolean }> = [
+const TEAM_TOGGLES: ReadonlyArray<{ key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits'; label: string; hint?: string; on?: boolean }> = [
   { key: 'teamActions', label: 'Orchestrators may retire their workers' },
   { key: 'autoRevive', label: 'Messaging a retired worker revives it' },
   { key: 'rosterReminders', label: 'Roster reminders', hint: 'A one-line roster after each worker report and a nudge when the whole team is idle.' },
   { key: 'stallRule', label: 'Stall rule', hint: 'Two orchestrator turns with no board, file or worker change get one nudge.' },
   { key: 'claimGuard', label: 'Claim guard', hint: 'An orchestrator saying it is done while a worker is still working gets one nudge.' },
+  { key: 'finishWaits', label: 'Finish waits for workers', hint: "A finish while own workers are running answers 'waiting' instead of an error." },
   { key: 'teamShapes', label: 'Team shapes', hint: 'The team tool can return the three team shapes, and the playbook points to them.', on: false },
 ];
 
@@ -358,6 +366,15 @@ const EFFORT_OPTIONS: ReadonlyArray<{ value: OrchestratorEffort; label: string }
 const ADVISOR_OPTIONS: ReadonlyArray<{ value: OrchestratorAdvisor; label: string }> = [
   { value: 'off', label: 'Off' },
   { value: 'opus', label: 'Opus' },
+];
+const WORKER_EFFORT_OPTIONS: ReadonlyArray<{ value: WorkerEffort; label: string }> = EFFORT_OPTIONS;
+const ORCHESTRATOR_MODEL_OPTIONS: ReadonlyArray<{ value: OrchestratorModel; label: string }> = [
+  { value: 'claude-opus-5-5', label: 'Opus 5.5' },
+  { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+];
+const EVALUATOR_OPTIONS: ReadonlyArray<{ value: EvaluatorMode; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'firstFinish', label: 'First finish' },
 ];
 const GATE_OPTIONS: ReadonlyArray<{ value: GateMode; label: string }> = [
   { value: 'off', label: 'Off' },
@@ -446,6 +463,12 @@ function TokenSaversSection() {
       </Row>
       <Row label="Orchestrator advisor" hint="A Sonnet orchestrator may consult Opus, if the CLI offers it in headless runs." stack>
         <Segmented full label="Orchestrator advisor" value={settings?.orchestratorAdvisor ?? 'off'} options={ADVISOR_OPTIONS} onChange={(value) => void updateSettings({ orchestratorAdvisor: value })} />
+      </Row>
+      <Row label="Ask the advisor" hint="With the advisor on, the playbook asks for one advisor call before the plan and one before finish.">
+        <Toggle checked={settings?.advisorPrompt ?? false} label="Ask the advisor" disabled={loading} onChange={(next) => void updateSettings({ advisorPrompt: next })} />
+      </Row>
+      <Row label="Worker effort" hint="Thinking effort for workers whose config has none." stack>
+        <Segmented full label="Worker effort" value={settings?.workerEffort ?? 'default'} options={WORKER_EFFORT_OPTIONS} onChange={(value) => void updateSettings({ workerEffort: value })} />
       </Row>
       <Row label="Automatic board" hint="Spawning with items sets owner and doing, finish closes them, and the orchestrator skips solo board turns.">
         <Toggle checked={settings?.boardAuto ?? true} label="Automatic board" disabled={loading} onChange={(next) => void updateSettings({ boardAuto: next })} />
@@ -546,6 +569,12 @@ function QualityGatesSection() {
       </Row>
       <Row label="Review workers" hint="Orchestrators may spawn a read-only reviewer that answers PASS or FIX with up to five findings.">
         <Toggle checked={settings?.reviewWorkers ?? false} label="Review workers" disabled={loading} onChange={(next) => void updateSettings({ reviewWorkers: next })} />
+      </Row>
+      <Row label="Reviewers must run" hint="A reviewer gets the check command and a headless page check; PASS without a run becomes FIX.">
+        <Toggle checked={settings?.reviewerRuns ?? true} label="Reviewers must run" disabled={loading} onChange={(next) => void updateSettings({ reviewerRuns: next })} />
+      </Row>
+      <Row label="Evaluator" hint="On the first finish a fresh read-only Sonnet process checks the brief against the files; misses refuse that finish once." stack>
+        <Segmented full label="Evaluator" value={settings?.evaluator ?? 'off'} options={EVALUATOR_OPTIONS} onChange={(value) => void updateSettings({ evaluator: value })} />
       </Row>
       <Row label="Test writer" hint="Orchestrators may spawn a worker that writes an acceptance script from the brief and contract alone.">
         <Toggle checked={settings?.testWriter ?? false} label="Test writer" disabled={loading} onChange={(next) => void updateSettings({ testWriter: next })} />

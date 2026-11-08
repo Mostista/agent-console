@@ -120,13 +120,19 @@ export function isSlipResult(result: ToolResultItem | undefined): boolean {
  * The `finish` calls of an orchestrator split by outcome. Slips (malformed tool input that never reached the console) are set apart:
  * they are neither `accepted` nor `refused`, and `attempts` (accepted + refused) leaves them out.
  */
-export function finishOutcomes(items: readonly TranscriptItem[]): { attempts: ToolCallItem[]; accepted: ToolCallItem[]; refused: ToolCallItem[]; slips: ToolCallItem[] } {
+export function finishOutcomes(items: readonly TranscriptItem[]): { attempts: ToolCallItem[]; accepted: ToolCallItem[]; refused: ToolCallItem[]; slips: ToolCallItem[]; waits: ToolCallItem[] } {
   const all = toolCalls(items).filter((c) => isTool(c, 'finish'));
   const slips = all.filter((c) => isSlipResult(resultOf(items, c.toolUseId)));
-  const attempts = all.filter((c) => !slips.includes(c));
+  // `finishWaits` (cycle 3): a `finish` with the agent's own workers still running is answered "waiting: N workers running; ..." and is not an error: a wait, not an attempt.
+  const waits = all.filter((c) => !slips.includes(c) && isFinishWait(resultOf(items, c.toolUseId)));
+  const attempts = all.filter((c) => !slips.includes(c) && !waits.includes(c));
   const refused = attempts.filter((c) => isRefused(resultOf(items, c.toolUseId), FINISH_ACCEPTED));
-  return { attempts, accepted: attempts.filter((c) => !refused.includes(c)), refused, slips };
+  return { attempts, accepted: attempts.filter((c) => !refused.includes(c)), refused, slips, waits };
 }
+
+/** The reply a `finish` gets while its own workers are running and `finishWaits` is on: `waiting: 2 workers running; finish again when they report`. */
+export const FINISH_WAIT = /^waiting:\s/i;
+export const isFinishWait = (result: ToolResultItem | undefined): boolean => result !== undefined && FINISH_WAIT.test(result.preview.trim());
 
 /** Open milestones the accepted `finish` calls closed on the agent's behalf (the sum of the `Marked N` prefixes). */
 export function finishClosedMilestones(items: readonly TranscriptItem[]): number {

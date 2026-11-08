@@ -12,7 +12,10 @@ import {
   GATE_COMMAND_MAX,
   GATE_MODES,
   ORCHESTRATOR_ADVISORS,
+  EVALUATOR_MODES,
   ORCHESTRATOR_CACHE_TTLS,
+  ORCHESTRATOR_MODELS,
+  WORKER_EFFORTS,
   ORCHESTRATOR_EFFORTS,
   ORCHESTRATOR_TOOLS,
   OWNERSHIP_MODES,
@@ -76,9 +79,12 @@ import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
 import type { WorkerTurn } from '../console/nudges.js';
 import type { AgentLite } from '../console/service.js';
+import { buildEvaluatorPrompt, listWorkFiles, runEvaluator, type EvaluatorOutcome } from '../console/evaluator.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, handoffContinuationText, pickHandoffNote, shouldAskHandoff, type HandoffCheck } from './handoff.js';
 import {
+  CHECK_HELPER_MARKER,
+  CHECK_HELPER_NAME,
   endedAtTurnLimit,
   formatFailureMessage,
   formatResultMessage,
@@ -175,6 +181,14 @@ export interface ManagerOptions {
   cavemanPrompt?: string;
   /** Full path of rtk.exe found at startup (resolveRtkExe), or null. The rtk hook is written only when this is set and tokenTools.rtk is on. */
   rtkPath?: string | null;
+  /**
+   * The CLI the one-shot evaluator (setting evaluator) runs, when it is not claudeExe: tests point it at a fake. Env CONSOLE_EVALUATOR_EXE does the same.
+   * `evaluatorExePrefixArgs` go before its flags (default: none; with no evaluatorExe the evaluator uses claudeExe and exePrefixArgs).
+   */
+  evaluatorExe?: string;
+  evaluatorExePrefixArgs?: readonly string[];
+  /** Evaluator timeout in ms (default 120 s); tests shorten it. */
+  evaluatorTimeoutMs?: number;
   /** Valid sprite ids (assets/sprites.json). */
   sprites: readonly string[];
   broadcast: (message: ServerMessage) => void;
@@ -286,6 +300,8 @@ export class AgentManager {
   private readonly workerOwns = new Map<string, string[]>();
   /** The `kind` of each worker spawned as a reviewer or test writer (absent: a builder); in memory only, like workerTurnCaps. */
   private readonly workerKinds = new Map<string, SpawnKind>();
+  /** What the evaluator said about each orchestrator's first `finish` (setting evaluator); in memory, and also in data/agents/<id>/evaluator.json and as a timeline line. */
+  private readonly evaluatorResults = new Map<string, EvaluatorOutcome & { at: string }>();
   private rtkMissingLogged = false;
   /** Streamed deltas leave in batches per agent (one /ws frame per ~40 ms, not per delta). */
   private readonly deltas = new DeltaBatcher((agentId, deltas) => this.opts.broadcast({ type: 'transcript.deltas', agentId, deltas }));
@@ -428,6 +444,12 @@ export class AgentManager {
       stallRule: this.storedFlag('stallRule'),
       claimGuard: this.storedFlag('claimGuard'),
       teamShapes: this.storedOff('teamShapes'),
+      orchestratorModel: ORCHESTRATOR_MODELS.find((t) => t === this.store.getSetting('orchestratorModel')) ?? 'claude-opus-5-5',
+      finishWaits: this.storedFlag('finishWaits'),
+      reviewerRuns: this.storedFlag('reviewerRuns'),
+      evaluator: EVALUATOR_MODES.find((t) => t === this.store.getSetting('evaluator')) ?? 'off',
+      advisorPrompt: this.storedOff('advisorPrompt'),
+      workerEffort: WORKER_EFFORTS.find((t) => t === this.store.getSetting('workerEffort')) ?? 'default',
     };
   }
 
@@ -459,7 +481,7 @@ export class AgentManager {
   }
 
   /** The brief, gate and board switches (ConsoleAgents). */
-  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes'> {
+  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator'> {
     const s = this.getSettings();
     return {
       briefSchema: s.briefSchema,
@@ -472,6 +494,9 @@ export class AgentManager {
       stallRule: s.stallRule,
       claimGuard: s.claimGuard,
       teamShapes: s.teamShapes,
+      finishWaits: s.finishWaits,
+      reviewerRuns: s.reviewerRuns,
+      evaluator: s.evaluator,
     };
   }
 
@@ -487,7 +512,7 @@ export class AgentManager {
   }
 
   /** An on/off setting that is on until the user switches it off. */
-  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'boardAuto' | 'textFirstChecks' | 'briefSchema' | 'stallRule' | 'claimGuard'): boolean {
+  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'boardAuto' | 'textFirstChecks' | 'briefSchema' | 'stallRule' | 'claimGuard' | 'finishWaits' | 'reviewerRuns'): boolean {
     return this.store.getSetting(key) !== 'false';
   }
 
@@ -685,8 +710,9 @@ export class AgentManager {
       name: req.name.trim(),
       role,
       customRole: role === 'none' ? (req.customRole ?? null) : null,
-      model: req.model ?? defaults.model,
-      effort: req.effort ?? 'medium',
+      // A new orchestrator starts on the setting orchestratorModel; an explicit model always wins, existing agents are untouched.
+      model: req.model ?? (role === 'orchestrator' ? this.getSettings().orchestratorModel : defaults.model),
+      effort: req.effort ?? null, // null: the launcher resolves it (setting orchestratorEffort / workerEffort, else medium)
       fallbackModel: req.fallbackModel ?? null,
       fastMode: req.fastMode ?? false,
       mode: req.mode ?? 'lean',
@@ -875,7 +901,7 @@ export class AgentManager {
       role: 'worker',
       customRole: null,
       model: modelId,
-      effort: input.model === 'haiku' ? 'low' : 'medium',
+      effort: input.model === 'haiku' ? 'low' : null, // a Haiku worker stays at low; others follow workerEffort, else medium
       fallbackModel: null,
       fastMode: false,
       mode: 'lean',
@@ -1181,7 +1207,7 @@ export class AgentManager {
       role: c.role,
       customRole: c.customRole,
       model: c.model,
-      effort: c.effort,
+      effort: c.effort ?? undefined,
       fallbackModel: c.fallbackModel,
       fastMode: c.fastMode,
       mode: c.mode,
@@ -1590,6 +1616,7 @@ export class AgentManager {
       workerCacheTtl: s.workerCacheTtl,
       orchestratorCacheTtl: s.orchestratorCacheTtl,
       orchestratorEffort: s.orchestratorEffort,
+      workerEffort: s.workerEffort,
       maxTurns: worker ? (this.workerTurnCaps.get(rt.config.id) ?? s.workerMaxTurns) : 0,
       ...(worker && this.workerKinds.get(rt.config.id) === 'review' ? { toolProfile: 'readonly' as const } : {}),
       ...(worker && s.ownership !== 'off' && this.workerOwns.has(rt.config.id) ? { owns: { mode: s.ownership, paths: this.workerOwns.get(rt.config.id)! } } : {}),
@@ -1613,7 +1640,7 @@ export class AgentManager {
       // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
       const terse = this.getSettings().tokenTools.caveman ? this.opts.cavemanPrompt : undefined;
-      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build');
+      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build', this.getSettings().reviewerRuns);
     }
     const s = this.getSettings();
     const role = effectiveRolePrompt(rt.config, {
@@ -1622,6 +1649,7 @@ export class AgentManager {
       ownership: s.ownership !== 'off',
       reviewWorkers: s.reviewWorkers,
       testWriter: s.testWriter,
+      advisorPrompt: s.orchestratorAdvisor === 'opus' && s.advisorPrompt,
     });
     if (!this.opts.mcpServer) return role;
     const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
@@ -2284,6 +2312,77 @@ ${roster}`;
 
   private emitUsage(): void {
     this.opts.broadcast({ type: 'usage.updated', usage: this.usage() });
+  }
+
+  /**
+   * ConsoleAgents (setting reviewerRuns): writes server/hooks/console-check.mjs into the agent's work folder, with the console repo's root filled in
+   * so the helper can find Playwright there. Idempotent: an identical copy is left alone, an older copy of ours (first line carries the marker) is
+   * overwritten, any other file of that name is not touched (returns false).
+   */
+  installCheckHelper(id: string): boolean {
+    const dir = this.workingDir(id);
+    const src = path.join(path.dirname(this.opts.readGuardHook), CHECK_HELPER_NAME);
+    const repoRoot = path.resolve(path.dirname(this.opts.readGuardHook), '..', '..');
+    const text = fs.readFileSync(src, 'utf8').replace('const REPO_ROOT = null;', `const REPO_ROOT = ${JSON.stringify(repoRoot)};`);
+    const dest = path.join(dir, CHECK_HELPER_NAME);
+    if (fs.existsSync(dest)) {
+      const current = fs.readFileSync(dest, 'utf8');
+      if (current === text) return true;
+      if (current.split(/\r?\n/, 1)[0]?.trim() !== CHECK_HELPER_MARKER) return false;
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(dest, text);
+    return true;
+  }
+
+  /** The user's original request: the agent's first user message that is not a console or worker message. Empty when there is none. */
+  private originalRequest(id: string): string {
+    for (const item of this.store.listTranscript(id, 0, 200)) {
+      if (item.kind === 'user_message' && item.text.trim() !== '' && !/^\s*\[(console|result from)/i.test(item.text)) return item.text;
+    }
+    return '';
+  }
+
+  /** What the evaluator (setting evaluator) said about this agent's first `finish`, or undefined. */
+  evaluatorResult(id: string): (EvaluatorOutcome & { at: string }) | undefined {
+    return this.evaluatorResults.get(id);
+  }
+
+  /**
+   * ConsoleAgents (setting evaluator = 'firstFinish'): runs the one-shot evaluator process in the agent's work folder and records the verdict:
+   * in memory (evaluatorResult), in data/agents/<id>/evaluator.json, in the server log and as a timeline line "Evaluator: fail, 2 misses, $0.042, 41s".
+   * Never rejects.
+   */
+  async runEvaluator(id: string, input: { outcome: string; decisions: string[]; board: Board | null; gateOutput: string | null }): Promise<EvaluatorOutcome | null> {
+    try {
+      const cwd = this.workingDir(id);
+      const prompt = buildEvaluatorPrompt({ request: this.originalRequest(id), board: input.board, decisions: input.decisions, outcome: input.outcome, files: listWorkFiles(cwd), gateOutput: input.gateOutput });
+      const exe = this.opts.evaluatorExe ?? process.env.CONSOLE_EVALUATOR_EXE;
+      const outcome = await runEvaluator(
+        prompt,
+        exe
+          ? { exe, exePrefixArgs: this.opts.evaluatorExePrefixArgs, cwd, timeoutMs: this.opts.evaluatorTimeoutMs }
+          : { exe: this.opts.claudeExe, exePrefixArgs: this.opts.exePrefixArgs, cwd, timeoutMs: this.opts.evaluatorTimeoutMs },
+        this.now,
+      );
+      const record = { ...outcome, at: this.iso() };
+      this.evaluatorResults.set(id, record);
+      const name = this.runtimes.get(id)?.config.name ?? id;
+      const line = `Evaluator: ${outcome.verdict}, ${outcome.misses.length} miss${outcome.misses.length === 1 ? '' : 'es'}, $${outcome.costUsd.toFixed(3)}, ${Math.round(outcome.durationMs / 1000)}s${outcome.status === 'ok' ? '' : ` (${outcome.status})`}`;
+      this.log(`[${name}] ${line}${outcome.misses.length > 0 ? `: ${outcome.misses.map((m) => m.requirement).join('; ')}` : ''}`);
+      this.journal.event(id, 'request', line);
+      try {
+        const dir = path.join(this.opts.dataDir, 'agents', id);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'evaluator.json'), JSON.stringify(record, null, 2));
+      } catch (err) {
+        this.log(`could not write evaluator.json: ${errText(err)}`);
+      }
+      return outcome;
+    } catch (err) {
+      this.log(`evaluator failed for ${id}: ${errText(err)}`);
+      return null;
+    }
   }
 
   /** The folder the agent works in: its own working folder, else the shared workspace. Throws 404 for an unknown agent. */

@@ -26,6 +26,16 @@ export function writeSetup(dir: string, files: Record<string, string> | undefine
   }
 }
 
+/**
+ * Copies a seed folder (a fixture app or library, `evals/subagents/fixtures/<name>`) into the work folder before the prompt is sent.
+ * Bytes are copied as they are (the `bugfix` check hashes them). Throws when the seed folder does not exist.
+ */
+export function seedWork(dir: string, seedDir: string): void {
+  if (!fs.existsSync(seedDir) || !fs.statSync(seedDir).isDirectory()) throw new Error(`the seed folder ${seedDir} does not exist`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.cpSync(seedDir, dir, { recursive: true, force: true });
+}
+
 /** Every file under `dir`: relative path with forward slashes to its text ('' for binary or very large files). */
 export function readWorkFiles(dir: string): Record<string, string> {
   const out: Record<string, string> = {};

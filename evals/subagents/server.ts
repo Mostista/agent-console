@@ -23,6 +23,13 @@ export interface ServerOptions {
   variantFile?: string;
   /** Sets CONSOLE_PLAIN_AGENTS=1: every agent is a bare claude process (no console MCP, no protocol note, no chat-question cards). */
   plain?: boolean;
+  /**
+   * A scratch folder for the round (inside the run folder): becomes TMP / TEMP / TMPDIR of the server and so of every agent it starts (the server
+   * hands its own environment on; there is no per-agent hook). Two rounds never share /tmp/nt again. Runs of ONE round with --concurrency > 1 still share it.
+   */
+  scratchDir?: string;
+  /** A free port for apps the agents serve themselves (EVAL_APP_PORT in their environment; the scenarios check apps over file://, so none needs one today). */
+  appPort?: number;
 }
 
 export interface ServerHandle {
@@ -82,7 +89,7 @@ function killTree(child: ChildProcess): Promise<void> {
 }
 
 /** The environment of the isolated server: ports, data dir, and the two eval-only switches (protocol variant, plain agents) set or cleared. */
-export function serverEnv(opts: Pick<ServerOptions, 'dataDir' | 'port' | 'webPort' | 'variantFile' | 'plain'>, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function serverEnv(opts: Pick<ServerOptions, 'dataDir' | 'port' | 'webPort' | 'variantFile' | 'plain' | 'scratchDir' | 'appPort'>, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...base,
     CONSOLE_PORT: String(opts.port),
@@ -94,12 +101,20 @@ export function serverEnv(opts: Pick<ServerOptions, 'dataDir' | 'port' | 'webPor
   else delete env.CONSOLE_PLAIN_AGENTS;
   if (opts.variantFile) env.CONSOLE_PROTOCOL_VARIANT_FILE = path.resolve(opts.variantFile);
   else delete env.CONSOLE_PROTOCOL_VARIANT_FILE;
+  if (opts.scratchDir) {
+    const scratch = path.resolve(opts.scratchDir);
+    env.TMP = scratch;
+    env.TEMP = scratch;
+    env.TMPDIR = scratch;
+  }
+  if (opts.appPort !== undefined) env.EVAL_APP_PORT = String(opts.appPort);
   return env;
 }
 
 export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
   assertIsolated(opts);
   fs.mkdirSync(opts.dataDir, { recursive: true });
+  if (opts.scratchDir) fs.mkdirSync(opts.scratchDir, { recursive: true });
   fs.mkdirSync(path.dirname(opts.logFile), { recursive: true });
   const entry = opts.fake ? path.join(REPO_ROOT, 'evals', 'subagents', 'fake-server.ts') : path.join(REPO_ROOT, 'server', 'src', 'index.ts');
   const env = serverEnv(opts);

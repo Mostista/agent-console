@@ -27,7 +27,8 @@ export interface AgentConfig {
   customRole: string | null;
   /** Explicit model id, e.g. "claude-haiku-5-5". Never an alias. */
   model: string;
-  effort: EffortLevel;
+  /** Null: the agent has no effort of its own; the launcher uses the setting orchestratorEffort / workerEffort, else medium. */
+  effort: EffortLevel | null;
   /** Passed as --fallback-model: tried when the model is overloaded or unavailable. Null: none. */
   fallbackModel: string | null;
   /** Fast mode (Opus only). Ignored for models without supportsFastMode. */
