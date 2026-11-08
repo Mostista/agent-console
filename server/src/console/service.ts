@@ -17,6 +17,7 @@ import {
   type ServerMessage,
   type SpawnModel,
   DEFAULT_SPAWN_MODEL,
+  SPAWN_MAX_TURNS_MAX,
   SPAWN_MODELS,
 } from '@console/shared';
 import { formatRoster, formatTeam, neutralizeResultText, type TeamEntry } from '../agent/subagent.js';
@@ -62,7 +63,7 @@ export interface ConsoleAgents {
   /** The agent called `finish`: its turn ends, then it is stopped and moved to the shelf. Throws when it already finished. */
   requestFinish?(id: string, input: { outcome: string; decisions: string[] }): void;
   /** Creates a subagent of `parentId` and sends it its task (docs/subagents-spec.md). Throws an ApiError with a short message when it cannot. */
-  spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel }): AgentSummary;
+  spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number }): AgentSummary;
   /** Names of the agent's workers that are mid-turn (working on the task or a follow-up, or queued for a slot). Idle workers that reported are not listed. */
   runningSubagents?(parentId: string): string[];
   /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
@@ -509,7 +510,7 @@ export class ConsoleService {
    * The `spawn` tool: a top-level agent starts a worker on a full brief and goes on (or ends its turn); the worker's report arrives later and it can be sent follow-ups with `message`. Returns the one line the agent sees.
    * The manager does the work (name, config, first message); its short refusals ("6 subagents are already running") come back as text.
    */
-  spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown }): string {
+  spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown; maxTurns?: unknown }): string {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: subagents cannot spawn';
     const task = str(input.task)?.trim();
@@ -517,10 +518,14 @@ export class ConsoleService {
     const model = input.model === undefined || input.model === null || input.model === '' ? DEFAULT_SPAWN_MODEL : input.model;
     if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(SPAWN_MODELS, model)) return `error: model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`;
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
+    const turns = input.maxTurns;
+    if (turns !== undefined && turns !== null && (typeof turns !== 'number' || !Number.isInteger(turns) || turns < 1 || turns > SPAWN_MAX_TURNS_MAX)) {
+      return `error: maxTurns must be a whole number from 1 to ${SPAWN_MAX_TURNS_MAX}`;
+    }
     const cutOff = this.agents.cutoffRefusal?.();
     if (cutOff) return cutOff;
     try {
-      const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel });
+      const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel, ...(typeof turns === 'number' ? { maxTurns: turns } : {}) });
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
       const roster = this.rosterLine(agentId);
       return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${roster === '' ? '' : `\n${roster}`}`;

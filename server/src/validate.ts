@@ -11,10 +11,21 @@ import type {
   EffortLevel,
   ImageInput,
   PermissionMode,
+  TokenTools,
   UpdateAgentRequest,
   UpdateSettingsRequest,
 } from '@console/shared';
-import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, PICKER_ROLES, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN } from '@console/shared';
+import {
+  MAX_CUSTOM_ROLE,
+  MESSAGE_POLICIES,
+  ORCHESTRATOR_TOOLS,
+  PICKER_ROLES,
+  WEEKLY_CUTOFF_MAX,
+  WEEKLY_CUTOFF_MIN,
+  WORKER_CACHE_TTLS,
+  WORKER_MAX_TURNS_MAX,
+  WORKER_MAX_TURNS_MIN,
+} from '@console/shared';
 import { parseImages } from './agent/input.js';
 import { badRequest } from './errors.js';
 
@@ -219,9 +230,17 @@ export function parseNotifications(value: unknown): NotificationSettings {
 /** The on/off switches of the team features (docs/efficiency-plan.md section 4). */
 const TEAM_SETTING_KEYS = ['teamActions', 'autoRevive', 'rosterReminders'] as const;
 
+/** tokenTools must name both switches, so a PATCH replaces the whole object. */
+function parseTokenTools(value: unknown): TokenTools {
+  const b = asBody(value);
+  rejectUnknown(b, ['caveman', 'rtk']);
+  for (const k of ['caveman', 'rtk'] as const) if (typeof b[k] !== 'boolean') throw badRequest(`tokenTools.${k} must be true or false`);
+  return { caveman: b.caveman as boolean, rtk: b.rtk as boolean };
+}
+
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', ...TEAM_SETTING_KEYS]);
+  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'orchestratorTools', 'workerCacheTtl', 'workerMaxTurns', 'tokenTools', ...TEAM_SETTING_KEYS]);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
   if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
@@ -245,6 +264,16 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
     if (typeof v !== 'boolean') throw badRequest(`${key} must be true or false`);
     out[key] = v;
   }
+  if (b.orchestratorTools !== undefined) out.orchestratorTools = oneOf('orchestratorTools', b.orchestratorTools, ORCHESTRATOR_TOOLS);
+  if (b.workerCacheTtl !== undefined) out.workerCacheTtl = oneOf('workerCacheTtl', b.workerCacheTtl, WORKER_CACHE_TTLS);
+  if (b.workerMaxTurns !== undefined) {
+    const n = b.workerMaxTurns;
+    if (typeof n !== 'number' || !Number.isInteger(n) || (n !== 0 && (n < WORKER_MAX_TURNS_MIN || n > WORKER_MAX_TURNS_MAX))) {
+      throw badRequest(`workerMaxTurns must be 0 (off) or an integer from ${WORKER_MAX_TURNS_MIN} to ${WORKER_MAX_TURNS_MAX}`);
+    }
+    out.workerMaxTurns = n;
+  }
+  if (b.tokenTools !== undefined) out.tokenTools = parseTokenTools(b.tokenTools);
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;
 }

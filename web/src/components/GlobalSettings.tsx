@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { MessagePolicy, NotificationSettings, PermissionMode } from '@console/shared';
+import { WORKER_MAX_TURNS_MAX, WORKER_MAX_TURNS_MIN, type MessagePolicy, type NotificationSettings, type OrchestratorTools, type PermissionMode, type WorkerCacheTtl } from '@console/shared';
 import { clampEvery, MILESTONE_EVERY_MAX, MILESTONE_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
 import { playChime, sendTest, useNotificationPermission, type PermissionState } from '../lib/notificationsRuntime';
 import { allPermissionOptions } from '../lib/models';
@@ -320,6 +320,89 @@ function TeamSection() {
   );
 }
 
+// ---------- Token savers ----------
+
+const ORCHESTRATOR_TOOL_OPTIONS: ReadonlyArray<{ value: OrchestratorTools; label: string }> = [
+  { value: 'full', label: 'Full' },
+  { value: 'coordinator', label: 'Coordinator' },
+];
+const CACHE_TTL_OPTIONS: ReadonlyArray<{ value: WorkerCacheTtl; label: string }> = [
+  { value: '1h', label: '1 hour' },
+  { value: '5m', label: '5 minutes' },
+];
+
+/** 0 stays 0 (off); 1-4 round up to the minimum; above the maximum clamps. */
+export function clampTurnLimit(n: number): number {
+  const v = Math.round(n);
+  if (v <= 0) return 0;
+  return Math.min(WORKER_MAX_TURNS_MAX, Math.max(WORKER_MAX_TURNS_MIN, v));
+}
+
+function TokenSaversSection() {
+  const settings = useStore((s) => s.settings);
+  const updateSettings = useStore((s) => s.updateSettings);
+  const turnLimit = settings?.workerMaxTurns;
+  const [turnText, setTurnText] = useState(turnLimit === undefined ? '' : String(turnLimit));
+  const editingTurns = useRef(false);
+  useEffect(() => {
+    if (!editingTurns.current) setTurnText(turnLimit === undefined ? '' : String(turnLimit));
+  }, [turnLimit]);
+  const commitTurns = () => {
+    editingTurns.current = false;
+    if (turnText.trim() === '' || !Number.isFinite(Number(turnText))) {
+      setTurnText(turnLimit === undefined ? '' : String(turnLimit));
+      return;
+    }
+    const n = clampTurnLimit(Number(turnText));
+    setTurnText(String(n));
+    if (n !== turnLimit) void updateSettings({ workerMaxTurns: n });
+  };
+
+  const tools = settings?.tokenTools ?? { caveman: false, rtk: false };
+  const rtkMissing = settings?.tokenToolsStatus?.rtk === 'missing';
+  const loading = settings === null;
+  return (
+    <Section title="Token savers">
+      <Row label="Orchestrator tools" hint="Coordinator: Read, Glob, Grep, Bash only; the orchestrator plans and checks, workers write." stack>
+        <Segmented
+          full
+          label="Orchestrator tools"
+          value={settings?.orchestratorTools ?? 'full'}
+          options={ORCHESTRATOR_TOOL_OPTIONS}
+          onChange={(value) => void updateSettings({ orchestratorTools: value })}
+        />
+      </Row>
+      <Row label="Worker cache TTL" hint="5m is cheaper per request for workers that keep calling tools." stack>
+        <Segmented full label="Worker cache TTL" value={settings?.workerCacheTtl ?? '1h'} options={CACHE_TTL_OPTIONS} onChange={(value) => void updateSettings({ workerCacheTtl: value })} />
+      </Row>
+      <Row label="Worker turn limit" htmlFor="gs-turns" hint={`0 is off. Otherwise ${WORKER_MAX_TURNS_MIN} to ${WORKER_MAX_TURNS_MAX} turns per task; the report says when a worker stopped at it.`}>
+        <input
+          id="gs-turns"
+          className="txt num"
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={WORKER_MAX_TURNS_MAX}
+          value={turnText}
+          disabled={loading}
+          onFocus={() => {
+            editingTurns.current = true;
+          }}
+          onChange={(e) => setTurnText(e.target.value)}
+          onBlur={commitTurns}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        />
+      </Row>
+      <Row label="Caveman terse style for workers" hint="Workers answer in short sentences. Applies to workers started or restarted afterwards.">
+        <Toggle checked={tools.caveman} label="Caveman terse style for workers" disabled={loading} onChange={(next) => void updateSettings({ tokenTools: { ...tools, caveman: next } })} />
+      </Row>
+      <Row label="rtk Bash filter" hint={rtkMissing ? 'rtk.exe not found. Install rtk or set RTK_PATH, then restart the console.' : 'Shortens Bash output before agents read it.'}>
+        <Toggle checked={tools.rtk} label="rtk Bash filter" disabled={loading} onChange={(next) => void updateSettings({ tokenTools: { ...tools, rtk: next } })} />
+      </Row>
+    </Section>
+  );
+}
+
 // ---------- Permissions ----------
 
 function PermissionsSection() {
@@ -358,6 +441,7 @@ export function GlobalSettings() {
           <NotificationsSection />
           <AgentsSection />
           <TeamSection />
+          <TokenSaversSection />
           <PermissionsSection />
         </div>
       </div>

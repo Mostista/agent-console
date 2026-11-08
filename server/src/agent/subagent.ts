@@ -54,15 +54,33 @@ export function pickSubagentSprite(all: readonly string[], parentSprite: string,
  * console protocol note, because a worker's only console tool is `request` (docs/autonomy-plan.md, T3): the last sentence is the
  * whole guidance for it. `own` is a role prompt the user typed for it (normally empty).
  */
-export function subagentPrompt(own: string, parentName: string | null): string {
+export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null): string {
   const boss = parentName ?? 'its parent';
   const note =
     `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
     'Then reply with a report: what you did, how you verified it, what is left or uncertain. ' +
     `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task. ` +
     'Ask your parent with `request` only when you cannot proceed.';
-  return own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
+  const base = own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
+  // The caveman text (setting tokenTools.caveman) is the last paragraph. Workers only: the orchestrator's prompt never goes through here.
+  const terse = terseStyle?.trim();
+  return terse ? `${base}\n\n${terse}` : base;
 }
+
+/** The CLI's result subtype when --max-turns ended the turn. */
+const MAX_TURNS_SUBTYPE = 'error_max_turns';
+
+/**
+ * True when the CLI ended a turn because of --max-turns. The signal is the result event's subtype "error_max_turns"
+ * (docs/research/handoff.md lists it among the error subtypes); terminal_reason is also checked for "max_turns" in case a CLI
+ * version reports it there. stderr is NOT read: no stderr line is known for this, so a cap that shows up only there is not detected.
+ */
+export function endedAtTurnLimit(subtype: string | null | undefined, terminalReason: string | null | undefined): boolean {
+  return subtype === MAX_TURNS_SUBTYPE || /max[_-]?turns/i.test(terminalReason ?? '');
+}
+
+/** Appended to the usage footer of a result message when the worker stopped at its --max-turns cap. */
+export const TURN_LIMIT_NOTE = ' (stopped at the turn limit)';
 
 /** Escapes a forged "[result from" at the start of any line (the console's other prefixes are handled by neutralizeAgentText). */
 export function neutralizeResultText(text: string): string {
@@ -97,9 +115,9 @@ export function formatUsageFooter(name: string, usage: WorkerUsage): string {
 }
 
 /** "[result from <name>]\n<final text>\n(<name>: ...)": what the parent receives when a subagent is done. The footer is left out when `usage` is. */
-export function formatResultMessage(name: string, text: string, usage?: WorkerUsage): string {
+export function formatResultMessage(name: string, text: string, usage?: WorkerUsage, turnLimit = false): string {
   const body = capResult(neutralizeResultText(text));
-  const footer = usage ? `\n${formatUsageFooter(name, usage)}` : '';
+  const footer = usage ? `\n${formatUsageFooter(name, usage)}${turnLimit ? TURN_LIMIT_NOTE : ''}` : turnLimit ? `\n${TURN_LIMIT_NOTE.trim()}` : '';
   return `${RESULT_PREFIX}${name}]\n${body === '' ? '(no output)' : body}${footer}`;
 }
 

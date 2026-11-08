@@ -19,6 +19,8 @@ export const config = {
   readGuardHook: path.join(repoRoot, 'server', 'hooks', 'read-guard-hook.mjs'),
   /** PostToolUse hook that ends an agent's turn right after an accepted `finish` (no closing-line API call). */
   finishStopHook: path.join(repoRoot, 'server', 'hooks', 'finish-stop-hook.mjs'),
+  /** Caveman terse-style text appended to worker prompts when tokenTools.caveman is on. */
+  cavemanPrompt: path.join(repoRoot, 'server', 'prompts', 'caveman.md'),
   spritesFile: path.join(repoRoot, 'assets', 'sprites.json'),
 } as const;
 

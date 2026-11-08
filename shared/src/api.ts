@@ -75,6 +75,25 @@ export type MessagePolicy = 'anyone' | 'team' | 'orchestrator';
 export const MESSAGE_POLICIES: readonly MessagePolicy[] = ['anyone', 'team', 'orchestrator'];
 export const DEFAULT_MESSAGE_POLICY: MessagePolicy = 'anyone';
 
+/** Which tools a top-level orchestrator gets: 'coordinator' is Read, Glob, Grep, Bash only (docs/efficiency-plan.md, decision 6). */
+export type OrchestratorTools = 'full' | 'coordinator';
+export const ORCHESTRATOR_TOOLS: readonly OrchestratorTools[] = ['full', 'coordinator'];
+/** Prompt cache lifetime of spawned workers. */
+export type WorkerCacheTtl = '1h' | '5m';
+export const WORKER_CACHE_TTLS: readonly WorkerCacheTtl[] = ['1h', '5m'];
+/** workerMaxTurns: 0 is off, otherwise MIN..MAX. A single worker may also get its own cap from `spawn` (1..SPAWN_MAX_TURNS_MAX). */
+export const WORKER_MAX_TURNS_MIN = 5;
+export const WORKER_MAX_TURNS_MAX = 500;
+export const SPAWN_MAX_TURNS_MAX = 500;
+
+/** Third-party token savers (docs/token-tools.md). */
+export interface TokenTools {
+  /** Caveman terse-style text appended to worker prompts. */
+  caveman: boolean;
+  /** rtk PreToolUse Bash hook in the per-agent settings file (only when rtk.exe was found). */
+  rtk: boolean;
+}
+
 export interface Settings {
   permissionMode: PermissionMode;
   /** Who agents may message. Unset in the store means 'anyone'. */
@@ -93,6 +112,16 @@ export interface Settings {
   autoRevive: boolean;
   /** The one-line roster after worker reports, spawn replies and finish refusals, and the idle-team nudge. Default on. */
   rosterReminders: boolean;
+  /** Tools of top-level orchestrators. Default 'full'. */
+  orchestratorTools: OrchestratorTools;
+  /** '5m' sets CLAUDE_CODE_PROMPT_CACHE_TTL=5m for spawned workers. Default '1h'. */
+  workerCacheTtl: WorkerCacheTtl;
+  /** `--max-turns` for spawned workers; 0 is off (default). */
+  workerMaxTurns: number;
+  /** Default both off. */
+  tokenTools: TokenTools;
+  /** Read-only: whether rtk.exe was found at startup. Not accepted by PATCH. */
+  tokenToolsStatus?: { rtk: 'ready' | 'missing' };
   /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */
   notifications?: NotificationSettings;
 }

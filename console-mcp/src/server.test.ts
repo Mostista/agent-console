@@ -131,7 +131,9 @@ describe('console-mcp tools', () => {
       'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
     );
     expect(spawn.description).toBe('Start a worker on a full brief.');
-    expect(JSON.stringify(spawn).length).toBeLessThan(500);
+    expect(JSON.stringify(spawn).length).toBeLessThan(520); // was 500 before the optional maxTurns field (about 8 tokens in every orchestrator's context)
+    expect((spawn.inputSchema.properties as Record<string, { type?: string }>).maxTurns!.type).toBe('integer');
+    expect(spawn.inputSchema.required).not.toContain('maxTurns');
     const c = await fakeConsole(() => ({ json: { text: 'Started a. Its result will arrive as a message "[result from a]".' } }));
     closers.push(c.close);
     const client = await connect(c.url);

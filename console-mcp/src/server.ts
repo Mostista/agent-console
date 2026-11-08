@@ -73,6 +73,7 @@ export const TOOLS: Tool[] = [
             'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
         },
         model: { type: 'string', enum: ['haiku', 'sonnet'] },
+        maxTurns: { type: 'integer' },
       },
       required: ['name', 'task'],
     },

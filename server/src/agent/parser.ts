@@ -53,6 +53,10 @@ export interface TurnSummary {
   usage: TurnUsage;
   durationMs: number | null;
   isError: boolean;
+  /** The result event's subtype ("success", "error_max_turns", ...); '' when absent. */
+  subtype: string;
+  /** The result event's terminal_reason; null when absent. */
+  terminalReason: string | null;
   /** The result event's `result` string: the turn's final assistant text, or the error message when `isError`. Empty when absent. */
   resultText: string;
   /** Cumulative figures as reported by this process. */
@@ -527,6 +531,8 @@ export class EventParser {
       usage,
       durationMs: typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
       isError,
+      subtype: str(ev.subtype),
+      terminalReason: typeof ev.terminal_reason === 'string' ? ev.terminal_reason : null,
       resultText,
       cumulative,
       costDeltaUsd: delta.costDeltaUsd,

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { AgentManager, DEFAULT_HANDOFF_THRESHOLD, type McpServerSpec } from './agent/manager.js';
+import { resolveRtkExe } from './agent/launch.js';
 import { config, repoRoot, resolveClaudeExe } from './config.js';
 import { ConsoleService } from './console/service.js';
 import { Hub } from './hub.js';
@@ -58,6 +59,15 @@ function loadSpriteIds(file: string = config.spritesFile): string[] {
   return raw.map((s) => s.id);
 }
 
+/** Read once at startup. A missing file only means the caveman setting has nothing to append. */
+function loadCavemanPrompt(): string {
+  try {
+    return fs.readFileSync(config.cavemanPrompt, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
 export function createRuntime(options: RuntimeOptions): Runtime {
   const store = new Store(options.dbFile ?? path.join(options.dataDir, 'console.db'));
   const hub = new Hub();
@@ -69,6 +79,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     exePrefixArgs: options.exePrefixArgs,
     readGuardHook: config.readGuardHook,
     finishStopHook: options.finishClosingLine ? null : config.finishStopHook,
+    cavemanPrompt: loadCavemanPrompt(),
+    rtkPath: resolveRtkExe(),
     sprites,
     broadcast: (m) => hub.broadcast(m),
     partialMessages: options.partialMessages,

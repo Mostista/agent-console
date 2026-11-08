@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
+// (tool_use + tool_result), "fail" (a turn that ends with is_error), "maxturns" (a turn that ends with an error_max_turns result, as --max-turns does), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
 // The console's handoff ask ("[console] ... handoff_note ..." / "... handoff note ...") takes 300 ms, so a test can save a note before the turn ends.
 // Context: every turn reports about 1.2k + 100 per turn (cache_read grows with the turn count), so a threshold of 1000 is past from the first turn.
 import fs from 'node:fs';
@@ -106,14 +106,15 @@ async function handle(text, content = text) {
     if (text === 'busy') return new Promise(() => {}); // mid-turn for good: a silent worker
   }
 
-  if (text === 'fail') {
+  if (text === 'fail' || text === 'maxturns') {
+    const capped = text === 'maxturns'; // the turn ends at --max-turns: an error_max_turns result with no result text
     tokens += 1104 + ctxBase;
     cost += 0.01;
     out({
       type: 'result',
-      subtype: 'error_during_execution',
+      subtype: capped ? 'error_max_turns' : 'error_during_execution',
       is_error: true,
-      result: 'boom: simulated failure\nsecond line',
+      ...(capped ? {} : { result: 'boom: simulated failure\nsecond line' }),
       num_turns: 1,
       duration_ms: 50,
       session_id: sessionId,

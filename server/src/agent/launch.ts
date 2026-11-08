@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode } from '@console/shared';
 
 /**
@@ -34,6 +36,15 @@ import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode
  * (docs/workers-spec.md; about +250 cached tokens per request).
  */
 export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch';
+
+/**
+ * The tool list of a top-level orchestrator when the setting `orchestratorTools` is 'coordinator' (docs/efficiency-plan.md, decision 6):
+ * it plans and checks, its workers write. No Write, Edit, WebSearch or WebFetch. Only applies in lean and ultra (off mode passes no --tools).
+ */
+export const COORDINATOR_TOOLS = 'Read,Glob,Grep,Bash';
+
+/** The env var that sets the CLI's prompt cache lifetime; `workerCacheTtl: '5m'` sets it for workers only. */
+export const CACHE_TTL_ENV = 'CLAUDE_CODE_PROMPT_CACHE_TTL';
 
 /** The A/B-tested short system prompt used by ultra mode. Placeholder until the real prompt is settled. */
 export const ULTRA_SYSTEM_PROMPT =
@@ -77,6 +88,21 @@ export interface LaunchConfig {
   permissionPromptTool?: string | null;
   /** Tools that never need a permission prompt (--allowedTools), for example the whole console server. */
   allowedTools?: readonly string[];
+  /** Token levers (docs/efficiency-plan.md, decision 6). Omitted: the old behaviour. */
+  levers?: LaunchLevers;
+}
+
+export interface LaunchLevers {
+  /** A spawned worker (config.spawnedBy set). */
+  worker: boolean;
+  /** A top-level agent whose role is orchestrator. */
+  orchestrator: boolean;
+  /** 'coordinator': an orchestrator gets COORDINATOR_TOOLS instead of LEAN_TOOLS. */
+  orchestratorTools?: 'full' | 'coordinator';
+  /** '5m': a worker gets CLAUDE_CODE_PROMPT_CACHE_TTL=5m. */
+  workerCacheTtl?: '1h' | '5m';
+  /** > 0: a worker gets `--max-turns <n>`. */
+  maxTurns?: number;
 }
 
 export interface LaunchGlobals {
@@ -141,7 +167,12 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
   if (config.allowedTools && config.allowedTools.length > 0) args.push('--allowedTools', config.allowedTools.join(','));
   args.push(config.resume ? '--resume' : '--session-id', config.sessionId);
 
-  if (lean) args.push('--tools', LEAN_TOOLS, '--exclude-dynamic-system-prompt-sections');
+  const levers = config.levers;
+  if (lean) {
+    const tools = levers?.orchestrator && levers.orchestratorTools === 'coordinator' ? COORDINATOR_TOOLS : LEAN_TOOLS;
+    args.push('--tools', tools, '--exclude-dynamic-system-prompt-sections');
+  }
+  if (levers?.worker && levers.maxTurns !== undefined && levers.maxTurns > 0) args.push('--max-turns', String(levers.maxTurns));
   if (config.settingsPath) args.push('--settings', config.settingsPath);
 
   if (config.mode === 'ultra') {
@@ -159,6 +190,7 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
     if (config.settingsPath && config.hookLogDir) env.FILTER_LOG_DIR = config.hookLogDir;
   }
   env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(globals.autoCompactWindow ?? AUTO_COMPACT_WINDOW);
+  if (levers?.worker && levers.workerCacheTtl === '5m') env[CACHE_TTL_ENV] = '5m';
 
   return { file: globals.claudeExe, args, env, cwd: globals.workspaceDir };
 }
@@ -198,6 +230,15 @@ export interface AgentSettingsInput {
   readGuardHook: string;
   /** finish-stop hook script (any mode). Null or omitted: no hook, the agent writes a closing line after `finish` as before. */
   finishStopHook?: string | null;
+  /** Full path of rtk.exe: adds the PreToolUse Bash hook `rtk hook claude` (any mode). Null or omitted: no hook. */
+  rtkPath?: string | null;
+}
+
+/** The PreToolUse hook that lets rtk rewrite Bash commands (`rtk hook claude` prints JSON with hookSpecificOutput.updatedInput.command). */
+export function buildRtkHookEntry(rtkPath: string): { matcher: string; hooks: Array<{ type: 'command'; command: string }> } {
+  // Forward slashes, like the other hook commands: the CLI may run hooks through a POSIX shell, where backslashes inside quotes are eaten.
+  const exe = rtkPath.replace(/\\/g, '/');
+  return { matcher: 'Bash', hooks: [{ type: 'command', command: `"${exe}" hook claude` }] };
 }
 
 /**
@@ -209,7 +250,32 @@ export function buildAgentSettings(input: AgentSettingsInput): Record<string, un
   const hooks: Record<string, unknown[]> = {};
   if (input.mode !== 'off') Object.assign(hooks, buildHookSettings(input.readGuardHook).hooks);
   if (input.finishStopHook) Object.assign(hooks, buildFinishStopHookSettings(input.finishStopHook).hooks);
+  // PreToolUse already holds the read guard in lean and ultra: append, never replace.
+  if (input.rtkPath) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildRtkHookEntry(input.rtkPath)];
   if (Object.keys(hooks).length > 0) settings.hooks = hooks;
   if (input.fastMode && supportsFastMode(input.model)) settings.fastMode = true;
   return Object.keys(settings).length > 0 ? settings : null;
+}
+
+/**
+ * Finds rtk.exe: `RTK_PATH` wins when that file exists, then the first `rtk.exe` (Windows) or `rtk` on PATH. Null when not found.
+ * Pure apart from `exists`; the server calls it once at startup.
+ */
+export function resolveRtkExe(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (p: string) => boolean = fs.existsSync,
+): string | null {
+  if (env.RTK_PATH && exists(env.RTK_PATH)) return env.RTK_PATH;
+  const name = platform === 'win32' ? 'rtk.exe' : 'rtk';
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path');
+  const pathVar = (pathKey ? env[pathKey] : undefined) ?? '';
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  for (const raw of pathVar.split(platform === 'win32' ? ';' : ':')) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1');
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    if (exists(candidate)) return candidate;
+  }
+  return null;
 }

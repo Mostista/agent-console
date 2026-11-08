@@ -122,6 +122,49 @@ The margin is thin. At about 0.32 tokens per character, the note can grow by rou
 - The protocol note is the default constant (no CONSOLE_PROTOCOL_VARIANT_FILE). Its text was taken from server/src/console/protocol.ts at HEAD (109 words, checked by the script).
 - Ten `claude` runs in total, within the about-20-runs limit for live CLI tests in CLAUDE.md.
 
+## 2b. D1 re-measured (2026-11-08)
+
+The D1 procedure of section 2 repeated on the current tree (efficiency-plan task M1). No repo code was changed. Raw stream-json, the run script, the exact args and the prompt texts are in the session scratchpad (`...\scratchpad\d1\`), not in the repo. Sums are `input + cache_creation + cache_read`; output was 4 tokens in every run except A1 (87, thinking).
+
+Setup as in section 2 with these differences: CLI 2.1.285, model `claude-haiku-5-5`, `--tools` is now `Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch`; the top-level settings file holds the read-guard (PreToolUse) and finish-stop (PostToolUse) hooks, the worker's only the read guard. The flags of `buildLaunch` were mirrored in the script by hand (launch.ts in the working tree held another process's unfinished edit and did not parse; HEAD's version was mirrored). Console MCP: `console-mcp/dist/index.js`, fake env, `--strict-mcp-config --allowedTools mcp__console`. Conditions: A lean, no MCP, no note; B = A + console MCP (top-level, 7 tools); C1 = B + PROTOCOL_NOTE (654 chars, 110 words); C2 = B + orchestrator playbook + PROTOCOL_NOTE (2084 chars, 368 words; the real order, role prompt then note); S = worker, `subagentPrompt('', 'orchestrator')` (357 chars) + MCP with `CONSOLE_SUBAGENT=1`. 2 runs each, run 2 = warm cache. Live runs used: 10.
+
+### Results
+
+| Run | Config | Tools in init (of which MCP) | Run 1: input / cache_creation / cache_read = sum | Run 2: input / cache_creation / cache_read = sum | Run 2 cost (USD) |
+|---|---|---|---|---|---|
+| A | lean, no MCP, no note | 8 (0) | 2 / 12391 / 0 = **12393** | 2 / 0 / 12391 = **12393** | 0.00257 |
+| B | A + console MCP, 7 tools eager | 15 (7) | 2 / 13398 / 0 = **13400** | 2 / 0 / 13398 = **13400** | 0.00277 |
+| C1 | B + protocol note | 15 (7) | 2 / 13611 / 0 = **13613** | 2 / 0 / 13611 = **13613** | 0.00281 |
+| C2 | B + playbook + protocol note (orchestrator) | 15 (7) | 2 / 2158 / 11865 = **14025** | 2 / 0 / 14023 = **14025** | 0.00289 |
+| S | worker: subagent note + MCP in subagent mode | 10 (2) | 2 / 12795 / 0 = **12797** | 2 / 0 / 12795 = **12797** | 0.00265 |
+
+Built-in tools in init: Bash, Edit, Glob, Grep, Read, WebFetch, WebSearch, Write. MCP tools, top-level: board, finish, handoff_note, message, request, spawn, team. MCP tools, worker: board, request. C2 run 1 was partly cold (it read the prefix cached by B and wrote 2158 new tokens); sums are the same whether written or read.
+
+### Deltas (sums, steady state)
+
+| Component | 2026-11-08 | 2026-10-31 | Basis |
+|---|---|---|---|
+| Console tool schemas, eager | **+1007** (7 tools, about 144 each) | +732 (6 tools, about 122 each) | B2 - A2 |
+| Protocol note | **+213** (654 chars) | +214 (660 chars) | C1 - B1 |
+| Orchestrator playbook (role prompt) | **+412** (1428 chars) | not measured | C2 - C1 |
+| **Orchestrator prefix, note only** | **+1220** | +946 | C1 - A |
+| **Orchestrator prefix, note + playbook (what an orchestrator gets)** | **+1632** | n/a | C2 - A |
+| Worker: 2 tools + subagent note (357 chars) | **+404** | +101 (note only, 0 tools) | S - A. The note is about 117 tokens at 0.33 per char, so the 2 worker tools (board, request) are about 290; not measured separately |
+| Lean baseline A | 12393 | 10813 | +1580; WebSearch and WebFetch were added to the tool list (about +250 per docs/workers-spec.md), the rest was not isolated |
+
+Run 2 cost (USD): A 0.00257, B 0.00277 (+7.8%), C1 0.00281 (+9.3%), C2 0.00289 (+12.5%), S 0.00265 (+3.1%). These are about half the 2026-10-31 values for the same token counts, so the per-token price or cache billing differs from that day; compare the token columns, not the USD columns, across the two sections.
+
+### Target
+
+Target: fixed overhead per request <= 1,000 input tokens. **No longer holds.** The orchestrator prefix is 1220 tokens with the note alone (misses by 220, 22%) and 1632 with the playbook (misses by 632). The seventh tool (`board` replaced `milestones`, `team` was added) took the schemas from 732 to 1007 (+275, +38%), which alone exceeds 1,000; the note is unchanged in size. A worker pays 404, within the target.
+
+### Caveats
+
+- One trivial prompt and one request per run; a multi-request turn repeats the same prefix from cache. Schemas are counted eager (ENABLE_TOOL_SEARCH=false, as the server sets it).
+- The playbook is counted as the orchestrator's role prompt; a user-typed role prompt replaces it and costs its own size.
+- The parent name in the worker note is "orchestrator". The worker was measured with `CONSOLE_SUBAGENT=1` and no `CONSOLE_APPROVE`.
+- Two earlier script launches failed before any request was sent (a stdin line-ending bug of mine, no output, no API call) and are not counted.
+
 ## 3. Token accounting of the stored eval runs (2026-10-31)
 
 Plan: section 1, directions D2, D5, D6, D8, D9, measured on what the harness already stored. No agent was run for this. Tool: `npm run eval:subagents -- --tokens DIR[,DIR...]` (`evals/subagents/tokens.ts` is the pure accounting, `tokens-folder.ts` the disk access and tables, tests in `tokens.test.ts` and `tokens-folder.test.ts`). It writes `tokens.json` and `tokens.md` into every folder it reads and prints the combined summary; the per-round tables in appendix A are its output, grouped by round.

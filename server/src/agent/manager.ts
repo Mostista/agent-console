@@ -7,10 +7,15 @@ import {
   DEFAULT_NOTIFICATIONS,
   MAX_RUNNING_SUBAGENTS,
   MESSAGE_POLICIES,
+  ORCHESTRATOR_TOOLS,
+  SPAWN_MAX_TURNS_MAX,
   SPAWN_MODELS,
   WEEKLY_CUTOFF_DEFAULT,
   WEEKLY_CUTOFF_MAX,
   WEEKLY_CUTOFF_MIN,
+  WORKER_CACHE_TTLS,
+  WORKER_MAX_TURNS_MAX,
+  WORKER_MAX_TURNS_MIN,
   consoleToolName,
   cutoffLifts,
   cutoffPercent,
@@ -21,6 +26,7 @@ import {
 } from '@console/shared';
 import type {
   SpawnModel,
+  TokenTools,
   AgentConfig,
   CompletionReport,
   CutoffState,
@@ -53,7 +59,7 @@ import type { SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
 import { externalizeImages, type Outgoing } from './input.js';
-import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch } from './launch.js';
+import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
 import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { composePrompt } from '../console/protocol.js';
@@ -62,6 +68,7 @@ import type { WorkerTurn } from '../console/nudges.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, handoffContinuationText, pickHandoffNote, shouldAskHandoff, type HandoffCheck } from './handoff.js';
 import {
+  endedAtTurnLimit,
   formatFailureMessage,
   formatResultMessage,
   formatRoster,
@@ -84,8 +91,9 @@ export const MAX_EXTERNAL_WAIT_MS = 25_000;
  * and the process, the process is outdated and the next message restarts it (same session, new flags).
  * `prompt` is the full appended prompt (role prompt + console protocol), `permissionMode` the global switch.
  */
-export function launchSignature(config: AgentConfig, permissionMode: PermissionMode, prompt: string): string {
+export function launchSignature(config: AgentConfig, permissionMode: PermissionMode, prompt: string, levers?: unknown): string {
   return JSON.stringify([
+    ...(levers === undefined ? [] : [levers]),
     config.model,
     config.effort,
     config.fallbackModel,
@@ -138,6 +146,10 @@ export interface ManagerOptions {
    * Null or omitted: no hook, so the agent writes a closing line after `finish` (the CONSOLE_FINISH_CLOSING_LINE=1 behaviour).
    */
   finishStopHook?: string | null;
+  /** Text of server/prompts/caveman.md, read once at startup. Appended to worker prompts when tokenTools.caveman is on. Empty or omitted: nothing to append. */
+  cavemanPrompt?: string;
+  /** Full path of rtk.exe found at startup (resolveRtkExe), or null. The rtk hook is written only when this is set and tokenTools.rtk is on. */
+  rtkPath?: string | null;
   /** Valid sprite ids (assets/sprites.json). */
   sprites: readonly string[];
   broadcast: (message: ServerMessage) => void;
@@ -239,6 +251,9 @@ export interface AgentInspection {
 export class AgentManager {
   private readonly runtimes = new Map<string, Runtime>();
   private pending: PendingMessage[] = [];
+  /** Per-worker --max-turns from `spawn { maxTurns }`; wins over the workerMaxTurns setting. In memory only. */
+  private readonly workerTurnCaps = new Map<string, number>();
+  private rtkMissingLogged = false;
   /**
    * Pause-all is on. Set by pauseAll(), cleared when the user sends any message or by resumeAll(). It is not a separate
    * queue: pause-all sets the per-agent `paused` flag on every agent, and each agent's `held` list is the one queue.
@@ -356,7 +371,28 @@ export class AgentManager {
       teamActions: this.storedFlag('teamActions'),
       autoRevive: this.storedFlag('autoRevive'),
       rosterReminders: this.storedFlag('rosterReminders'),
+      orchestratorTools: ORCHESTRATOR_TOOLS.find((t) => t === this.store.getSetting('orchestratorTools')) ?? 'full',
+      workerCacheTtl: WORKER_CACHE_TTLS.find((t) => t === this.store.getSetting('workerCacheTtl')) ?? '1h',
+      workerMaxTurns: this.storedMaxTurns(),
+      tokenTools: this.storedTokenTools(),
+      tokenToolsStatus: { rtk: this.opts.rtkPath ? 'ready' : 'missing' },
     };
+  }
+
+  /** workerMaxTurns as saved: 0 (off) or WORKER_MAX_TURNS_MIN..MAX; anything else reads as off. */
+  private storedMaxTurns(): number {
+    const n = Number(this.store.getSetting('workerMaxTurns'));
+    return Number.isInteger(n) && n >= WORKER_MAX_TURNS_MIN && n <= WORKER_MAX_TURNS_MAX ? n : 0;
+  }
+
+  /** The saved token savers; both off when nothing valid is stored. */
+  private storedTokenTools(): TokenTools {
+    try {
+      const v = JSON.parse(this.store.getSetting('tokenTools') ?? 'null') as Partial<TokenTools> | null;
+      return { caveman: v?.caveman === true, rtk: v?.rtk === true };
+    } catch {
+      return { caveman: false, rtk: false };
+    }
   }
 
   /** The team switches (ConsoleAgents). */
@@ -407,7 +443,7 @@ export class AgentManager {
    */
   updateSettings(patch: UpdateSettingsRequest): Settings {
     if (patch.workspaceDir !== undefined) fs.mkdirSync(patch.workspaceDir, { recursive: true });
-    for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' ? JSON.stringify(value) : String(value));
+    for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' || key === 'tokenTools' ? JSON.stringify(value) : String(value));
     if (patch.permissionMode !== undefined && isBypass(patch.permissionMode)) this.consoleHooks?.onBypassEnabled();
     // A moved cutoff is measured against the last window on record at once: lowered under it, everything stops; raised above it, the cutoff lifts.
     if (patch.weeklyCutoff !== undefined) this.evaluateCutoff(null);
@@ -716,7 +752,7 @@ export class AgentManager {
    * have to be an orchestrator: spawning makes it one in the UI sense without changing its configured role.
    * Throws an ApiError with a short message when it cannot.
    */
-  spawnSubagent(parentId: string, input: { name: string; task: string; model: SpawnModel }): AgentSummary {
+  spawnSubagent(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number }): AgentSummary {
     const parent = this.mustGet(parentId);
     if (parent.config.spawnedBy != null) throw badRequest('subagents cannot spawn');
     if (parent.finished) throw new ApiError(409, 'finished', `${parent.config.name} has finished`);
@@ -749,6 +785,10 @@ export class AgentManager {
       cwd: parent.config.cwd,
       position: null,
     };
+    if (input.maxTurns !== undefined) {
+      if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1 || input.maxTurns > SPAWN_MAX_TURNS_MAX) throw badRequest(`maxTurns must be a whole number from 1 to ${SPAWN_MAX_TURNS_MAX}`);
+      this.workerTurnCaps.set(config.id, input.maxTurns);
+    }
     this.addAgent(config);
     this.journal.event(parentId, 'spawned', `Spawned ${name}: ${taskHeadline(task)}`, config.id);
     try {
@@ -1416,7 +1456,34 @@ export class AgentManager {
   }
 
   private signature(rt: Runtime): string {
-    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt));
+    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt));
+  }
+
+  /**
+   * The token levers that apply to this agent (docs/efficiency-plan.md, decision 6). A worker's own turn cap (from `spawn`) wins over the
+   * setting; it is kept in memory only, so after a server restart the setting applies again.
+   */
+  private leversOf(rt: Runtime): LaunchLevers {
+    const s = this.getSettings();
+    const worker = rt.config.spawnedBy != null;
+    return {
+      worker,
+      orchestrator: !worker && rt.config.role === 'orchestrator',
+      orchestratorTools: s.orchestratorTools,
+      workerCacheTtl: s.workerCacheTtl,
+      maxTurns: worker ? (this.workerTurnCaps.get(rt.config.id) ?? s.workerMaxTurns) : 0,
+    };
+  }
+
+  /** rtk.exe for the hook, or null (setting off, or not found; the miss is logged once). */
+  private rtkForHook(): string | null {
+    if (!this.getSettings().tokenTools.rtk) return null;
+    if (this.opts.rtkPath) return this.opts.rtkPath;
+    if (!this.rtkMissingLogged) {
+      this.rtkMissingLogged = true;
+      this.log('tokenTools.rtk is on but rtk.exe was not found on PATH (set RTK_PATH or install rtk): the Bash hook is skipped');
+    }
+    return null;
   }
 
   /** Role prompt plus the console protocol note (only when the agent gets console tools). */
@@ -1424,7 +1491,8 @@ export class AgentManager {
     if (rt.config.spawnedBy != null) {
       // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
-      return subagentPrompt(rt.config.systemPrompt, rt.parentName);
+      const terse = this.getSettings().tokenTools.caveman ? this.opts.cavemanPrompt : undefined;
+      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse);
     }
     const role = effectiveRolePrompt(rt.config);
     if (!this.opts.mcpServer) return role;
@@ -1546,6 +1614,7 @@ export class AgentManager {
       readGuardHook: this.opts.readGuardHook,
       // Only agents that have the console's finish tool (no subagents, no plain control agents).
       finishStopHook: this.opts.plainAgents || rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
+      rtkPath: this.rtkForHook(),
     });
     if (agentSettings) {
       fs.mkdirSync(agentDir, { recursive: true });
@@ -1570,6 +1639,7 @@ export class AgentManager {
         // Only when a person must answer: in Bypass nothing prompts, so the tool is not even registered as the prompt handler.
         permissionPromptTool: mcpConfigPath && settings.permissionMode !== 'bypassPermissions' ? PERMISSION_PROMPT_TOOL : null,
         allowedTools: mcpConfigPath ? [`mcp__${CONSOLE_SERVER}`] : [],
+        levers: this.leversOf(rt),
       },
       {
         claudeExe: this.opts.claudeExe,
@@ -1840,7 +1910,9 @@ export class AgentManager {
     const id = rt.config.id;
     const name = rt.config.name;
     this.markReported(rt);
-    if (turn.isError) {
+    // --max-turns ended the turn: the CLI reports it as an error result, but the worker did work and the parent should get it as a report with a note.
+    const atLimit = endedAtTurnLimit(turn.subtype, turn.terminalReason);
+    if (turn.isError && !atLimit) {
       const reason = firstLine(turn.resultText) || 'the turn failed';
       this.journal.event(id, 'error', `Failed: ${reason}`);
       this.reportToParent(rt, formatFailureMessage(name, reason), `Failed: ${reason}`, true);
@@ -1858,7 +1930,7 @@ export class AgentManager {
     rt.lastReportAt = this.now();
     this.store.setReports(id, rt.reports);
     const status = this.status(rt);
-    let message = formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports });
+    let message = formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }, atLimit);
     const parentId = rt.config.spawnedBy;
     if (parentId && this.getSettings().rosterReminders) {
       // The reporting worker's process may not have gone idle yet: it has just reported, so the roster says so.
