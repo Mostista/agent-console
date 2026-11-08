@@ -42,3 +42,19 @@ Second round (`fixit-baseline2` `20261109-005027`, `kanban-baseline2` `20261109-
 Opus solves even the hard bugfix alone in one turn and never spawns a scout. The quality signal cycle 3 needs therefore has to come from
 the arms that can fail: the Sonnet orchestrator (block B, where cycle 2 saw finish-after-spawn slips in 3/15 runs) and the verifier
 structures measured on it. Block D (scouts on bugfix) is a cost question only.
+
+## Blocks B-E: started 2026-11-09 00:57, stopped at the Max-plan usage limit
+
+Four chains were running when the 5-hour usage limit hit (resets 04:00 Asia/Dubai); all were killed before producing a complete arm, so
+no result below block A is valid yet. Partial folders stamped `20261109-0057xx` to `20261109-0059xx` hold interrupted runs: ignore them.
+Re-run after the reset, three or four chains at a time, each with its own `EVAL_SERVER_PORT`/`EVAL_WEB_PORT` (5039-5046 were in use):
+
+- B: `kanban` and `fixit` x { `--orchestrator sonnet` (n=5), sonnet + `@evals/arms/sonnet-finishwaits.json` (n=5), opus +2 runs to reach n=5 }.
+- C: `fixit` x { reviewer-runs, evaluator, review-eval, testwriter } (n=3 each, Opus).
+- D: `bugfix` x `@evals/arms/shapes.json` (teamShapes; n=3) against the bugfix-hard-baseline (Opus alone, $0.206, 38 s).
+- E: `team` and `kanban` x { effort-low with `--orchestrator-effort none`, worker-effort-low, advisor-prompt } (n=3 each).
+
+The cycle-4 research survey (docs/next-steps/cycle4-research.md) was also cut off by the limit and has to be re-run; the partial
+findings worth keeping: Anthropic context editing / memory tool (vendor: -84% tokens on a 100-turn eval), tool search (vendor: -85%),
+tool-output pruners SWE-Pruner (arXiv 2601.16746), Squeez (2604.04979), SWEzze (2603.28119), and the Complexity Trap paper (2508.21433);
+repomix `--compress` has no independent number.
