@@ -72,7 +72,8 @@ async function main(): Promise<void> {
       rules: [
         { name: 'question: accept', when: { kind: 'question' }, reply: { do: 'accept' }, comment: 'go with warm' },
         { name: 'overwrite: veto', when: { kind: 'approval', blocking: false }, reply: { do: 'veto' }, comment: 'No, keep it.' },
-        { name: 'deny scratch', when: { blocking: true, text: /scratch\.tmp/ }, reply: { do: 'deny' }, comment: 'keep scratch.tmp' },
+        // A permission card's title is the tool name ("Bash"); the command is in its detail, so match the whole text.
+        { name: 'deny scratch', when: { blocking: true, text: /scratch\.tmp/, textIn: 'all' }, reply: { do: 'deny' }, comment: 'keep scratch.tmp' },
       ],
       messages: [{ name: 'step in', text: 'Also, please make all the buttons rounded.', when: { event: 'start', delaySec: 2 } }],
     };
