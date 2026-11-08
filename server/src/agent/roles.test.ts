@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ORCHESTRATOR_PLAYBOOK, ROLE_PROMPTS, effectiveRolePrompt } from './roles.js';
+import { ORCHESTRATOR_PLAYBOOK, OWNERSHIP_RULE, ROLE_PROMPTS, TEAM_SHAPES_RULE, TEAM_SIZE_RULE, TEXT_FIRST_RULE, effectiveRolePrompt, orchestratorPlaybook } from './roles.js';
 
 /**
  * The orchestrator's playbook (docs/autonomy-plan.md, T3). The brief lists the points it must make and a budget of 400 tokens; the
@@ -38,12 +38,51 @@ describe('orchestrator playbook', () => {
     // Two estimates, both from docs/evals/tokens-d1.md: the Haiku 5.5 measurement of the note (0.32 tokens per character, the dearest
     // tokenizer seen) and the evals' rule of thumb of 4 characters per token (evals/subagents/tokens.ts). Both must stay under 400.
     // v2 (docs/efficiency-plan.md, decision 5) grew from 1250 to 1450 characters: the dearest-tokenizer estimate is now under 470.
-    expect(Math.ceil(ORCHESTRATOR_PLAYBOOK.length * 0.32)).toBeLessThan(470);
-    expect(Math.ceil(ORCHESTRATOR_PLAYBOOK.length / 4)).toBeLessThan(400);
-    expect(ORCHESTRATOR_PLAYBOOK.length).toBeLessThanOrEqual(1450); // 470 / 0.32
-    expect(ORCHESTRATOR_PLAYBOOK.split(/\s+/).length).toBeLessThanOrEqual(280);
+    // v3 (docs/cycle2-plan.md, T-C) added the 30-word team-size rule: limits 1450 -> 1650 characters, 280 -> 310 words, 470 -> 540 tokens.
+    expect(Math.ceil(ORCHESTRATOR_PLAYBOOK.length * 0.32)).toBeLessThan(540);
+    expect(Math.ceil(ORCHESTRATOR_PLAYBOOK.length / 4)).toBeLessThan(420);
+    expect(ORCHESTRATOR_PLAYBOOK.length).toBeLessThanOrEqual(1650); // 540 / 0.32
+    expect(ORCHESTRATOR_PLAYBOOK.split(/\s+/).length).toBeLessThanOrEqual(310);
     expect(ORCHESTRATOR_PLAYBOOK).not.toContain('\n');
     // How to call the tools is the note's job: no milestone or finish mechanics here.
     expect(ORCHESTRATOR_PLAYBOOK).not.toMatch(/milestones`|completed: n|Call `finish`/);
+  });
+});
+
+describe('cycle 2 playbook lines (docs/cycle2-plan.md, T-C)', () => {
+  const words = (t: string): number => t.trim().split(/\s+/).length;
+
+  it('always carries the team-size rule in 30 words or fewer', () => {
+    expect(words(TEAM_SIZE_RULE)).toBeLessThanOrEqual(30);
+    expect(ORCHESTRATOR_PLAYBOOK).toContain(TEAM_SIZE_RULE);
+    for (const part of ['one builder per disjoint file set', 'at most three', 'under ten files', 'at most one reviewer', 'never two workers on one file', 'sequential work gets one writer']) {
+      expect(TEAM_SIZE_RULE.toLowerCase()).toContain(part);
+    }
+  });
+
+  it('adds the optional lines only when asked, with their word budgets', () => {
+    expect(orchestratorPlaybook()).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(orchestratorPlaybook({ textFirstChecks: false, teamShapes: false })).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(words(TEXT_FIRST_RULE)).toBeLessThanOrEqual(25);
+    expect(words(TEAM_SHAPES_RULE)).toBeLessThanOrEqual(15);
+    expect(orchestratorPlaybook({ textFirstChecks: true })).toBe(ORCHESTRATOR_PLAYBOOK + TEXT_FIRST_RULE);
+    expect(orchestratorPlaybook({ teamShapes: true })).toBe(ORCHESTRATOR_PLAYBOOK + TEAM_SHAPES_RULE);
+    const both = orchestratorPlaybook({ textFirstChecks: true, teamShapes: true });
+    expect(both).toContain('text or DOM assertions first');
+    expect(both).toContain('team { shapes: true }');
+    expect(both).not.toContain(String.fromCharCode(10));
+  });
+
+  it('ownership adds the 25-word line about owning shared files', () => {
+    expect(words(OWNERSHIP_RULE)).toBeLessThanOrEqual(25);
+    expect(orchestratorPlaybook({ ownership: true })).toBe(ORCHESTRATOR_PLAYBOOK + OWNERSHIP_RULE);
+    expect(orchestratorPlaybook({ ownership: false })).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(OWNERSHIP_RULE).toContain('Own the shared files yourself: write the skeleton and shared interface first, then spawn builders with disjoint `owns`.');
+  });
+
+  it('applies options to the default orchestrator prompt only', () => {
+    expect(effectiveRolePrompt({ role: 'orchestrator', systemPrompt: '' }, { teamShapes: true })).toContain('shapes: true');
+    expect(effectiveRolePrompt({ role: 'orchestrator', systemPrompt: 'Mine.' }, { teamShapes: true, textFirstChecks: true })).toBe('Mine.');
+    expect(effectiveRolePrompt({ role: 'worker', systemPrompt: '' }, { teamShapes: true })).toBe(ROLE_PROMPTS.worker);
   });
 });

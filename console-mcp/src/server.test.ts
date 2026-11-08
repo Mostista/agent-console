@@ -123,7 +123,7 @@ describe('console-mcp tools', () => {
 
   it('spawn takes a flat schema with a model enum, and posts to its endpoint', async () => {
     const spawn = TOOLS.find((t) => t.name === 'spawn')!;
-    expect(spawn.inputSchema.required).toEqual(['name', 'task']);
+    expect(spawn.inputSchema.required).toEqual(['name']);
     expect((spawn.inputSchema.properties as Record<string, { enum?: string[] }>).model!.enum).toEqual(['haiku', 'sonnet']);
     // The brief hint (docs/workers-spec.md) lives in the schema: the full brief, then the follow-up pointer. Cost: a few dozen tokens in every top-level agent's context.
     const task = (spawn.inputSchema.properties as Record<string, { description?: string }>).task!.description!;
@@ -131,7 +131,7 @@ describe('console-mcp tools', () => {
       'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
     );
     expect(spawn.description).toBe('Start a worker on a full brief.');
-    expect(JSON.stringify(spawn).length).toBeLessThan(520); // was 500 before the optional maxTurns field (about 8 tokens in every orchestrator's context)
+    expect(JSON.stringify(spawn).length).toBeLessThan(960); // 520 before the T-B fields goal/owns/given/done/check/items/kind (+426 chars, about 107 tokens; docs/cycle2-plan.md); was 500 before the optional maxTurns field (about 8 tokens in every orchestrator's context)
     expect((spawn.inputSchema.properties as Record<string, { type?: string }>).maxTurns!.type).toBe('integer');
     expect(spawn.inputSchema.required).not.toContain('maxTurns');
     const c = await fakeConsole(() => ({ json: { text: 'Started a. Its result will arrive as a message "[result from a]".' } }));
@@ -154,7 +154,10 @@ describe('console-mcp tools', () => {
 
   it('team takes an optional retire list of names, a small schema, and posts it to its endpoint', async () => {
     const team = TOOLS.find((t) => t.name === 'team')!;
-    expect(team.inputSchema).toEqual({ type: 'object', properties: { retire: { type: 'array', items: { type: 'string' } } } });
+    expect(team.inputSchema).toEqual({
+      type: 'object',
+      properties: { retire: { type: 'array', items: { type: 'string' } }, shapes: { type: 'boolean', description: 'return the three team shapes' } },
+    });
     expect(team.inputSchema).not.toHaveProperty('required');
     expect(team.description).toBe('Your workers: state, tokens, time. retire: names whose piece is done (their last report becomes their outcome). Message a retired worker to revive it.');
     expect(JSON.stringify(team).length).toBeLessThan(400);
@@ -165,6 +168,8 @@ describe('console-mcp tools', () => {
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/team' });
     await client.callTool({ name: 'team', arguments: { retire: ['scout', 'ui'] } });
     expect(c.seen[1]).toMatchObject({ method: 'POST', url: '/api/console/team', body: { retire: ['scout', 'ui'] } });
+    await client.callTool({ name: 'team', arguments: { shapes: true } });
+    expect(c.seen[2]).toMatchObject({ method: 'POST', url: '/api/console/team', body: { shapes: true } });
   });
 
   it('keeps the tool listing small: one-line descriptions, flat schemas', () => {
@@ -175,7 +180,7 @@ describe('console-mcp tools', () => {
     }
     // Rough budget guard (about 4 characters per token): the seven agent tools stay under 600 tokens of JSON (was 515 for seven, 425 for six, 330 for five, before `spawn`).
     // `board` replaced the `milestones` alias (docs/efficiency-plan.md, decision 5); `team` gained `retire`.
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(2400); // was 2500 with the alias; 2050 before `board`; 1700 before the spawn brief hint
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(2850); // 2400 before the T-B spawn fields; was 2500 with the alias; 2050 before `board`; 1700 before the spawn brief hint
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
     // (was 230; the outcome's "1-2 short sentences" hint adds about 37 characters, round 5: 3 Sonnet runs sent unparseable JSON for a long outcome.)

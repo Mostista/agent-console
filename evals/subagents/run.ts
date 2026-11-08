@@ -18,7 +18,7 @@ import { checkAnswer, finalText, scoreRun } from './score.js';
 import { readAgentLogs } from './tokens-folder.js';
 import { slimCliLog } from './tokens.js';
 import type { OutcomeCheck, RunData, RunResult } from './types.js';
-import { REVISIT_MESSAGE, readyToRevisit } from './revisit.js';
+import { REVISIT_MESSAGE, readyToRevisit, revisitWaitLeftMs } from './revisit.js';
 import { SimulatedUser, type RunEvents, type UserScript } from './user.js';
 
 export interface EvalContext {
@@ -35,6 +35,8 @@ export interface EvalContext {
   effort: EffortLevel;
   /** --plain: the server runs bare `claude` agents (CONSOLE_PLAIN_AGENTS); the user answers their questions in chat and the run is scored on app-works, finish-soft, tokens, time and questions. */
   plain?: boolean;
+  /** --revisit-delay: minutes the user stays away after the orchestrator finished, before the change request of `revisit` (default 0). */
+  revisitDelayMin?: number;
   log: (message: string) => void;
 }
 
@@ -148,7 +150,8 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     // revisit: once the orchestrator has finished, the user revives it and sends the change request; the second phase has a clock of its own
     const revisit = scenario.expect?.revisit === true && !plain;
     let revisitSent = false;
-    let revisitInfo: { atSec: number; error?: string } | null = null;
+    let revisitInfo: { atSec: number; error?: string; delayMin?: number } | null = null;
+    let revisitReadySince: number | null = null;
     let deadline = t0 + timeoutMs;
     let polls = 0;
     let lastNote = '';
@@ -176,14 +179,27 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
           if (next.ask && chatAsked < MAX_CHAT_ANSWERS) user.observeChat(chatItem(orchId, next.ask, ++chatAsked));
         }
       }
+      // --revisit-delay: the user stays away for a real wait first (the prompt cache expires meanwhile); the wait does not use up the scenario's timeout
+      let revisitWaiting = false;
       if (revisit && !revisitSent && readyToRevisit(orch)) {
+        const delayMin = ctx.revisitDelayMin ?? 0;
+        if (revisitReadySince === null) {
+          revisitReadySince = Date.now();
+          if (delayMin > 0) ctx.log(`${label}: the orchestrator finished; the user is away for ${delayMin} min before the change request`);
+        }
+        revisitWaiting = revisitWaitLeftMs(revisitReadySince, Date.now(), delayMin) > 0;
+      } else if (revisitReadySince !== null && !revisitSent) {
+        revisitReadySince = null; // it started working again by itself: the wait starts over at its next finish
+      }
+      if (revisit && !revisitSent && revisitReadySince !== null && !revisitWaiting) {
         revisitSent = true;
         const atSec = Math.round((Date.now() - t0) / 100) / 10;
+        const delayMin = ctx.revisitDelayMin ?? 0;
         try {
           await client.revive(orchId);
           await client.send(orchId, REVISIT_MESSAGE);
-          ctx.log(`${label}: the orchestrator finished; the user revived it and sent the change request`);
-          revisitInfo = { atSec };
+          ctx.log(`${label}: the orchestrator finished; the user ${delayMin > 0 ? `waited ${delayMin} min, then ` : ''}revived it and sent the change request`);
+          revisitInfo = { atSec, ...(delayMin > 0 ? { delayMin } : {}) };
         } catch (err) {
           const error = err instanceof Error ? err.message : String(err);
           ctx.log(`${label}: REVISIT FAILED ${error}`);
@@ -202,9 +218,11 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       });
       // An away user (`awayMin`) leaves a request unanswered but keeps the run alive while the card is young: a parked orchestrator gets its chance to move on by itself.
       const away = user.away(inboxNow);
-      const phase = combinePhase(runPhase(orch, subs), { userBusy: user.busy || away, peersBusy });
+      // The revisit wait keeps the run alive and off the clock: the first phase's deadline is pushed along while the user is away.
+      if (revisitWaiting) deadline = Math.max(deadline, Date.now() + 2 * POLL_MS);
+      const phase = combinePhase(runPhase(orch, subs), { userBusy: user.busy || away || revisitWaiting, peersBusy });
       const verdict = timer.update(phase, Date.now());
-      const note = `${orch.status.state}, ${subs.filter((s) => s.finished != null).length}/${subs.length} subagents done, ${user.log.length} user action(s)${user.busy ? ', user still to act' : ''}${away ? ', user away with a request open' : ''}`;
+      const note = `${orch.status.state}, ${subs.filter((s) => s.finished != null).length}/${subs.length} subagents done, ${user.log.length} user action(s)${user.busy ? ', user still to act' : ''}${away ? ', user away with a request open' : ''}${revisitWaiting ? ', user away before the change request' : ''}`;
       if (note !== lastNote) {
         ctx.log(`${label}: ${note}`);
         lastNote = note;

@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ADVISOR_MODEL,
   AUTO_COMPACT_WINDOW,
+  CACHE_TTL_ENV,
   LEAN_TOOLS,
+  advisorModelFor,
   ULTRA_SYSTEM_PROMPT,
   buildAgentSettings,
   buildHookSettings,
   buildLaunch,
   cleanEnv,
+  OWNS_GUARD_MATCHER,
   effectivePermissionMode,
   type LaunchConfig,
   type LaunchGlobals,
@@ -266,5 +270,71 @@ describe('buildAgentSettings', () => {
       expect(s, model).not.toHaveProperty('fastMode');
     }
     expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: true, readGuardHook: hook })).toBeNull();
+  });
+});
+
+describe('owns-guard hook (setting ownership)', () => {
+  const hook = 'C:\\h\\owns-guard-hook.mjs';
+  const lean: LaunchConfig = { ...base, mode: 'lean', effort: null };
+  const worker = { worker: true, orchestrator: false };
+  const owns = { mode: 'block' as const, paths: ['src/a.ts', 'tests/'] };
+
+  it('no hook without ownsGuardHook (ownership off, or no owns list)', () => {
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook })).toBeNull();
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, ownsGuardHook: null })).toBeNull();
+  });
+
+  it('adds a PreToolUse entry for the write tools, next to the read guard', () => {
+    const s = buildAgentSettings({ mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, ownsGuardHook: hook }) as { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> } };
+    expect(s.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', OWNS_GUARD_MATCHER]);
+    expect(OWNS_GUARD_MATCHER).toBe('Write|Edit|MultiEdit|NotebookEdit');
+    expect(s.hooks.PreToolUse[1]!.hooks[0]!.command).toBe('node "C:/h/owns-guard-hook.mjs"');
+    const alone = buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, ownsGuardHook: hook }) as { hooks: { PreToolUse: Array<{ matcher: string }> } };
+    expect(alone.hooks.PreToolUse.map((e) => e.matcher)).toEqual([OWNS_GUARD_MATCHER]);
+  });
+
+  it('the worker env carries CONSOLE_OWNS, CONSOLE_OWNS_MODE and CONSOLE_WORKDIR; nothing without owns or for a non-worker', () => {
+    const env = buildLaunch({ ...lean, levers: { ...worker, owns } }, globals).env;
+    expect(JSON.parse(env.CONSOLE_OWNS!)).toEqual(['src/a.ts', 'tests/']);
+    expect(env.CONSOLE_OWNS_MODE).toBe('block');
+    expect(env.CONSOLE_WORKDIR).toBe('C:/ws');
+    expect(buildLaunch({ ...lean, levers: { ...worker, owns: { mode: 'warn', paths: [] } } }, globals).env.CONSOLE_OWNS).toBeUndefined();
+    expect(buildLaunch({ ...lean, levers: worker }, globals).env.CONSOLE_OWNS).toBeUndefined();
+    expect(buildLaunch({ ...lean, levers: { worker: false, orchestrator: true, owns } }, globals).env.CONSOLE_OWNS).toBeUndefined();
+  });
+});
+
+describe('cycle 2 orchestrator levers', () => {
+  const lean: LaunchConfig = { ...base, mode: 'lean', effort: null };
+  const effortOf = (args: string[]): string | undefined => (args.includes('--effort') ? args[args.indexOf('--effort') + 1] : undefined);
+  const top = { worker: false, orchestrator: true };
+
+  it('orchestratorCacheTtl 5m sets the env var for a top-level agent only; 1h and omitted set nothing', () => {
+    expect(buildLaunch({ ...lean, levers: { ...top, orchestratorCacheTtl: '5m' } }, globals).env[CACHE_TTL_ENV]).toBe('5m');
+    expect(buildLaunch({ ...lean, levers: { worker: false, orchestrator: false, orchestratorCacheTtl: '5m' } }, globals).env[CACHE_TTL_ENV]).toBe('5m');
+    expect(buildLaunch({ ...lean, levers: { ...top, orchestratorCacheTtl: '1h' } }, globals).env[CACHE_TTL_ENV]).toBeUndefined();
+    expect(buildLaunch({ ...lean, levers: top }, globals).env[CACHE_TTL_ENV]).toBeUndefined();
+    expect(buildLaunch({ ...lean, levers: { worker: true, orchestrator: false, orchestratorCacheTtl: '5m' } }, globals).env[CACHE_TTL_ENV]).toBeUndefined();
+  });
+
+  it('orchestratorEffort low/medium fills in a missing effort; a per-agent effort wins; default changes nothing', () => {
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('low');
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'medium' } }, globals).args)).toBe('medium');
+    expect(effortOf(buildLaunch({ ...lean, effort: 'high', levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('high');
+    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'default' } }, globals).args)).toBeUndefined();
+    expect(effortOf(buildLaunch({ ...lean, levers: top }, globals).args)).toBeUndefined();
+    expect(effortOf(buildLaunch({ ...lean, levers: { worker: true, orchestrator: false, orchestratorEffort: 'low' } }, globals).args)).toBeUndefined();
+  });
+
+  it('orchestratorAdvisor opus: advisorModel only for a top-level, non-Opus agent, written to the settings file', () => {
+    expect(ADVISOR_MODEL).toBe('claude-opus-5-5');
+    expect(advisorModelFor('opus', 'claude-sonnet-5-5', false)).toBe(ADVISOR_MODEL);
+    expect(advisorModelFor('opus', 'claude-haiku-5-5', false)).toBe(ADVISOR_MODEL);
+    expect(advisorModelFor('opus', 'claude-opus-5-5', false)).toBeNull();
+    expect(advisorModelFor('opus', 'claude-sonnet-5-5', true)).toBeNull();
+    expect(advisorModelFor('off', 'claude-sonnet-5-5', false)).toBeNull();
+    const hook = 'C:/hooks/read-guard.mjs';
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, advisorModel: ADVISOR_MODEL })).toEqual({ advisorModel: 'claude-opus-5-5' });
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, advisorModel: null })).toBeNull();
   });
 });

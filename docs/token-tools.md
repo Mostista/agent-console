@@ -154,3 +154,21 @@ Files: `docs/token-tools/caveman-SKILL.md` (caveman v4.1.0, untrusted text, read
 - **Test inputs:** the three PreToolUse JSON payloads were written to a scratch folder and deleted after the run. Each was the
   shape `{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"<cmd>"}}`.
 - **Not done:** no `rtk init` (global hook not installed), so `rtk gain` has no data. `~/.claude` untouched.
+
+---
+
+## Advisor (orchestratorAdvisor)
+
+Checked 2026-11-08 for cycle 2 T-A against Claude Code 2.1.285. `claude --help` does not list an advisor flag, but the docs
+(https://code.claude.com/docs/en/advisor) and the installed binary agree it exists: `advisorModel` is a settings key (the bundled
+schema describes it as "Advisor model for the server-side advisor tool") and `--advisor <model>` is a hidden flag (the binary's
+error text says "change or unset the advisorModel setting (or the --advisor flag)"). The docs say `/advisor` also works with `-p`.
+**Available in 2.1.285 headless.** The console writes `"advisorModel": "claude-opus-5-5"` into the per-agent `--settings` file when the
+setting is `opus`, the agent is top-level (not a worker) and its own model is not Opus. Pairing rule: a Sonnet 5.5 or Haiku 5.5 main
+accepts an Opus 5 or later advisor.
+
+Live check (one run, `claude -p ... --model claude-sonnet-5-5 --settings '{"advisorModel":"claude-opus-5-5"}' --output-format json`,
+prompt asking for one advisor call): the result's `usage.iterations` held an `advisor_message` entry for `claude-opus-5-5`
+(40,388 input, 161 output, nothing cached) and `modelUsage` had a `claude-opus-5-5` entry next to `claude-sonnet-5-5`. Cost note:
+the advisor re-reads the whole transcript uncached on every call (the docs say the same), so each call is billed in full at Opus rates.
+Not tested here: whether the model calls it unprompted.

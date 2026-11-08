@@ -5,6 +5,7 @@ import {
   accountFromTranscript,
   accountRun,
   addUsage,
+  advisorUsage,
   cacheReadShare,
   consoleCalls,
   consoleToolOf,
@@ -16,6 +17,7 @@ import {
   sumAccounts,
   tinyBucket,
   totalUsage,
+  wakeTurnTokens,
   wasteCallCount,
   zeroUsage,
   type AgentAccount,
@@ -122,7 +124,7 @@ describe('parseCliLog', () => {
 
   it('records result events', () => {
     const p = parseCliLog(new Log().call({ output: 5 }, [text('a')]).end({ input: 2, cacheWrite: 0, cacheRead: 0, output: 5 }, 0.01, 3).text());
-    expect(p.results).toEqual([{ usage: { input: 2, cacheWrite: 0, cacheRead: 0, output: 5 }, costUsd: 0.01, numTurns: 3, durationMs: 1000 }]);
+    expect(p.results).toEqual([{ usage: { input: 2, cacheWrite: 0, cacheRead: 0, output: 5 }, costUsd: 0.01, numTurns: 3, durationMs: 1000, session: 0, byModel: {} }]);
   });
 });
 
@@ -351,5 +353,29 @@ describe('sumAccounts and accountRun', () => {
     const a: AgentAccount = { ...orch, turnEndUsage: { input: 1, cacheWrite: 2, cacheRead: 3, output: 4 } };
     expect(sumAccounts([a, a], 'x').turnEndUsage).toEqual({ input: 2, cacheWrite: 4, cacheRead: 6, output: 8 });
     expect(sumAccounts([a, { ...worker, turnEndUsage: null }], 'x').turnEndUsage).toBeNull();
+  });
+});
+
+describe('wakeTurnTokens and advisorUsage (cycle 2 T-A)', () => {
+  const u = (cacheWrite: number): Usage => ({ input: 1, cacheWrite, cacheRead: 0, output: 1 });
+  const at = (min: number): string => new Date(Date.UTC(2026, 10, 8, 12, min)).toISOString();
+  it('counts the cache write of calls that follow a gap of 5 minutes or more in the same session', () => {
+    const turns = [
+      { ts: at(0), session: 0, usage: u(1000) },
+      { ts: at(1), session: 0, usage: u(50) },
+      { ts: at(7), session: 0, usage: u(400) },
+      { ts: at(12), session: 0, usage: u(300) },
+      { ts: at(40), session: 1, usage: u(9000) },
+    ];
+    expect(wakeTurnTokens(turns)).toBe(700);
+    expect(wakeTurnTokens([{ ts: null, session: 0, usage: u(5) }, { ts: at(30), session: 0, usage: u(5) }])).toBe(0);
+  });
+  it('advisor usage is every other model in the last result of each process', () => {
+    const results = [
+      { session: 0, byModel: { main: u(10), opus: { input: 100, cacheWrite: 0, cacheRead: 0, output: 5 } } },
+      { session: 0, byModel: { main: u(20), opus: { input: 300, cacheWrite: 0, cacheRead: 0, output: 9 } } },
+    ];
+    expect(advisorUsage(results, 'main')).toEqual({ input: 300, cacheWrite: 0, cacheRead: 0, output: 9 });
+    expect(advisorUsage([{ session: 0, byModel: { main: u(1) } }], 'main')).toEqual(zeroUsage());
   });
 });

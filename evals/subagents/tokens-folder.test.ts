@@ -145,6 +145,28 @@ describe('summaries', () => {
     expect(md).toMatch(/\| sonnet \| tip \| 1 \|[^\n]*\| 29% \|\n/);
   });
 
+  it('splits output, cache writes and cache reads for the orchestrator and for the workers, with shares of the list-price USD', () => {
+    const md = renderTokensSummary(accountBatch(roundFolder()).runs, 'Test');
+    expect(md).toContain('### Orchestrator and workers: output, cache writes, cache reads');
+    const row = (agents: string): string[] => {
+      const line = md.split('\n').find((l) => new RegExp(`^\\| sonnet \\| tip \\| ${agents} \\| 1 \\|`).test(l));
+      expect(line, agents).toBeDefined();
+      return (line as string).split('|').slice(1, -1).map((c) => c.trim());
+    };
+    for (const agents of ['orchestrator', 'workers']) {
+      const cells = row(agents);
+      expect(cells).toHaveLength(13);
+      const shares = cells.slice(9).map((c) => Number(c.replace('%', '')));
+      expect(shares.every((n) => Number.isFinite(n))).toBe(true);
+      expect(shares.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(98); // four rounded shares of one total
+      expect(shares.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(102);
+    }
+    expect(row('orchestrator')[8]).toBe('$0.050');
+    expect(row('workers')[8]).toBe('$0.020');
+    // the ALL row of the model covers both sides too
+    expect(md).toMatch(/\| sonnet \| ALL \| orchestrator \| 1 \|/);
+  });
+
   it('tokensAndWrite writes tokens.json and tokens.md next to the results', () => {
     const root = roundFolder();
     const { jsonFile, mdFile } = tokensAndWrite(root);

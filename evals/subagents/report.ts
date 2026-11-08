@@ -215,6 +215,9 @@ export function sections(rows: readonly GroupRow[]): Section[] {
   return out;
 }
 
+/** A section as the aligned plain-text table the CLI prints (`== title ==`). */
+export const renderPlainSection = (s: Section): string => plainTable(s);
+
 function plainTable(s: Section): string {
   const widths = s.header.map((h, i) => Math.max(h.length, ...s.body.map((r) => (r[i] ?? '').length)));
   const line = (cells: string[]): string => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join('  ').trimEnd();
@@ -224,6 +227,28 @@ function plainTable(s: Section): string {
 /** The tables printed at the end of a CLI run (plain text, aligned), grouped by category. */
 export function renderTable(rows: readonly GroupRow[]): string {
   return sections(rows).map(plainTable).join('\n\n');
+}
+
+/**
+ * `== quality signals ==`: group H per scenario x orchestrator over the runs that have metrics (write conflicts, claimed but not written
+ * and red gates are totals, the others means per run). Null when no run has them. Printed after the other tables and in summary.md.
+ */
+export function qualitySection(results: readonly RunResult[]): Section | null {
+  const runs = results.flatMap((r) => (r.runMetrics?.h ? [{ scenario: r.scenario, orchestrator: r.orchestrator, plain: r.plain === true, pass: r.score?.pass ?? null, metrics: r.runMetrics }] : []));
+  if (runs.length === 0) return null;
+  const defs = METRIC_DEFS.filter((d) => d.group === 'H');
+  const keys = [...new Set(runs.map((r) => `${r.scenario}\u0000${columnOf(r)}`))].sort();
+  const body = keys.map((key) => {
+    const [scenario = '', column = ''] = key.split('\u0000');
+    const cell = runs.filter((r) => r.scenario === scenario && columnOf(r) === column);
+    return [scenario, column, String(cell.length), ...defs.map((d) => { const v = aggregateMetric(d, cell); return v === null ? '-' : d.fmt(v); })];
+  });
+  return {
+    title: 'quality signals',
+    legend: `totals over the runs: ${defs.filter((d) => d.agg === 'sum').map((d) => d.label).join(', ')}; means per run: ${defs.filter((d) => d.agg !== 'sum').map((d) => d.label).join(', ')}`,
+    header: ['scenario', 'orch', 'runs', 'write conflicts', 'claimed not written', 'solo board turns', 'screenshots', 'verify/worker', 'red gates'],
+    body,
+  };
 }
 
 export function mdTable(s: Section): string {
@@ -268,6 +293,8 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
   out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). guard-caught = runs in which a finish was refused for an open question and the run still ended clean (the guard doing its job; these are the runs finish-clean fails and ALL soft forgives). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
   for (const s of sections(rows)) out.push(mdTable(s), '');
+  const quality = qualitySection(results);
+  if (quality) out.push(mdTable(quality), '');
   const tracked = results.flatMap((r) => (r.runMetrics ? [{ scenario: r.scenario, orchestrator: r.orchestrator, plain: r.plain === true, pass: r.score?.pass ?? null, metrics: r.runMetrics }] : []));
   if (tracked.length > 0) {
     out.push('## Tracked metrics (docs/evals/metrics.md)', '', 'Means over the runs of a cell unless the legend says max / sum; "-" = not measured (no worker, no browser outcome, no tokens.json).', '');
@@ -306,8 +333,8 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
 // tracked metrics (docs/evals/metrics.md): one table per group, models as columns, scenarios as rows
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type MetricGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
-export const METRIC_GROUPS: readonly MetricGroup[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+export type MetricGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H';
+export const METRIC_GROUPS: readonly MetricGroup[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 export const METRIC_GROUP_TITLE: Record<MetricGroup, string> = {
   A: 'A. Cost',
   B: 'B. Speed',
@@ -316,6 +343,7 @@ export const METRIC_GROUP_TITLE: Record<MetricGroup, string> = {
   E: 'E. Delivery and stability',
   F: 'F. Subagent economics',
   G: 'G. Autonomy',
+  H: 'H. Quality signals',
 };
 
 /** Group A figures that come from a run's tokens.json (tokens.ts); absent without it. */
@@ -476,6 +504,13 @@ export const METRIC_DEFS: readonly MetricDef[] = [
   { id: 'refusedMessages', group: 'G', label: 'refused messages (rate limited / blocked)', value: (r) => r.metrics.g?.refusedMessages.total ?? null, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
   { id: 'nudges', group: 'G', label: 'console nudges', value: (r) => r.metrics.g?.nudges.count ?? null, agg: 'sum', fmt: one, cell: true },
   { id: 'parked', group: 'G', label: 'minutes the orchestrator spent parked', value: (r) => r.metrics.g?.parked.minutes ?? null, agg: 'mean', fmt: (v) => `${v.toFixed(1)}m`, cell: true },
+  // H. quality signals (docs/cycle2-plan.md T-F): metrics.h is absent in metrics stored before version 5 (read as not measured).
+  { id: 'writeConflicts', group: 'H', label: 'write conflicts (files written by 2+ agents)', value: (r) => r.metrics.h?.writeConflicts.count ?? null, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'claimedNotWritten', group: 'H', label: 'claimed but not written', value: (r) => r.metrics.h?.claimedNotWritten.count ?? null, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
+  { id: 'soloBoardTurns', group: 'H', label: 'solo board turns', value: (r) => r.metrics.h?.soloBoardTurns ?? null, agg: 'mean', fmt: one, cell: true },
+  { id: 'screenshots', group: 'H', label: 'screenshots read', value: (r) => r.metrics.h?.screenshots.total ?? null, agg: 'mean', fmt: one, cell: true },
+  { id: 'verifyMean', group: 'H', label: 'verification steps per worker (mean)', value: (r) => r.metrics.h?.verificationPerWorker ?? null, agg: 'mean', fmt: one, cell: true },
+  { id: 'gateRed', group: 'H', label: 'red gates', value: (r) => r.metrics.h?.gateRed ?? null, agg: 'sum', fmt: one, cell: true },
 ];
 
 /** A cell's number for one metric over its runs, or null when none of them measured it. */

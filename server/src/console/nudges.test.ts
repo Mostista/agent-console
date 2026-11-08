@@ -5,7 +5,11 @@ import {
   NudgeLog,
   RetryQueue,
   SILENT_WORKER_MS,
+  CLAIM_NUDGE,
   STALE_REQUEST_MS,
+  STALL_NUDGE,
+  claimCheck,
+  stallCheck,
   deliveredNowNote,
   IDLE_TEAM_TEXT,
   formatClock,
@@ -190,5 +194,75 @@ describe('idleTeamNudge', () => {
     expect(idleTeamNudge('boss', [], 0)).toBeNull();
     expect(idleTeamNudge('boss', [entry('a', 'reported'), entry('b', 'working')], 0)).toBeNull();
     expect(idleTeamNudge('boss', [entry('a', 'reported')], 1)).toBeNull();
+  });
+});
+
+describe('stallCheck', () => {
+  const idle = { boardChanged: false, filesChanged: false, workersChanged: false };
+  it('is false with fewer than two turns', () => {
+    expect(stallCheck([])).toBe(false);
+    expect(stallCheck([idle])).toBe(false);
+  });
+  it('is true when the last two turns changed nothing', () => {
+    expect(stallCheck([idle, idle])).toBe(true);
+    expect(stallCheck([{ ...idle, boardChanged: true }, idle, idle])).toBe(true);
+  });
+  it('is false when the last turn changed something', () => {
+    expect(stallCheck([idle, { ...idle, boardChanged: true }])).toBe(false);
+    expect(stallCheck([idle, { ...idle, filesChanged: true }])).toBe(false);
+    expect(stallCheck([idle, { ...idle, workersChanged: true }])).toBe(false);
+  });
+  it('is false when the turn before the last changed something', () => {
+    expect(stallCheck([{ ...idle, filesChanged: true }, idle])).toBe(false);
+  });
+  it('looks only at the last two turns', () => {
+    expect(stallCheck([idle, idle, { ...idle, workersChanged: true }, idle])).toBe(false);
+  });
+  it('has the agreed nudge text', () => {
+    expect(STALL_NUDGE).toBe('[console] stalled: restate facts, guesses and plan, then change the board');
+  });
+});
+
+describe('claimCheck', () => {
+  const roster = [
+    { name: 'ana', status: 'reported' },
+    { name: 'ben', status: 'working' },
+  ];
+  it('names the working worker when the text claims completion', () => {
+    expect(claimCheck('The notes app is done.', roster)).toBe('ben');
+    expect(claimCheck('All finished, it works.', roster)).toBe('ben');
+    expect(claimCheck('Everything is complete and ready for you.', roster)).toBe('ben');
+    expect(claimCheck('Done!', roster)).toBe('ben');
+  });
+  it('prefers the working worker the claim mentions', () => {
+    const two = [{ name: 'ana', status: 'working' }, { name: 'ben', status: 'working' }];
+    expect(claimCheck('ben is finished with the CSV export.', two)).toBe('ben');
+    expect(claimCheck('The app is ready.', two)).toBe('ana');
+  });
+  it('is null when nobody is working', () => {
+    expect(claimCheck('The app is done.', [{ name: 'ana', status: 'reported' }, { name: 'ben', status: 'retired' }])).toBeNull();
+    expect(claimCheck('The app is done.', [])).toBeNull();
+  });
+  it('is null for a question', () => {
+    expect(claimCheck('Is it done?', roster)).toBeNull();
+    expect(claimCheck('Are you done? Is ben finished?', roster)).toBeNull();
+  });
+  it('is null when negated or conditional', () => {
+    expect(claimCheck('It is not done yet.', roster)).toBeNull();
+    expect(claimCheck("The export isn't finished.", roster)).toBeNull();
+    expect(claimCheck('Almost ready, ben is still on the filter.', roster)).toBeNull();
+    expect(claimCheck('I will tell you when it is done.', roster)).toBeNull();
+  });
+  it('is null for text without a claim', () => {
+    expect(claimCheck('ben is writing the filter now.', roster)).toBeNull();
+    expect(claimCheck('', roster)).toBeNull();
+    expect(claimCheck('Waiting for the workers.', roster)).toBeNull();
+  });
+  it('still finds a claim next to a question or a negation', () => {
+    expect(claimCheck('Anything else? The app is done.', roster)).toBe('ben');
+    expect(claimCheck('The filter is not done. The CSV import is done.', roster)).toBe('ben');
+  });
+  it('writes the agreed nudge text', () => {
+    expect(CLAIM_NUDGE('ben')).toBe('[console] ben is still working: do not tell the user it is done');
   });
 });

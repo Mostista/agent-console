@@ -16,9 +16,17 @@ import type {
   UpdateSettingsRequest,
 } from '@console/shared';
 import {
+  BRIEF_LIMIT_MAX,
+  BRIEF_LIMIT_MIN,
+  GATE_COMMAND_MAX,
+  GATE_MODES,
   MAX_CUSTOM_ROLE,
   MESSAGE_POLICIES,
+  ORCHESTRATOR_ADVISORS,
+  ORCHESTRATOR_CACHE_TTLS,
+  ORCHESTRATOR_EFFORTS,
   ORCHESTRATOR_TOOLS,
+  OWNERSHIP_MODES,
   PICKER_ROLES,
   WEEKLY_CUTOFF_MAX,
   WEEKLY_CUTOFF_MIN,
@@ -230,6 +238,9 @@ export function parseNotifications(value: unknown): NotificationSettings {
 /** The on/off switches of the team features (docs/efficiency-plan.md section 4). */
 const TEAM_SETTING_KEYS = ['teamActions', 'autoRevive', 'rosterReminders'] as const;
 
+/** Cycle 2 on/off switches (docs/cycle2-plan.md section 2). */
+const CYCLE2_FLAG_KEYS = ['boardAuto', 'textFirstChecks', 'briefSchema', 'reviewWorkers', 'testWriter', 'stallRule', 'claimGuard', 'teamShapes'] as const;
+
 /** tokenTools must name both switches, so a PATCH replaces the whole object. */
 function parseTokenTools(value: unknown): TokenTools {
   const b = asBody(value);
@@ -240,7 +251,7 @@ function parseTokenTools(value: unknown): TokenTools {
 
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'orchestratorTools', 'workerCacheTtl', 'workerMaxTurns', 'tokenTools', ...TEAM_SETTING_KEYS]);
+  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'orchestratorTools', 'workerCacheTtl', 'workerMaxTurns', 'tokenTools', 'orchestratorCacheTtl', 'orchestratorEffort', 'orchestratorAdvisor', 'briefLimit', 'gate', 'gateCommand', 'ownership', ...CYCLE2_FLAG_KEYS, ...TEAM_SETTING_KEYS]);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
   if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
@@ -274,6 +285,25 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
     out.workerMaxTurns = n;
   }
   if (b.tokenTools !== undefined) out.tokenTools = parseTokenTools(b.tokenTools);
+  if (b.orchestratorCacheTtl !== undefined) out.orchestratorCacheTtl = oneOf('orchestratorCacheTtl', b.orchestratorCacheTtl, ORCHESTRATOR_CACHE_TTLS);
+  if (b.orchestratorEffort !== undefined) out.orchestratorEffort = oneOf('orchestratorEffort', b.orchestratorEffort, ORCHESTRATOR_EFFORTS);
+  if (b.orchestratorAdvisor !== undefined) out.orchestratorAdvisor = oneOf('orchestratorAdvisor', b.orchestratorAdvisor, ORCHESTRATOR_ADVISORS);
+  if (b.gate !== undefined) out.gate = oneOf('gate', b.gate, GATE_MODES);
+  if (b.ownership !== undefined) out.ownership = oneOf('ownership', b.ownership, OWNERSHIP_MODES);
+  if (b.gateCommand !== undefined) out.gateCommand = text('gateCommand', b.gateCommand, 0, GATE_COMMAND_MAX);
+  if (b.briefLimit !== undefined) {
+    const n = b.briefLimit;
+    if (typeof n !== 'number' || !Number.isInteger(n) || (n !== 0 && (n < BRIEF_LIMIT_MIN || n > BRIEF_LIMIT_MAX))) {
+      throw badRequest(`briefLimit must be 0 (off) or an integer from ${BRIEF_LIMIT_MIN} to ${BRIEF_LIMIT_MAX}`);
+    }
+    out.briefLimit = n;
+  }
+  for (const key of CYCLE2_FLAG_KEYS) {
+    const v = b[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'boolean') throw badRequest(`${key} must be true or false`);
+    out[key] = v;
+  }
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;
 }

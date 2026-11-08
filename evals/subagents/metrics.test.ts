@@ -20,7 +20,7 @@ import {
   verifyClaims,
   type RunMetrics,
 } from './metrics.js';
-import { METRIC_DEFS, aggregateMetric, metricSections, mdTable, type MetricRun } from './report.js';
+import { METRIC_DEFS, aggregateMetric, metricSections, mdTable, qualitySection, renderPlainSection, type MetricRun } from './report.js';
 import { loadBatchMetrics, rescoreAndWrite } from './rescore.js';
 import { SCENARIOS, scenarioById } from './registry.js';
 import { renderScoreboard, tokenFactsOf, violations, worstThreeSection, writeScoreboard } from './scoreboard.js';
@@ -453,8 +453,8 @@ describe('RunMetrics as a whole', () => {
   it('is plain JSON, versioned, and identifies the run', () => {
     const m = metricsOf(designRun());
     expect(JSON.parse(JSON.stringify(m))).toEqual(m);
-    expect(m).toMatchObject({ version: 4, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
-    expect(Object.keys(m).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'model', 'plain', 'scenario', 'version']);
+    expect(m).toMatchObject({ version: 5, scenario: 'bakery', model: 'claude-sonnet-5-5', plain: false });
+    expect(Object.keys(m).sort()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'model', 'plain', 'scenario', 'version']);
     expect(computeRunMetrics(designRun(), { plain: true }).plain).toBe(true);
   });
 
@@ -483,7 +483,7 @@ describe('tables', () => {
     ];
     const prev = [metricRun({}, (m) => (m.b.wallMs = 50_000))];
     const tables = metricSections(runs, prev);
-    expect(tables.map((t) => t.title)).toEqual(['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics', 'G. Autonomy']);
+    expect(tables.map((t) => t.title)).toEqual(['A. Cost', 'B. Speed', 'C. Output quality', 'D. Friction', 'E. Delivery and stability', 'F. Subagent economics', 'G. Autonomy', 'H. Quality signals']);
     const b = tables[1]!;
     expect(b.header).toEqual(['scenario', 'haiku', 'sonnet']);
     expect(b.body.map((r) => r[0])).toEqual(['bakery', 'dice', 'ALL']);
@@ -632,7 +632,7 @@ describe('stored runs', () => {
     const root = batch();
     const { resultsFile } = rescoreAndWrite(root);
     const written = JSON.parse(fs.readFileSync(path.join(root, 'bakery', 'sonnet-1', 'metrics.json'), 'utf8')) as RunMetrics;
-    expect(written).toMatchObject({ version: 4, scenario: 'bakery', model: 'claude-sonnet-5-5' });
+    expect(written).toMatchObject({ version: 5, scenario: 'bakery', model: 'claude-sonnet-5-5' });
     expect(written.g).toMatchObject({ interventions: { total: 1 }, invited: true });
     expect(written.c.requirements.total).toBe(6);
     const results = JSON.parse(fs.readFileSync(resultsFile, 'utf8')) as { runs: RunResult[] };
@@ -665,5 +665,133 @@ describe('stored runs', () => {
     const a = parseEvalArgs(['--scoreboard', 'a,b', '--prev', 'c', '--out', 'x.md'], {});
     expect(a).toMatchObject({ scoreboard: ['a', 'b'], prev: ['c'], out: 'x.md' });
     expect(parseEvalArgs([], {})).toMatchObject({ scoreboard: [], prev: [], out: null });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// H. quality signals (docs/cycle2-plan.md T-F)
+
+describe('H: quality signals', () => {
+  const h = (run: RunData) => metricsOf(run).h!;
+
+  it('writeConflicts counts the files that two or more different agents wrote, not one agent twice, not failed writes', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx().user(0, 'Build').tool(4, 'Write', { file_path: 'index.html' }, { text: 'ok' }).tool(9, 'Edit', { file_path: 'index.html' }, { text: 'ok' }).turnEnd(10, 'done').items;
+    run.transcripts.a = new Tx()
+      .user(2, LONG_TASK)
+      .tool(5, 'Write', { file_path: 'index.html' }, { text: 'ok' })
+      .tool(9, 'Write', { file_path: 'styles.css' }, { text: 'ok' })
+      .tool(14, 'Write', { file_path: 'app.js' }, { ok: false, text: 'File has not been read yet' })
+      .turnEnd(18, 'done').items;
+    run.transcripts.b = new Tx().user(2, LONG_TASK).tool(6, 'Write', { file_path: 'app.js' }, { text: 'ok' }).tool(12, 'Edit', { file_path: 'styles.css' }, { text: 'ok' }).turnEnd(28, 'done').items;
+    expect(h(run).writeConflicts).toEqual({
+      count: 2,
+      files: [
+        { file: 'index.html', agents: ['markup', 'todo-lead'] },
+        { file: 'styles.css', agents: ['logic', 'markup'] },
+      ],
+    });
+    // app.js: markup's write failed, so only logic wrote it
+    expect(h(goodRun()).writeConflicts).toEqual({ count: 0, files: [] });
+  });
+
+  it('writeConflicts reads an absolute path inside the work folder and a relative one as the same file', () => {
+    const run = goodRun();
+    for (const a of [run.orchestrator, ...run.subagents]) a.config.cwd = 'C:\\Work\\run1';
+    run.transcripts.a = new Tx().user(2, LONG_TASK).tool(5, 'Write', { file_path: 'C:\\Work\\run1\\app.js' }, { text: 'ok' }).turnEnd(18, 'done').items;
+    run.transcripts.b = new Tx().user(2, LONG_TASK).tool(6, 'Edit', { file_path: 'c:/work/run1/App.js' }, { text: 'ok' }).turnEnd(28, 'done').items;
+    expect(h(run).writeConflicts.files).toEqual([{ file: 'app.js', agents: ['logic', 'markup'] }]);
+  });
+
+  it('claimedNotWritten counts the paths after "claimed but not written:" in [result from] texts, 0 when it never appears', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'Build')
+      .user(20, '[result from markup]\nDone: page built.\nFiles: index.html, app.js\nclaimed but not written: app.js, styles.css (the Files line named them)')
+      .user(30, '[result from logic]\nDone.\nclaimed but not written: `src/store.js`.\n(logic: 82k tokens, 23k context, 2 turn(s))')
+      .user(31, 'a stray note: claimed but not written: ignored.txt')
+      .turnEnd(33, 'done').items;
+    expect(h(run).claimedNotWritten).toEqual({ count: 3, paths: ['app.js', 'styles.css', 'src/store.js'] });
+    expect(h(goodRun()).claimedNotWritten).toEqual({ count: 0, paths: [] });
+  });
+
+  it('soloBoardTurns counts model calls whose only tool call is the board tool (board, or milestones today)', () => {
+    const o = new Tx()
+      .user(0, 'Build')
+      .tool(1, 'mcp__console__milestones', { add: ['a'] }, { text: 'ok' }) // solo
+      .tool(10, 'mcp__console__milestones', { done: ['a'] }, { text: 'ok' }) // same message as the spawn below: not solo
+      .tool(11, 'mcp__console__spawn', { name: 'x', task: LONG_TASK }, { text: 'Started x.' })
+      .tool(30, 'mcp__console__board', { done: ['b'] }, { text: 'ok' }) // solo, under the planned name
+      .tool(50, 'Read', { file_path: 'app.js' }, { text: 'ok' })
+      .tool(70, 'mcp__console__finish', { outcome: 'x' }, { text: OK_FINISH })
+      .turnEnd(71, 'done');
+    expect(h(solo(o)).soloBoardTurns).toBe(2);
+    expect(h(solo(new Tx().user(0, 'go').turnEnd(1, 'done'))).soloBoardTurns).toBe(0);
+  });
+
+  it('screenshots counts Read calls on png / jpg / jpeg files, all agents and the orchestrator alone', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx().user(0, 'b').tool(5, 'Read', { file_path: 'C:\\w\\app.png' }, { text: 'img' }).tool(20, 'Read', { file_path: 'app.js' }, { text: 'ok' }).tool(40, 'Read', { file_path: 'a.jpeg' }, { text: 'img' }).turnEnd(41, 'x').items;
+    run.transcripts.a = new Tx().user(2, LONG_TASK).tool(5, 'Read', { file_path: 'shot.JPG' }, { text: 'img' }).tool(9, 'Bash', { command: 'ls shot.png' }, { text: 'shot.png' }).turnEnd(18, 'done').items;
+    expect(h(run).screenshots).toEqual({ total: 3, orchestrator: 2 });
+    expect(h(goodRun()).screenshots).toEqual({ total: 0, orchestrator: 0 });
+  });
+
+  it('verificationPerWorker is the mean of the workers test / node / npm / app runs; an install is not one', () => {
+    const run = goodRun();
+    run.transcripts.a = new Tx()
+      .user(2, LONG_TASK)
+      .tool(5, 'Bash', { command: 'node --check app.js' }, { text: '' })
+      .tool(9, 'Bash', { command: 'npm install' }, { text: '' })
+      .tool(13, 'Bash', { command: 'npm test' }, { text: '' })
+      .tool(17, 'Bash', { command: 'ls' }, { text: '' })
+      .turnEnd(18, 'done').items;
+    run.transcripts.b = new Tx().user(2, LONG_TASK).tool(6, 'Write', { file_path: 'app.js' }, { text: 'ok' }).turnEnd(28, 'done').items;
+    expect(h(run).verificationPerWorker).toBe(1); // (2 + 0) / 2
+    expect(h(solo(new Tx().user(0, 'go'))).verificationPerWorker).toBeNull();
+  });
+
+  it('gateRed counts "gate: <cmd> exit N" lines with N other than 0, in results and in tool replies', () => {
+    const run = goodRun();
+    run.transcripts.o = new Tx()
+      .user(0, 'Build')
+      .user(20, '[result from markup]\nDone.\ngate: node check.js exit 1\n  TypeError: x is not defined')
+      .user(30, '[result from logic]\nDone.\ngate: node check.js exit 0')
+      .tool(40, 'mcp__console__finish', { outcome: 'x' }, { ok: false, text: 'error: the gate is red.\ngate: npm test exit 2\nfail 1' })
+      .tool(60, 'mcp__console__finish', { outcome: 'x' }, { text: OK_FINISH })
+      .turnEnd(61, 'done').items;
+    expect(h(run).gateRed).toBe(2);
+    expect(h(goodRun()).gateRed).toBe(0);
+  });
+
+  it('is in the metrics of every run, and old stored metrics (version 4, no h) read as not measured', () => {
+    const m = metricsOf(goodRun());
+    expect(Object.keys(m.h!).sort()).toEqual(['claimedNotWritten', 'gateRed', 'screenshots', 'soloBoardTurns', 'verificationPerWorker', 'writeConflicts']);
+    expect(() => metricsOf(designRun({ transcripts: { o: [] } }))).not.toThrow();
+    const old = { ...m, version: 4 } as RunMetrics;
+    delete old.h;
+    const row: MetricRun = { scenario: 'bakery', orchestrator: 'claude-sonnet-5-5', plain: false, pass: true, metrics: old };
+    for (const id of ['writeConflicts', 'claimedNotWritten', 'soloBoardTurns', 'screenshots', 'verifyMean', 'gateRed']) {
+      expect(METRIC_DEFS.find((d) => d.id === id)?.value(row)).toBeNull();
+    }
+  });
+
+  it('the group H table and the quality signals section show the figures per scenario and model', () => {
+    const run = goodRun();
+    run.transcripts.a = new Tx().user(2, LONG_TASK).tool(5, 'Write', { file_path: 'app.js' }, { text: 'ok' }).turnEnd(18, 'done').items;
+    run.transcripts.b = new Tx().user(2, LONG_TASK).tool(6, 'Write', { file_path: 'app.js' }, { text: 'ok' }).tool(10, 'Bash', { command: 'node app.js' }, { text: '' }).turnEnd(28, 'done').items;
+    const m = metricsOf(run);
+    const row: MetricRun = { scenario: 'team-shared', orchestrator: 'claude-opus-5-5', plain: false, pass: true, metrics: m };
+    const table = metricSections([row]).find((s) => s.title === 'H. Quality signals')!;
+    expect(table.legend).toMatch(/write conflicts.*claimed but not written.*solo board turns.*screenshots.*red gates/);
+    expect(table.body.at(-1)?.[0]).toBe('ALL');
+    expect(table.body[0]?.[1]).toBe('1 / 0 / 0 / 0 / 0.5 / 0'); // one conflict, nothing else, and the mean of (0 + 1) verification steps
+    const results = [{ scenario: 'team-shared', orchestrator: 'claude-opus-5-5', run: 1, runMetrics: m, score: null }] as unknown as RunResult[];
+    const q = qualitySection(results)!;
+    expect(q.title).toBe('quality signals');
+    expect(q.header).toEqual(['scenario', 'orch', 'runs', 'write conflicts', 'claimed not written', 'solo board turns', 'screenshots', 'verify/worker', 'red gates']);
+    expect(q.body).toEqual([['team-shared', 'opus', '1', '1', '0', '0', '0', '0.5', '0']]);
+    expect(renderPlainSection(q)).toMatch(/^== quality signals ==\nscenario/);
+    expect(qualitySection([{ scenario: 'x', orchestrator: 'claude-opus-5-5', run: 1, score: null }] as unknown as RunResult[])).toBeNull();
   });
 });

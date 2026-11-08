@@ -5,9 +5,28 @@ import type { AgentConfig, AgentRole } from '@console/shared';
  * process, not in the frozen protocol note (console/protocol.ts). Budget: under 400 tokens; a test in roles.test.ts pins the size and
  * every point of the brief. The protocol note still says HOW to call the tools; this says how to lead.
  */
+/** Always on (docs/cycle2-plan.md, T-C; 30 words): how many workers, and how not to collide. */
+export const TEAM_SIZE_RULE =
+  'One builder per disjoint file set, at most three for an app under ten files, at most one reviewer; never two workers on one file; sequential work gets one writer. ';
+/** Behind the `textFirstChecks` option (18 words): check with text before pictures. */
+export const TEXT_FIRST_RULE = ' Check the app with text or DOM assertions first; take at most one screenshot, and keep it small.';
+/** Behind the `teamShapes` option (10 words): the pointer to the shapes text. */
+export const TEAM_SHAPES_RULE = ' Call `team { shapes: true }` to see three team shapes.';
+
+/** Behind the `ownership` option (19 words): the orchestrator owns the shared files, then spawns builders with disjoint `owns`. */
+export const OWNERSHIP_RULE = ' Own the shared files yourself: write the skeleton and shared interface first, then spawn builders with disjoint `owns`.';
+
+/** Optional playbook lines, all off by default so a caller that passes nothing gets ORCHESTRATOR_PLAYBOOK unchanged. */
+export interface PlaybookOptions {
+  textFirstChecks?: boolean;
+  teamShapes?: boolean;
+  ownership?: boolean;
+}
+
 export const ORCHESTRATOR_PLAYBOOK =
   'You lead a team of workers: you plan and coordinate, they build. ' +
   'Size the team yourself from the task: one worker per independent piece (an app with several files or pages is several pieces); work alone only on a one-file task. ' +
+  TEAM_SIZE_RULE +
   'If the user asks for a team, spawn at least two workers before you write any file yourself. ' +
   'Finish only after every worker has reported and you have checked the deliverable the way the user will use it (open the app, run the tests) and fixed what fails. ' +
   'Spawn directly and tell the user what you did; team changes under three workers need no permission. ' +
@@ -41,8 +60,17 @@ export const ROLE_DEFAULTS: Record<AgentRole, { model: string; sprite: string }>
   governor: { model: 'claude-haiku-5-5', sprite: 'sage' },
 };
 
-/** The prompt an agent actually launches with: its own if it has one, else the role's default ('' for none/governor). */
-export function effectiveRolePrompt(config: Pick<AgentConfig, 'role' | 'systemPrompt'>): string {
+/** The orchestrator playbook plus the optional lines the options switch on. */
+export function orchestratorPlaybook(options: PlaybookOptions = {}): string {
+  return ORCHESTRATOR_PLAYBOOK + (options.textFirstChecks ? TEXT_FIRST_RULE : '') + (options.teamShapes ? TEAM_SHAPES_RULE : '') + (options.ownership ? OWNERSHIP_RULE : '');
+}
+
+/**
+ * The prompt an agent actually launches with: its own if it has one, else the role's default ('' for none/governor).
+ * `options` only touches the orchestrator's default playbook; a prompt the user typed is never changed.
+ */
+export function effectiveRolePrompt(config: Pick<AgentConfig, 'role' | 'systemPrompt'>, options: PlaybookOptions = {}): string {
   const own = config.systemPrompt.trim();
-  return own !== '' ? config.systemPrompt : (ROLE_PROMPTS[config.role] ?? '');
+  if (own !== '') return config.systemPrompt;
+  return config.role === 'orchestrator' ? orchestratorPlaybook(options) : (ROLE_PROMPTS[config.role] ?? '');
 }

@@ -195,3 +195,60 @@ export class RetryQueue {
     return this.items.size;
   }
 }
+
+/** What the console writes to an orchestrator whose last two turns changed nothing (docs/cycle2-plan.md, T-C). */
+export const STALL_NUDGE = '[console] stalled: restate facts, guesses and plan, then change the board';
+/** What the console writes to an orchestrator that told the user a worker's piece is done while the worker is still working. */
+export const CLAIM_NUDGE = (name: string): string => `[console] ${name} is still working: do not tell the user it is done`;
+
+/** One orchestrator turn: did it change the board, any file, or the set of workers. */
+export interface TurnChange {
+  boardChanged: boolean;
+  filesChanged: boolean;
+  workersChanged: boolean;
+}
+
+/** True when the last TWO turns changed nothing at all. Fewer than two turns is never a stall. */
+export function stallCheck(turns: readonly TurnChange[]): boolean {
+  if (turns.length < 2) return false;
+  return turns.slice(-2).every((t) => !t.boardChanged && !t.filesChanged && !t.workersChanged);
+}
+
+const CLAIM_WORDS = String.raw`(?:done|finished|complete|completed|ready|all set|it works|everything works|works now)`;
+/** "not done", "isn't finished", "almost ready", "when it is done", "once done": the claim word is negated or conditional. */
+const NEGATED = new RegExp(
+  String.raw`\b(?:not|isn't|isnt|aren't|arent|never|almost|nearly|hardly|until|when|once|after|before|if|unless|as soon as)\b(?:\s+\w+){0,2}?\s+${CLAIM_WORDS}\b`,
+  'i',
+);
+/** A sentence that makes a claim: the claim word is the predicate ("is done", "are finished", "it works", "all done", or it starts the sentence). */
+const CLAIM = new RegExp(
+  String.raw`(?:\b(?:is|are|was|were|now|all|have|has|been|it's|that's|they're|i'm|we're|i am|we are)\s+(?:now\s+|all\s+|been\s+)?${CLAIM_WORDS}\b|\bit works\b|^\W*${CLAIM_WORDS}\b)`,
+  'i',
+);
+
+/** The sentences of `text` that claim completion: statements, not questions, not negated or conditional. */
+function claimSentences(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
+    const s = raw.trim();
+    if (s === '' || s.endsWith('?')) continue;
+    if (NEGATED.test(s)) continue;
+    if (CLAIM.test(s)) out.push(s);
+  }
+  return out;
+}
+
+/**
+ * The name of a worker that is still working when `text` tells the user the work is done, else null. A claim is a statement (not a
+ * question, not negated or conditional) using done / finished / complete / ready / "it works". With several workers still working it
+ * returns the first whose name the claim mentions, else the first working worker in roster order.
+ */
+export function claimCheck(text: string, roster: ReadonlyArray<{ name: string; status: string }>): string | null {
+  const working = roster.filter((w) => w.status === 'working');
+  if (working.length === 0) return null;
+  const claims = claimSentences(text);
+  if (claims.length === 0) return null;
+  const lower = claims.join(' ').toLowerCase();
+  const named = working.find((w) => w.name !== '' && lower.includes(w.name.toLowerCase()));
+  return (named ?? working[0]!).name;
+}

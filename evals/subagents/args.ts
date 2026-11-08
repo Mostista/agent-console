@@ -54,6 +54,8 @@ export interface EvalArgs {
   settings: Record<string, unknown> | null;
   /** --arm: a free label for this round's configuration, printed in summary.md and the scoreboard. */
   arm: string | null;
+  /** --revisit-delay: minutes the harness really waits, after the orchestrator has finished, before it sends the change request of `revisit` (0 = at once). */
+  revisitDelayMin: number;
 }
 
 export const USAGE = `Usage: npm run eval:subagents -- [options]
@@ -83,6 +85,8 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
   --worker-model sonnet|haiku        every selected spawn scenario asks for workers of this model (modelRule.all) and its brief gets "Spawn workers with model <m>."
   --settings '<json>' | @file.json   a JSON object PATCHed to /api/settings of the isolated server before the first run (e.g. '{"workerCacheTtl":"5m"}');
                                      stored in results.json under arm.settings; a non-2xx answer stops the round
+  --revisit-delay MIN                scenario revisit: wait this many minutes (fractions allowed, default 0 = at once) after the orchestrator finished before the user
+                                     revives it and sends the change request; the wait is logged and does not count against the scenario timeout
   --arm LABEL                        a free label for this round's configuration (results.json arm.label, summary.md header, scoreboard)
 A round ends with the same token accounting as --tokens (tokens.json, tokens.md in the round folder).
 Ports: EVAL_SERVER_PORT (default 4950), EVAL_WEB_PORT (default 4951). Never 4318 / 5173.`;
@@ -129,6 +133,15 @@ export function parseSettingsJson(v: string | undefined): Record<string, unknown
   return parsed as Record<string, unknown>;
 }
 
+/** --revisit-delay: minutes, 0 to MAX_REVISIT_DELAY_MIN (fractions allowed). */
+export const MAX_REVISIT_DELAY_MIN = 180;
+export function parseRevisitDelay(v: string | undefined): number {
+  if (v === undefined) return 0;
+  const n = Number(v);
+  if (v.trim() === '' || !Number.isFinite(n) || n < 0 || n > MAX_REVISIT_DELAY_MIN) throw new Error(`--revisit-delay must be a number of minutes from 0 to ${MAX_REVISIT_DELAY_MIN} (got "${v}")`);
+  return n;
+}
+
 function parseArm(v: string | undefined): string | null {
   if (v === undefined) return null;
   const label = v.trim();
@@ -162,6 +175,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       'worker-model': { type: 'string' },
       settings: { type: 'string' },
       arm: { type: 'string' },
+      'revisit-delay': { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
@@ -191,6 +205,7 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     workerModel: parseWorkerModel(values['worker-model']),
     settings: parseSettingsJson(values.settings),
     arm: parseArm(values.arm),
+    revisitDelayMin: parseRevisitDelay(values['revisit-delay']),
     orchestrators: [...new Set(csv(values.orchestrator, ['haiku']).map(resolveOrchestrator))],
     scenarios: [...new Set(scenarios)],
     categories,

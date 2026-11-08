@@ -165,6 +165,18 @@ Target: fixed overhead per request <= 1,000 input tokens. **No longer holds.** T
 - The parent name in the worker note is "orchestrator". The worker was measured with `CONSOLE_SUBAGENT=1` and no `CONSOLE_APPROVE`.
 - Two earlier script launches failed before any request was sent (a stdin line-ending bug of mine, no output, no API call) and are not counted.
 
+### Playbook with the cycle 2 lines (2026-11-08, builder T-C)
+
+The orchestrator playbook after docs/cycle2-plan.md T-C: the always-on team-size rule (30 words) and the two optional lines (`textFirstChecks`, 18 words; `teamShapes`, 10 words). Measured as the difference of a trivial `claude -p` run with `--append-system-prompt <playbook>`, `claude-haiku-5-5`, `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, CLAUDE*/ANTHROPIC* stripped, one run each (3 live runs). Sums are `input + cache_creation + cache_read`; the prefix without any playbook was not run, so only the differences between rows are meaningful.
+
+| Playbook | Chars | Run sum | Delta vs old | Playbook tokens (old = 412 from C2 - C1 above) |
+|---|---|---|---|---|
+| Old (HEAD before T-C) | 1428 | 10587 | 0 | 412 |
+| New, default options (team-size rule) | 1591 | 10635 | +48 | about 460 |
+| New, `textFirstChecks` and `teamShapes` on | 1743 | 10685 | +98 | about 510 |
+
+The always-on rule costs 48 tokens (0.29 per character), so an orchestrator on defaults pays about 460 playbook tokens per call instead of 412 (about +12%); both optional lines together add 50 more. The 412 baseline came from a different harness (MCP, protocol note) so the 460 and 510 are the baseline plus the measured delta. A single run per row has a few tokens of noise (the cached portion was identical, 3396, in all three runs).
+
 ## 3. Token accounting of the stored eval runs (2026-10-31)
 
 Plan: section 1, directions D2, D5, D6, D8, D9, measured on what the harness already stored. No agent was run for this. Tool: `npm run eval:subagents -- --tokens DIR[,DIR...]` (`evals/subagents/tokens.ts` is the pure accounting, `tokens-folder.ts` the disk access and tables, tests in `tokens.test.ts` and `tokens-folder.test.ts`). It writes `tokens.json` and `tokens.md` into every folder it reads and prints the combined summary; the per-round tables in appendix A are its output, grouped by round.

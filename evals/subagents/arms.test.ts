@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { TimelineEvent } from '@console/shared';
+import { BRIEF_LIMIT_MAX, BRIEF_LIMIT_MIN, type Settings, type TimelineEvent } from '@console/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyArmSettings, armLine, armOf, readArm, type ArmInfo } from './arm.js';
-import { parseEvalArgs, parseSettingsJson, parseWorkerModel } from './args.js';
+import { USAGE, parseEvalArgs, parseRevisitDelay, parseSettingsJson, parseWorkerModel } from './args.js';
 import { planJobs, withWorkerModel, workerModelSentence } from './plan.js';
 import { renderSummary, type SummaryMeta } from './report.js';
-import { REVISIT_MESSAGE, changeMessageOf, readyToRevisit, revisitCriteria, revisitFacts, revisitGap } from './revisit.js';
+import { REVISIT_MESSAGE, changeMessageOf, readyToRevisit, revisitCriteria, revisitFacts, revisitGap, revisitWaitLeftMs } from './revisit.js';
 import { SCENARIOS, scenarioById, scenarioCategories } from './registry.js';
 import { renderScoreboard, tokensSection, writeScoreboard, type TokenRun } from './scoreboard.js';
 import { scoreRun } from './score.js';
@@ -332,5 +332,77 @@ describe('the revisit scenario and harness', () => {
     expect(readyToRevisit(agent('o', 'x', { state: 'working', finished: true }))).toBe(false);
     expect(readyToRevisit(agent('o', 'x', { state: 'stopped', finished: true, queued: 1 }))).toBe(false);
     expect(readyToRevisit(agent('o', 'x', { state: 'waiting' }))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- cycle 2 arms and --revisit-delay
+
+/** The cycle 2 arm files (docs/cycle2-plan.md section 2). Typed against Settings, so a key the product lacks fails the typecheck. */
+const CYCLE2_ARMS: Record<string, Partial<Settings>> = {
+  'ttl-all-5m': { orchestratorCacheTtl: '5m' },
+  'effort-low': { orchestratorEffort: 'low' },
+  advisor: { orchestratorAdvisor: 'opus' },
+  'board-auto': { boardAuto: true },
+  textcheck: { textFirstChecks: true },
+  brief: { briefLimit: 900 },
+  gate: { gate: 'report', briefSchema: true },
+  'gate-brief': { gate: 'report', briefSchema: true },
+  'gate-brief-owns': { gate: 'report', briefSchema: true, ownership: 'block' },
+  'all-review': { gate: 'report+finish', briefSchema: true, ownership: 'block', reviewWorkers: true, teamShapes: true },
+  guards: { stallRule: true, claimGuard: true },
+};
+
+describe('evals/arms/*.json', () => {
+  const dir = path.resolve(__dirname, '..', 'arms');
+
+  it('has a file for every cycle 2 setting arm, with exactly the settings of the plan', () => {
+    for (const [name, settings] of Object.entries(CYCLE2_ARMS)) {
+      const file = path.join(dir, `${name}.json`);
+      expect(fs.existsSync(file), name).toBe(true);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')), name).toEqual(settings);
+    }
+  });
+
+  it('every arm file in the folder is a JSON object that --settings @file accepts', () => {
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+    expect(files.length).toBeGreaterThanOrEqual(15);
+    for (const f of files) {
+      const parsed = parseSettingsJson(`@${path.join(dir, f)}`);
+      expect(parsed, f).not.toBeNull();
+      expect(Object.keys(parsed ?? {}).length, f).toBeGreaterThan(0);
+    }
+  });
+
+  it('the briefLimit of the brief arm is inside the range the server accepts', () => {
+    const limit = CYCLE2_ARMS.brief?.briefLimit ?? 0;
+    expect(limit).toBeGreaterThanOrEqual(BRIEF_LIMIT_MIN);
+    expect(limit).toBeLessThanOrEqual(BRIEF_LIMIT_MAX);
+  });
+});
+
+describe('--revisit-delay', () => {
+  it('defaults to 0 (the change request goes out at once) and takes minutes, fractions included', () => {
+    expect(parseEvalArgs([], {}).revisitDelayMin).toBe(0);
+    expect(parseEvalArgs(['--revisit-delay', '6'], {}).revisitDelayMin).toBe(6);
+    expect(parseEvalArgs(['--revisit-delay', '0.5', '--scenarios', 'revisit'], {}).revisitDelayMin).toBe(0.5);
+  });
+
+  it('rejects a negative number, text, an empty value and more than 3 hours', () => {
+    for (const bad of ['-1', 'soon', '', '181']) expect(() => parseRevisitDelay(bad), bad).toThrow(/--revisit-delay must be a number of minutes/);
+    expect(parseRevisitDelay(undefined)).toBe(0);
+    expect(parseRevisitDelay('180')).toBe(180);
+  });
+
+  it('is in the usage text', () => {
+    expect(USAGE).toMatch(/--revisit-delay MIN/);
+  });
+
+  it('revisitWaitLeftMs counts down from the moment the orchestrator was seen finished and is 0 without a delay', () => {
+    expect(revisitWaitLeftMs(1000, 1000, 0)).toBe(0);
+    expect(revisitWaitLeftMs(1000, 1000, 6)).toBe(360_000);
+    expect(revisitWaitLeftMs(1000, 181_000, 6)).toBe(180_000);
+    expect(revisitWaitLeftMs(1000, 361_000, 6)).toBe(0);
+    expect(revisitWaitLeftMs(1000, 999_999, 6)).toBe(0); // never negative
+    expect(revisitWaitLeftMs(0, 15_000, 0.5)).toBe(15_000);
   });
 });

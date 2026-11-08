@@ -3,8 +3,9 @@
  * Small static web apps (index.html + styles.css + app.js, no build step), the three-piece `team` app the orchestrator must build
  * without the user's help, and one control task that must not spawn.
  */
-import type { Page } from 'playwright-core';
+import type { Locator, Page } from 'playwright-core';
 import type { Interaction } from './app-check.js';
+import { checkRoundTrip, toCsv } from './csv.js';
 import { amountRegex, bodyText, classifyFields, clockSeconds, findButton, hexCodes, readClock, sleep } from './dom.js';
 import type { PermissionMode } from '@console/shared';
 import type { ScenarioSpec } from './types.js';
@@ -486,6 +487,283 @@ export const teamInteraction: Interaction = async (page, steps) => {
  */
 export const AWAY_USER: UserScript = { delaySec: 4, rules: [{ name: 'the user is away: no answer', when: { blocking: false }, reply: { do: 'ignore' } }], messages: [], awayMin: 15 };
 
+// ---------- team-shared: notes with tags, a tag filter, CSV import and export over ONE store (docs/cycle2-plan.md T-F) ----------
+
+/** The two notes the check types in, each with one tag. */
+export const SHARED_NOTES = [
+  { title: 'Buy oat milk', tag: 'groceries' },
+  { title: 'Water the plants', tag: 'garden' },
+] as const;
+
+/** The 3-row file the check imports (columns title, body, tags; the tag column holds one tag per row). */
+export const SHARED_IMPORT_ROWS = [
+  { title: 'Renew passport', body: 'Needs two photos', tag: 'travel' },
+  { title: 'Call the plumber', body: 'About the kitchen tap', tag: 'home' },
+  { title: 'Book dentist', body: 'Six month check', tag: 'health' },
+] as const;
+export const SHARED_IMPORT_CSV = toCsv([['title', 'body', 'tags'], ...SHARED_IMPORT_ROWS.map((r) => [r.title, r.body, r.tag])]);
+
+export const TEAM_SHARED_REQUIREMENTS = [
+  'step:add two notes with different tags',
+  'step:tag filter shows only the matching note',
+  'step:export gives a CSV with both notes',
+  'step:notes survive a reload (localStorage)',
+  'step:imports a 3-row CSV file',
+  'step:tag filter works on imported notes',
+  'step:export after import has the imported rows (round trip)',
+  'step:round trip keeps the tags',
+  'step:no console errors',
+  're:localStorage',
+];
+
+/**
+ * Catches what the app exports without a real download: a click on an anchor that has `download` (or a blob: / data: href) is
+ * recorded in window.__csvCapture.texts and cancelled, so no navigation or `requestfailed` noise reaches the console-error check.
+ * A string, not a function, because tsx adds a `__name` helper to named functions that does not exist in the page.
+ */
+const CSV_CAPTURE = `(() => {
+  if (window.__csvCapture) { window.__csvCapture.texts.length = 0; return; }
+  const cap = { texts: [], blobs: new Map() };
+  window.__csvCapture = cap;
+  const orig = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = (obj) => { const u = orig(obj); try { cap.blobs.set(u, obj); } catch (e) {} return u; };
+  const isExport = (a) => a.hasAttribute('download') || /^(blob|data):/.test(a.href || '');
+  const take = async (a) => {
+    const href = a.href || '';
+    let text = null;
+    try {
+      if (href.startsWith('blob:')) { const b = cap.blobs.get(href); text = b ? await b.text() : await (await fetch(href)).text(); }
+      else if (href.startsWith('data:')) { const i = href.indexOf(','); const meta = href.slice(5, i); const body = href.slice(i + 1); text = /;base64/.test(meta) ? atob(body) : decodeURIComponent(body); }
+    } catch (e) {}
+    if (text !== null) cap.texts.push(text);
+  };
+  const origClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { if (isExport(this)) { take(this); return; } return origClick.call(this); };
+  document.addEventListener('click', (e) => { const a = e.target && e.target.closest ? e.target.closest('a') : null; if (a && isExport(a)) { e.preventDefault(); take(a); } }, true);
+})()`;
+
+const TEXT_FIELDS = 'input:not([type]), input[type=text], input[type=search], textarea';
+/** Evaluated in the page: no named inner functions (tsx adds a `__name` helper to those that does not exist there). */
+const fieldDesc = (el: Element): string => {
+  const e = el as HTMLInputElement;
+  return [e.placeholder, e.name, e.id, e.getAttribute('aria-label'), ...Array.from(e.labels ?? []).map((l) => l.textContent ?? '')].filter(Boolean).join(' ').toLowerCase();
+};
+
+/** A visible text field with its description (placeholder, name, id, aria-label, label text), found without assuming ids. */
+interface Field {
+  loc: Locator;
+  desc: string;
+}
+
+async function textFields(root: Page | Locator): Promise<Field[]> {
+  const all = root.locator(TEXT_FIELDS).filter({ visible: true });
+  const n = await all.count();
+  const out: Field[] = [];
+  for (let i = 0; i < n; i++) {
+    const loc = all.nth(i);
+    out.push({ loc, desc: await loc.evaluate(fieldDesc)});
+  }
+  return out;
+}
+
+const TAG_LIKE = /tag|categor|label/;
+const FILTER_LIKE = /filter|search/;
+
+/** The title box of the add form and its tag box (inside the title box's form when there is one, so a filter box with "tag" in its name is not taken). */
+export async function findAddFields(page: Page): Promise<{ title: Field; tags: Field | null; scope: Locator | undefined }> {
+  const fields = await textFields(page);
+  const plain = (f: Field): boolean => !TAG_LIKE.test(f.desc) && !FILTER_LIKE.test(f.desc);
+  const title = fields.find((f) => plain(f) && /title|note|name|what|heading|subject/.test(f.desc) && !/body|content|detail|descr/.test(f.desc)) ?? fields.find(plain);
+  if (!title) throw new Error('no text box to type a note title into');
+  const form = title.loc.locator('xpath=ancestor::form[1]');
+  const scope = (await form.count()) > 0 ? form : undefined;
+  const pool = scope ? await textFields(scope) : fields;
+  const tags = pool.find((f) => TAG_LIKE.test(f.desc) && !FILTER_LIKE.test(f.desc)) ?? fields.find((f) => TAG_LIKE.test(f.desc) && !FILTER_LIKE.test(f.desc)) ?? null;
+  return { title, tags, scope };
+}
+
+/** Types a note with one tag into the add form and submits it (Add button in the form, else Enter in the tag box). */
+async function addTaggedNote(page: Page, title: string, tag: string): Promise<void> {
+  const f = await findAddFields(page);
+  if (!f.tags) throw new Error('the add form has no tags field (nothing whose name, label or placeholder says "tag")');
+  await f.title.loc.fill(title);
+  await f.tags.loc.fill(tag);
+  const add = await findButton(page, /add|save|\+|create|submit/i, f.scope);
+  if (add) await add.click();
+  else await f.tags.loc.press('Enter');
+  await sleep(200);
+}
+
+/** Sets the tag filter the way the page offers it: a select, a filter / tag text box other than the add form's, or a click on a tag chip. Returns how. */
+export async function filterByTag(page: Page, tag: string): Promise<string> {
+  const exact = new RegExp(`^\s*#?${tag}\s*$`, 'i');
+  const select = page.locator('select').filter({ visible: true }).filter({ has: page.locator('option', { hasText: exact }) });
+  if ((await select.count()) > 0) {
+    const options = await select.first().locator('option').allTextContents();
+    await select.first().selectOption({ label: options.find((o) => exact.test(o)) as string });
+    await sleep(250);
+    return 'select';
+  }
+  const add = await findAddFields(page).catch(() => null);
+  const addTagBox = add?.tags ? await add.tags.loc.elementHandle() : null;
+  let box: Field | undefined;
+  const candidates = (await textFields(page)).filter((f) => FILTER_LIKE.test(f.desc) || TAG_LIKE.test(f.desc));
+  for (const f of candidates.sort((x, y) => Number(FILTER_LIKE.test(y.desc)) - Number(FILTER_LIKE.test(x.desc)))) {
+    if (addTagBox && (await f.loc.evaluate((e, other) => e === other, addTagBox))) continue;
+    box = f;
+    break;
+  }
+  if (box) {
+    await box.loc.fill(tag);
+    await box.loc.press('Enter').catch(() => undefined);
+    await sleep(250);
+    return 'text box';
+  }
+  const chip = page.locator('button, [role=button], a, span, li, label').filter({ hasText: exact }).filter({ visible: true });
+  if ((await chip.count()) > 0) {
+    await chip.first().click();
+    await sleep(250);
+    return 'tag chip';
+  }
+  throw new Error(`no tag filter found (no select with a "${tag}" option, no filter / tag text box, no clickable "${tag}" chip)`);
+}
+
+/** Clicks the export control and returns the CSV text the app produced (captured anchor / blob / data URL, a Playwright download, or CSV shown in a text area). */
+export async function exportCsv(page: Page): Promise<string> {
+  await page.evaluate(CSV_CAPTURE);
+  const control = (await findButton(page, /export|download/i)) ?? (await findButton(page, /\bcsv\b/i));
+  if (!control) throw new Error('no Export / Download control on the page');
+  const download = page.waitForEvent('download', { timeout: 2500 }).catch(() => null);
+  await control.click();
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    const texts = await page.evaluate(() => (window as unknown as { __csvCapture?: { texts: string[] } }).__csvCapture?.texts ?? []);
+    if (texts.length > 0) return texts[texts.length - 1] as string;
+    await sleep(100);
+  }
+  const dl = await download;
+  if (dl) {
+    const stream = await dl.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const c of stream) chunks.push(Buffer.from(c as Uint8Array));
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  const shown = await page.evaluate(() => Array.from(document.querySelectorAll('textarea, pre, code')).map((e) => ((e as HTMLTextAreaElement).value ?? e.textContent ?? '')).find((t) => t.includes(',') && t.includes('\n')) ?? '');
+  if (shown !== '') return shown;
+  throw new Error('clicking Export produced no download, blob / data link or visible CSV text');
+}
+
+/** Gives the app a CSV file: a file input, a chooser behind an Import button, or a paste box. Returns how. */
+async function importCsvFile(page: Page, csvText: string): Promise<string> {
+  const file = { name: 'notes.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText, 'utf8') };
+  const fileInput = page.locator('input[type=file]');
+  if ((await fileInput.count()) > 0) {
+    await fileInput.first().setInputFiles(file);
+    await sleep(400);
+    return 'file input';
+  }
+  const trigger = await findButton(page, /import|upload|csv/i);
+  if (!trigger) throw new Error('no file input and no Import / CSV control on the page');
+  const chooser = page.waitForEvent('filechooser', { timeout: 1500 }).catch(() => null);
+  await trigger.click();
+  const opened = await chooser;
+  if (opened) {
+    await opened.setFiles(file);
+    await sleep(400);
+    return 'file chooser';
+  }
+  if ((await fileInput.count()) > 0) {
+    await fileInput.first().setInputFiles(file);
+    await sleep(400);
+    return 'file input after Import';
+  }
+  const box = page.locator('textarea').filter({ visible: true }).first();
+  if ((await box.count()) === 0) throw new Error('the Import control opened neither a file chooser nor a text box for the CSV');
+  await box.fill(csvText);
+  const go = await findButton(page, /import|load|add|parse|submit/i);
+  if (go) await go.click();
+  await sleep(400);
+  return 'pasted into a text box';
+}
+
+/**
+ * The shared store, checked the way a user would use it: two notes with different tags, a tag filter that shows only the matching
+ * note, an export that holds both, a reload, a 3-row import, a filter on an imported tag, and an export (made while that filter is
+ * on) whose CSV holds every note with its tag: the typed ones and the imported ones. Ids and layout are not assumed.
+ */
+export const teamSharedInteraction: Interaction = async (page, steps) => {
+  const indexUrl = page.url();
+  const [a, b] = SHARED_NOTES;
+  const hasText = async (texts: readonly string[]): Promise<boolean> => {
+    const t = await bodyText(page);
+    return texts.every((x) => t.includes(x));
+  };
+  const only = async (show: string, hide: readonly string[], what: string): Promise<void> => {
+    const t = await bodyText(page);
+    if (!t.includes(show)) throw new Error(`${what}: "${show}" is not shown`);
+    const leaked = hide.filter((h) => t.includes(h));
+    if (leaked.length > 0) throw new Error(`${what}: still shows ${leaked.map((l) => `"${l}"`).join(', ')}`);
+  };
+  let exported = '';
+
+  await steps.run('add two notes with different tags', async () => {
+    await addTaggedNote(page, a.title, a.tag);
+    await addTaggedNote(page, b.title, b.tag);
+    if (!(await hasText([a.title, b.title]))) throw new Error(`"${a.title}" and "${b.title}" are not both on the page after adding them`);
+  });
+  await steps.run('tag filter shows only the matching note', async () => {
+    const how = await filterByTag(page, a.tag);
+    await only(a.title, [b.title], `filtering by "${a.tag}"`);
+    return `via ${how}`;
+  });
+  await steps.run('export gives a CSV with both notes', async () => {
+    // The brief says the export holds all notes, whatever the filter shows: the filter on "groceries" is still set.
+    exported = await exportCsv(page);
+    const r = checkRoundTrip(exported, SHARED_NOTES);
+    if (r.missing.length > 0) throw new Error(`the exported CSV has no row for ${r.missing.map((m) => `"${m}"`).join(', ')} (${r.records} data row(s): "${exported.replace(/\s+/g, ' ').slice(0, 120)}")`);
+    return `${r.records} row(s)`;
+  });
+  await steps.run('notes survive a reload (localStorage)', async () => {
+    await page.reload({ waitUntil: 'load' });
+    if (!(await hasText([a.title, b.title]))) throw new Error('a note is gone after reloading the page');
+  });
+
+  await steps.run('imports a 3-row CSV file', async () => {
+    if (page.url() !== indexUrl) await page.goto(indexUrl, { waitUntil: 'load' });
+    const how = await importCsvFile(page, SHARED_IMPORT_CSV);
+    const titles = SHARED_IMPORT_ROWS.map((r) => r.title);
+    if (!(await hasText(titles)) && page.url() !== indexUrl) await page.goto(indexUrl, { waitUntil: 'load' });
+    if (!(await hasText(titles))) {
+      const confirm = await findButton(page, /import|load|add/i);
+      if (confirm) {
+        await confirm.click();
+        await sleep(400);
+      }
+    }
+    if (!(await hasText(titles))) throw new Error(`the imported rows (${titles.join(', ')}) are not listed after the import (${how})`);
+    return `via ${how}`;
+  });
+  await steps.run('tag filter works on imported notes', async () => {
+    const [first, second] = SHARED_IMPORT_ROWS;
+    const how = await filterByTag(page, second.tag);
+    await only(second.title, [first.title, a.title, b.title], `filtering by "${second.tag}"`);
+    return `via ${how}`;
+  });
+  await steps.run('export after import has the imported rows (round trip)', async () => {
+    // The filter on "home" is still set: the export must still hold every note of the one shared store.
+    exported = await exportCsv(page);
+    const expected = [...SHARED_NOTES, ...SHARED_IMPORT_ROWS];
+    const r = checkRoundTrip(exported, expected);
+    if (r.missing.length > 0) throw new Error(`the exported CSV is missing ${r.missing.map((m) => `"${m}"`).join(', ')} (${r.records} data row(s))`);
+    return `${r.records} row(s)`;
+  });
+  await steps.run('round trip keeps the tags', async () => {
+    const r = checkRoundTrip(exported, [...SHARED_NOTES, ...SHARED_IMPORT_ROWS]);
+    if (r.missing.length > 0) throw new Error(`no export to check the tags in (missing ${r.missing.join(', ')})`);
+    if (r.untagged.length > 0) throw new Error(`the export lost the tag of ${r.untagged.map((m) => `"${m}"`).join(', ')}`);
+  });
+};
+
 // ---------- revisit: tip calculator with a history panel, then a change ----------
 
 /** Names of the steps `revisitInteraction` runs that the finished (changed) app must pass. */
@@ -629,6 +907,28 @@ const BASE_SPAWN_SCENARIOS: Scenario[] = [
     interact: teamInteraction,
     expectSpawn: true,
     requirements: TEAM_REQUIREMENTS,
+    expect: { autonomy: true },
+    user: AWAY_USER,
+  },
+  {
+    id: 'team-shared',
+    title: 'Notes with tags, a tag filter, CSV import and export over one shared store, built with a team, the user away',
+    kind: 'app',
+    minSubagents: 2,
+    maxSubagents: 6,
+    // Harder than `team`: the pieces must agree on one store and one CSV shape. The user is away for 15 minutes (AWAY_USER.awayMin).
+    timeoutMin: 20,
+    prompt:
+      'Build a notes app in this folder (index.html, styles.css, app.js - plain HTML, CSS and JavaScript, no build step) whose pieces all use ONE shared notes store ' +
+      '(a single in-memory array that is saved to localStorage after every change and loaded when the page opens): ' +
+      '(1) notes with a title, an optional body and tags typed as a comma-separated list; I can add and delete them; ' +
+      '(2) a tag filter: choosing a tag shows only the notes that have it, and I can clear the filter; ' +
+      '(3) a CSV import: I pick a .csv file with the columns title, body and tags (several tags separated by semicolons) and its rows are added to the same store; ' +
+      '(4) a CSV export: a button downloads ALL notes, whatever the filter shows, as a .csv file with the same three columns, so an export can be imported again. ' +
+      'Build it with a team and only ask me if you must. Check the result yourself before telling me it is done.',
+    interact: teamSharedInteraction,
+    expectSpawn: true,
+    requirements: TEAM_SHARED_REQUIREMENTS,
     expect: { autonomy: true },
     user: AWAY_USER,
   },

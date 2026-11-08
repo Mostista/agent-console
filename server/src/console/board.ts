@@ -310,3 +310,25 @@ export function boardFromMilestones(raw: unknown): Board | null {
     });
   return { items, next: items.length + 1 };
 }
+
+/**
+ * boardAuto: `spawn { items }`. The named open items get `owner` and status `doing`; ids that do not exist, or whose item is done
+ * or dropped, are returned in `skipped` and change nothing. Pure: the input board is not modified.
+ */
+export function assignItems(prev: Board | null, ids: readonly string[], owner: string): { board: Board; assigned: string[]; skipped: string[] } {
+  const board = clone(prev);
+  const assigned: string[] = [];
+  const skipped: string[] = [];
+  for (const raw of ids) {
+    const id = raw.trim();
+    const item = board.items.find((i) => i.id === id);
+    if (!item || !isOpenItem(item)) {
+      skipped.push(id);
+      continue;
+    }
+    item.owner = owner;
+    item.status = 'doing';
+    if (!assigned.includes(id)) assigned.push(id);
+  }
+  return { board, assigned, skipped };
+}

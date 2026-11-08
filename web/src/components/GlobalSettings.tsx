@@ -1,5 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { WORKER_MAX_TURNS_MAX, WORKER_MAX_TURNS_MIN, type MessagePolicy, type NotificationSettings, type OrchestratorTools, type PermissionMode, type WorkerCacheTtl } from '@console/shared';
+import {
+  BRIEF_LIMIT_MAX,
+  BRIEF_LIMIT_MIN,
+  GATE_COMMAND_MAX,
+  WORKER_MAX_TURNS_MAX,
+  WORKER_MAX_TURNS_MIN,
+  type GateMode,
+  type MessagePolicy,
+  type NotificationSettings,
+  type OrchestratorAdvisor,
+  type OrchestratorEffort,
+  type OrchestratorTools,
+  type OwnershipMode,
+  type PermissionMode,
+  type WorkerCacheTtl,
+} from '@console/shared';
 import { clampEvery, MILESTONE_EVERY_MAX, MILESTONE_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
 import { playChime, sendTest, useNotificationPermission, type PermissionState } from '../lib/notificationsRuntime';
 import { allPermissionOptions } from '../lib/models';
@@ -300,10 +315,13 @@ function AgentsSection() {
 
 // ---------- Team ----------
 
-const TEAM_TOGGLES: ReadonlyArray<{ key: 'teamActions' | 'autoRevive' | 'rosterReminders'; label: string; hint?: string }> = [
+const TEAM_TOGGLES: ReadonlyArray<{ key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'stallRule' | 'claimGuard' | 'teamShapes'; label: string; hint?: string; on?: boolean }> = [
   { key: 'teamActions', label: 'Orchestrators may retire their workers' },
   { key: 'autoRevive', label: 'Messaging a retired worker revives it' },
   { key: 'rosterReminders', label: 'Roster reminders', hint: 'A one-line roster after each worker report and a nudge when the whole team is idle.' },
+  { key: 'stallRule', label: 'Stall rule', hint: 'Two orchestrator turns with no board, file or worker change get one nudge.', on: false },
+  { key: 'claimGuard', label: 'Claim guard', hint: 'An orchestrator saying it is done while a worker is still working gets one nudge.', on: false },
+  { key: 'teamShapes', label: 'Team shapes', hint: 'The team tool can return the three team shapes, and the playbook points to them.', on: false },
 ];
 
 function TeamSection() {
@@ -313,7 +331,7 @@ function TeamSection() {
     <Section title="Team">
       {TEAM_TOGGLES.map((t) => (
         <Row key={t.key} label={t.label} hint={t.hint}>
-          <Toggle checked={settings?.[t.key] ?? true} label={t.label} disabled={settings === null} onChange={(next) => void updateSettings({ [t.key]: next })} />
+          <Toggle checked={settings?.[t.key] ?? t.on ?? true} label={t.label} disabled={settings === null} onChange={(next) => void updateSettings({ [t.key]: next })} />
         </Row>
       ))}
     </Section>
@@ -330,6 +348,34 @@ const CACHE_TTL_OPTIONS: ReadonlyArray<{ value: WorkerCacheTtl; label: string }>
   { value: '1h', label: '1 hour' },
   { value: '5m', label: '5 minutes' },
 ];
+
+const ORCH_CACHE_TTL_OPTIONS: ReadonlyArray<{ value: WorkerCacheTtl; label: string }> = CACHE_TTL_OPTIONS;
+const EFFORT_OPTIONS: ReadonlyArray<{ value: OrchestratorEffort; label: string }> = [
+  { value: 'default', label: 'Default' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+];
+const ADVISOR_OPTIONS: ReadonlyArray<{ value: OrchestratorAdvisor; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'opus', label: 'Opus' },
+];
+const GATE_OPTIONS: ReadonlyArray<{ value: GateMode; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'report', label: 'On report' },
+  { value: 'report+finish', label: 'Report + finish' },
+];
+const OWNERSHIP_OPTIONS: ReadonlyArray<{ value: OwnershipMode; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'warn', label: 'Warn' },
+  { value: 'block', label: 'Block' },
+];
+
+/** 0 stays 0 (off); 1-299 round up to the minimum; above the maximum clamps. */
+export function clampBriefLimit(n: number): number {
+  const v = Math.round(n);
+  if (v <= 0) return 0;
+  return Math.min(BRIEF_LIMIT_MAX, Math.max(BRIEF_LIMIT_MIN, v));
+}
 
 /** 0 stays 0 (off); 1-4 round up to the minimum; above the maximum clamps. */
 export function clampTurnLimit(n: number): number {
@@ -358,6 +404,23 @@ function TokenSaversSection() {
     if (n !== turnLimit) void updateSettings({ workerMaxTurns: n });
   };
 
+  const briefLimit = settings?.briefLimit;
+  const [briefText, setBriefText] = useState(briefLimit === undefined ? '' : String(briefLimit));
+  const editingBrief = useRef(false);
+  useEffect(() => {
+    if (!editingBrief.current) setBriefText(briefLimit === undefined ? '' : String(briefLimit));
+  }, [briefLimit]);
+  const commitBrief = () => {
+    editingBrief.current = false;
+    if (briefText.trim() === '' || !Number.isFinite(Number(briefText))) {
+      setBriefText(briefLimit === undefined ? '' : String(briefLimit));
+      return;
+    }
+    const n = clampBriefLimit(Number(briefText));
+    setBriefText(String(n));
+    if (n !== briefLimit) void updateSettings({ briefLimit: n });
+  };
+
   const tools = settings?.tokenTools ?? { caveman: false, rtk: false };
   const rtkMissing = settings?.tokenToolsStatus?.rtk === 'missing';
   const loading = settings === null;
@@ -367,13 +430,46 @@ function TokenSaversSection() {
         <Segmented
           full
           label="Orchestrator tools"
-          value={settings?.orchestratorTools ?? 'full'}
+          value={settings?.orchestratorTools ?? 'coordinator'}
           options={ORCHESTRATOR_TOOL_OPTIONS}
           onChange={(value) => void updateSettings({ orchestratorTools: value })}
         />
       </Row>
       <Row label="Worker cache TTL" hint="5m is cheaper per request for workers that keep calling tools." stack>
-        <Segmented full label="Worker cache TTL" value={settings?.workerCacheTtl ?? '1h'} options={CACHE_TTL_OPTIONS} onChange={(value) => void updateSettings({ workerCacheTtl: value })} />
+        <Segmented full label="Worker cache TTL" value={settings?.workerCacheTtl ?? '5m'} options={CACHE_TTL_OPTIONS} onChange={(value) => void updateSettings({ workerCacheTtl: value })} />
+      </Row>
+      <Row label="Orchestrator cache TTL" hint="5m is cheaper per request for an orchestrator that keeps calling tools; 1 hour survives long pauses." stack>
+        <Segmented full label="Orchestrator cache TTL" value={settings?.orchestratorCacheTtl ?? '1h'} options={ORCH_CACHE_TTL_OPTIONS} onChange={(value) => void updateSettings({ orchestratorCacheTtl: value })} />
+      </Row>
+      <Row label="Orchestrator effort" hint="Sets the thinking effort of orchestrators that have none of their own." stack>
+        <Segmented full label="Orchestrator effort" value={settings?.orchestratorEffort ?? 'default'} options={EFFORT_OPTIONS} onChange={(value) => void updateSettings({ orchestratorEffort: value })} />
+      </Row>
+      <Row label="Orchestrator advisor" hint="A Sonnet orchestrator may consult Opus, if the CLI offers it in headless runs." stack>
+        <Segmented full label="Orchestrator advisor" value={settings?.orchestratorAdvisor ?? 'off'} options={ADVISOR_OPTIONS} onChange={(value) => void updateSettings({ orchestratorAdvisor: value })} />
+      </Row>
+      <Row label="Automatic board" hint="Spawning with items sets owner and doing, finish closes them, and the orchestrator skips solo board turns.">
+        <Toggle checked={settings?.boardAuto ?? false} label="Automatic board" disabled={loading} onChange={(next) => void updateSettings({ boardAuto: next })} />
+      </Row>
+      <Row label="Text-first checks" hint="Agents check the app with text or the DOM first, and take at most one small screenshot.">
+        <Toggle checked={settings?.textFirstChecks ?? false} label="Text-first checks" disabled={loading} onChange={(next) => void updateSettings({ textFirstChecks: next })} />
+      </Row>
+      <Row label="Brief length limit" htmlFor="gs-brief" hint={`0 is off. Otherwise ${BRIEF_LIMIT_MIN} to ${BRIEF_LIMIT_MAX} characters; the spawn reply says when a brief is over it.`}>
+        <input
+          id="gs-brief"
+          className="txt num"
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={BRIEF_LIMIT_MAX}
+          value={briefText}
+          disabled={loading}
+          onFocus={() => {
+            editingBrief.current = true;
+          }}
+          onChange={(e) => setBriefText(e.target.value)}
+          onBlur={commitBrief}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        />
       </Row>
       <Row label="Worker turn limit" htmlFor="gs-turns" hint={`0 is off. Otherwise ${WORKER_MAX_TURNS_MIN} to ${WORKER_MAX_TURNS_MAX} turns per task; the report says when a worker stopped at it.`}>
         <input
@@ -398,6 +494,61 @@ function TokenSaversSection() {
       </Row>
       <Row label="rtk Bash filter" hint={rtkMissing ? 'rtk.exe not found. Install rtk or set RTK_PATH, then restart the console.' : 'Shortens Bash output before agents read it.'}>
         <Toggle checked={tools.rtk} label="rtk Bash filter" disabled={loading} onChange={(next) => void updateSettings({ tokenTools: { ...tools, rtk: next } })} />
+      </Row>
+    </Section>
+  );
+}
+
+// ---------- Quality gates ----------
+
+function QualityGatesSection() {
+  const settings = useStore((s) => s.settings);
+  const updateSettings = useStore((s) => s.updateSettings);
+  const loading = settings === null;
+  const saved = settings?.gateCommand;
+  const [command, setCommand] = useState(saved ?? '');
+  const editing = useRef(false);
+  useEffect(() => {
+    if (!editing.current) setCommand(saved ?? '');
+  }, [saved]);
+  const commitCommand = () => {
+    editing.current = false;
+    const next = command.trim();
+    setCommand(next);
+    if (next !== saved) void updateSettings({ gateCommand: next });
+  };
+  return (
+    <Section title="Quality gates">
+      <Row label="Structured briefs" hint="Spawn takes goal, owns, given, done and check, and workers report under five headings.">
+        <Toggle checked={settings?.briefSchema ?? false} label="Structured briefs" disabled={loading} onChange={(next) => void updateSettings({ briefSchema: next })} />
+      </Row>
+      <Row label="Gate" hint="Runs the brief's check command when a worker reports, and the team command when the orchestrator finishes." stack>
+        <Segmented full label="Gate" value={settings?.gate ?? 'off'} options={GATE_OPTIONS} onChange={(value) => void updateSettings({ gate: value })} />
+      </Row>
+      <Row label="Gate command" htmlFor="gs-gate-cmd" hint="Runs when the orchestrator finishes and the gate is on Report + finish. Empty runs nothing.">
+        <input
+          id="gs-gate-cmd"
+          className="txt"
+          type="text"
+          maxLength={GATE_COMMAND_MAX}
+          value={command}
+          disabled={loading}
+          onFocus={() => {
+            editing.current = true;
+          }}
+          onChange={(e) => setCommand(e.target.value)}
+          onBlur={commitCommand}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        />
+      </Row>
+      <Row label="File ownership" hint="A worker writing outside the files its brief owns is warned, or blocked." stack>
+        <Segmented full label="File ownership" value={settings?.ownership ?? 'off'} options={OWNERSHIP_OPTIONS} onChange={(value) => void updateSettings({ ownership: value })} />
+      </Row>
+      <Row label="Review workers" hint="Orchestrators may spawn a read-only reviewer that answers PASS or FIX with up to five findings.">
+        <Toggle checked={settings?.reviewWorkers ?? false} label="Review workers" disabled={loading} onChange={(next) => void updateSettings({ reviewWorkers: next })} />
+      </Row>
+      <Row label="Test writer" hint="Orchestrators may spawn a worker that writes an acceptance script from the brief and contract alone.">
+        <Toggle checked={settings?.testWriter ?? false} label="Test writer" disabled={loading} onChange={(next) => void updateSettings({ testWriter: next })} />
       </Row>
     </Section>
   );
@@ -441,6 +592,7 @@ export function GlobalSettings() {
           <NotificationsSection />
           <AgentsSection />
           <TeamSection />
+          <QualityGatesSection />
           <TokenSaversSection />
           <PermissionsSection />
         </div>

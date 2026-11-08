@@ -13,7 +13,7 @@ import path from 'node:path';
 import { BrowserHost } from './app-check.js';
 import { USAGE, parseEvalArgs } from './args.js';
 import { groupByMode, planJobs } from './plan.js';
-import { aggregate, renderSummary, renderTable } from './report.js';
+import { aggregate, qualitySection, renderPlainSection, renderSummary, renderTable } from './report.js';
 import { rescoreAndWrite } from './rescore.js';
 import { runOne, type EvalContext } from './run.js';
 import { writeScoreboard } from './scoreboard.js';
@@ -110,6 +110,7 @@ async function main(): Promise<void> {
 
   log(`run folder ${runRoot}`);
   log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}${args.plain ? '; PLAIN (bare claude, no console)' : ''}`);
+  if (args.revisitDelayMin > 0) log(`revisit delay: the user waits ${args.revisitDelayMin} min after the orchestrator finished before the change request`);
   if (args.arm || args.settings || args.workerModel) log(`arm ${args.arm ?? '(no label)'}${args.workerModel ? `; workers ${args.workerModel}` : ''}`);
   log(`isolated server on 127.0.0.1:${args.serverPort} (web port ${args.webPort} for the session secret only)`);
 
@@ -171,6 +172,7 @@ async function main(): Promise<void> {
       stuckMs: args.stuckSec * 1000,
       effort: args.effort,
       plain: args.plain,
+      revisitDelayMin: args.revisitDelayMin,
       log,
     };
     // The permission mode is a global setting: scenarios that need different modes run one mode after the other.
@@ -197,6 +199,8 @@ async function main(): Promise<void> {
   }
 
   console.log('\n' + renderTable(aggregate(results)));
+  const quality = qualitySection(results);
+  if (quality) console.log('\n' + renderPlainSection(quality));
   console.log(`\nresults: ${path.join(runRoot, 'results.json')}\nsummary: ${path.join(runRoot, 'summary.md')}`);
 }
 

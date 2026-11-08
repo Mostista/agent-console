@@ -43,6 +43,9 @@ export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch';
  */
 export const COORDINATOR_TOOLS = 'Read,Glob,Grep,Bash';
 
+/** The tool list of a reviewer (spawn kind 'review', setting reviewWorkers): read-only plus Bash to run the check. Same list as the coordinator. */
+export const REVIEW_TOOLS = COORDINATOR_TOOLS;
+
 /** The env var that sets the CLI's prompt cache lifetime; `workerCacheTtl: '5m'` sets it for workers only. */
 export const CACHE_TTL_ENV = 'CLAUDE_CODE_PROMPT_CACHE_TTL';
 
@@ -99,10 +102,31 @@ export interface LaunchLevers {
   orchestrator: boolean;
   /** 'coordinator': an orchestrator gets COORDINATOR_TOOLS instead of LEAN_TOOLS. */
   orchestratorTools?: 'full' | 'coordinator';
+  /** 'readonly': a worker gets REVIEW_TOOLS instead of LEAN_TOOLS (a reviewer). Omitted: the normal list. */
+  toolProfile?: 'readonly';
   /** '5m': a worker gets CLAUDE_CODE_PROMPT_CACHE_TTL=5m. */
   workerCacheTtl?: '1h' | '5m';
   /** > 0: a worker gets `--max-turns <n>`. */
   maxTurns?: number;
+  /** '5m': a top-level agent (not a worker) gets CLAUDE_CODE_PROMPT_CACHE_TTL=5m. '1h' or omitted: no env var. */
+  orchestratorCacheTtl?: '1h' | '5m';
+  /** 'low' | 'medium': a top-level agent whose config has no effort gets `--effort <level>`. 'default' or omitted: nothing. */
+  orchestratorEffort?: 'default' | 'low' | 'medium';
+  /** Setting `ownership` 'warn' | 'block' and the worker's `owns` (non-empty): the owns-guard hook gets them as CONSOLE_OWNS / CONSOLE_OWNS_MODE / CONSOLE_WORKDIR. */
+  owns?: { mode: 'warn' | 'block'; paths: readonly string[] };
+}
+
+/** The model id the advisor setting 'opus' adds (docs: code.claude.com/docs/en/advisor accepts full ids such as claude-opus-5-5). */
+export const ADVISOR_MODEL = 'claude-opus-5-5';
+
+/**
+ * The `advisorModel` for a top-level agent's settings file, or null. Only for setting 'opus', a non-worker, and a main model
+ * that is not itself Opus (an Opus advising an Opus is a second full-price read, not a saving).
+ * Verified for CLI 2.1.285: `advisorModel` is a settings key, `--advisor` a hidden flag; both work with `-p`.
+ */
+export function advisorModelFor(setting: 'off' | 'opus' | undefined, mainModel: string, worker: boolean): string | null {
+  if (setting !== 'opus' || worker || /opus/i.test(mainModel)) return null;
+  return ADVISOR_MODEL;
 }
 
 export interface LaunchGlobals {
@@ -160,7 +184,10 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
   args.push('--strict-mcp-config');
   if (config.mcpConfigPath) args.push('--mcp-config', config.mcpConfigPath);
   args.push('--model', config.model);
-  if (config.effort) args.push('--effort', config.effort);
+  const lv = config.levers;
+  const orchEffort = lv && !lv.worker && (lv.orchestratorEffort === 'low' || lv.orchestratorEffort === 'medium') ? lv.orchestratorEffort : null;
+  const effort = config.effort ?? orchEffort; // a per-agent effort always wins
+  if (effort) args.push('--effort', effort);
   if (config.fallbackModel && config.fallbackModel !== config.model) args.push('--fallback-model', config.fallbackModel);
   args.push('--permission-mode', globals.permissionMode);
   if (config.permissionPromptTool) args.push('--permission-prompt-tool', config.permissionPromptTool);
@@ -169,7 +196,7 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
 
   const levers = config.levers;
   if (lean) {
-    const tools = levers?.orchestrator && levers.orchestratorTools === 'coordinator' ? COORDINATOR_TOOLS : LEAN_TOOLS;
+    const tools = levers?.worker && levers.toolProfile === 'readonly' ? REVIEW_TOOLS : levers?.orchestrator && levers.orchestratorTools === 'coordinator' ? COORDINATOR_TOOLS : LEAN_TOOLS;
     args.push('--tools', tools, '--exclude-dynamic-system-prompt-sections');
   }
   if (levers?.worker && levers.maxTurns !== undefined && levers.maxTurns > 0) args.push('--max-turns', String(levers.maxTurns));
@@ -190,7 +217,13 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
     if (config.settingsPath && config.hookLogDir) env.FILTER_LOG_DIR = config.hookLogDir;
   }
   env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(globals.autoCompactWindow ?? AUTO_COMPACT_WINDOW);
+  if (levers?.worker && levers.owns && levers.owns.paths.length > 0) {
+    env.CONSOLE_OWNS = JSON.stringify(levers.owns.paths);
+    env.CONSOLE_OWNS_MODE = levers.owns.mode;
+    env.CONSOLE_WORKDIR = globals.workspaceDir;
+  }
   if (levers?.worker && levers.workerCacheTtl === '5m') env[CACHE_TTL_ENV] = '5m';
+  if (levers && !levers.worker && levers.orchestratorCacheTtl === '5m') env[CACHE_TTL_ENV] = '5m';
 
   return { file: globals.claudeExe, args, env, cwd: globals.workspaceDir };
 }
@@ -232,6 +265,10 @@ export interface AgentSettingsInput {
   finishStopHook?: string | null;
   /** Full path of rtk.exe: adds the PreToolUse Bash hook `rtk hook claude` (any mode). Null or omitted: no hook. */
   rtkPath?: string | null;
+  /** Writes `advisorModel` into the settings file (see advisorModelFor). Null or omitted: no advisor. */
+  advisorModel?: string | null;
+  /** owns-guard hook script: adds the PreToolUse Write/Edit hook. Null or omitted: none (ownership off, or the agent is not a worker with `owns`). */
+  ownsGuardHook?: string | null;
 }
 
 /** The PreToolUse hook that lets rtk rewrite Bash commands (`rtk hook claude` prints JSON with hookSpecificOutput.updatedInput.command). */
@@ -239,6 +276,12 @@ export function buildRtkHookEntry(rtkPath: string): { matcher: string; hooks: Ar
   // Forward slashes, like the other hook commands: the CLI may run hooks through a POSIX shell, where backslashes inside quotes are eaten.
   const exe = rtkPath.replace(/\\/g, '/');
   return { matcher: 'Bash', hooks: [{ type: 'command', command: `"${exe}" hook claude` }] };
+}
+
+/** The PreToolUse hook that keeps a worker to its `owns` files (hooks/owns-guard-hook.mjs; env CONSOLE_OWNS and CONSOLE_OWNS_MODE come from buildLaunch). */
+export const OWNS_GUARD_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit';
+export function buildOwnsGuardHookEntry(hookScriptPath: string): { matcher: string; hooks: Array<{ type: 'command'; command: string }> } {
+  return { matcher: OWNS_GUARD_MATCHER, hooks: [{ type: 'command', command: `node "${hookScriptPath.split('\\').join('/')}"` }] };
 }
 
 /**
@@ -252,8 +295,10 @@ export function buildAgentSettings(input: AgentSettingsInput): Record<string, un
   if (input.finishStopHook) Object.assign(hooks, buildFinishStopHookSettings(input.finishStopHook).hooks);
   // PreToolUse already holds the read guard in lean and ultra: append, never replace.
   if (input.rtkPath) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildRtkHookEntry(input.rtkPath)];
+  if (input.ownsGuardHook) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildOwnsGuardHookEntry(input.ownsGuardHook)];
   if (Object.keys(hooks).length > 0) settings.hooks = hooks;
   if (input.fastMode && supportsFastMode(input.model)) settings.fastMode = true;
+  if (input.advisorModel) settings.advisorModel = input.advisorModel;
   return Object.keys(settings).length > 0 ? settings : null;
 }
 

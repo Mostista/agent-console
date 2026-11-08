@@ -7,7 +7,15 @@ import {
   DEFAULT_NOTIFICATIONS,
   MAX_RUNNING_SUBAGENTS,
   MESSAGE_POLICIES,
+  BRIEF_LIMIT_MAX,
+  BRIEF_LIMIT_MIN,
+  GATE_COMMAND_MAX,
+  GATE_MODES,
+  ORCHESTRATOR_ADVISORS,
+  ORCHESTRATOR_CACHE_TTLS,
+  ORCHESTRATOR_EFFORTS,
   ORCHESTRATOR_TOOLS,
+  OWNERSHIP_MODES,
   SPAWN_MAX_TURNS_MAX,
   SPAWN_MODELS,
   WEEKLY_CUTOFF_DEFAULT,
@@ -59,7 +67,7 @@ import type { SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
 import { externalizeImages, type Outgoing } from './input.js';
-import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
+import { advisorModelFor, buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
 import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { DeltaBatcher } from './deltas.js';
@@ -78,6 +86,7 @@ import {
   pickSubagentSprite,
   reportOutcome,
   subagentPrompt,
+  type SpawnKind,
   taskHeadline,
   uniqueSubagentName,
   neutralizeResultText,
@@ -131,6 +140,19 @@ export interface ConsoleHooks {
   onAgentIdle?(agentId: string, text: string): void;
   /** A worker's turn ended and `text` (its report, possibly empty) was delivered to its parent as `[result from <name>]`. */
   onWorkerResult?(workerId: string, parentId: string, text: string): void;
+  /** A worker made a tool call (settings briefSchema, gate: the console records the files it wrote). */
+  onWorkerToolCall?(workerId: string, name: string, input: Record<string, unknown>): void;
+  /** A worker's tool call came back (setting ownership: the console counts the writes the owns-guard hook denied). */
+  onWorkerToolResult?(workerId: string, ok: boolean, text: string): void;
+  /** A top-level agent made a tool call (settings stallRule: the console notes whether the turn wrote a file). */
+  onAgentToolCall?(agentId: string, name: string, input: Record<string, unknown>): void;
+  /** A top-level agent's turn ended, whether or not anything else is queued for it; `text` is its final message (settings stallRule, claimGuard). */
+  onAgentTurnEnd?(agentId: string, text: string): void;
+  /**
+   * A worker's turn ended with `text`. Null: deliver as is. `{ bounce }`: send that message to the worker instead and wait for its next
+   * report. `{ text }`: deliver this text to the parent. May be a promise (the gate runs a command).
+   */
+  reviewWorkerReport?(workerId: string, parentId: string, text: string): { bounce: string } | { text: string } | Promise<{ bounce: string } | { text: string }> | null;
 }
 
 /** Tool that answers permission prompts when the global mode is not bypassPermissions. */
@@ -259,6 +281,10 @@ export class AgentManager {
   private pending: PendingMessage[] = [];
   /** Per-worker --max-turns from `spawn { maxTurns }`; wins over the workerMaxTurns setting. In memory only. */
   private readonly workerTurnCaps = new Map<string, number>();
+  /** The `owns` paths of each worker (from `spawn`); in memory only, like workerTurnCaps. */
+  private readonly workerOwns = new Map<string, string[]>();
+  /** The `kind` of each worker spawned as a reviewer or test writer (absent: a builder); in memory only, like workerTurnCaps. */
+  private readonly workerKinds = new Map<string, SpawnKind>();
   private rtkMissingLogged = false;
   /** Streamed deltas leave in batches per agent (one /ws frame per ~40 ms, not per delta). */
   private readonly deltas = new DeltaBatcher((agentId, deltas) => this.opts.broadcast({ type: 'transcript.deltas', agentId, deltas }));
@@ -381,11 +407,26 @@ export class AgentManager {
       teamActions: this.storedFlag('teamActions'),
       autoRevive: this.storedFlag('autoRevive'),
       rosterReminders: this.storedFlag('rosterReminders'),
-      orchestratorTools: ORCHESTRATOR_TOOLS.find((t) => t === this.store.getSetting('orchestratorTools')) ?? 'full',
-      workerCacheTtl: WORKER_CACHE_TTLS.find((t) => t === this.store.getSetting('workerCacheTtl')) ?? '1h',
+      orchestratorTools: ORCHESTRATOR_TOOLS.find((t) => t === this.store.getSetting('orchestratorTools')) ?? 'coordinator',
+      workerCacheTtl: WORKER_CACHE_TTLS.find((t) => t === this.store.getSetting('workerCacheTtl')) ?? '5m',
       workerMaxTurns: this.storedMaxTurns(),
       tokenTools: this.storedTokenTools(),
       tokenToolsStatus: { rtk: this.opts.rtkPath ? 'ready' : 'missing' },
+      orchestratorCacheTtl: ORCHESTRATOR_CACHE_TTLS.find((t) => t === this.store.getSetting('orchestratorCacheTtl')) ?? '1h',
+      orchestratorEffort: ORCHESTRATOR_EFFORTS.find((t) => t === this.store.getSetting('orchestratorEffort')) ?? 'default',
+      orchestratorAdvisor: ORCHESTRATOR_ADVISORS.find((t) => t === this.store.getSetting('orchestratorAdvisor')) ?? 'off',
+      boardAuto: this.storedOff('boardAuto'),
+      textFirstChecks: this.storedOff('textFirstChecks'),
+      briefLimit: this.storedBriefLimit(),
+      briefSchema: this.storedOff('briefSchema'),
+      gate: GATE_MODES.find((t) => t === this.store.getSetting('gate')) ?? 'off',
+      gateCommand: (this.store.getSetting('gateCommand') ?? '').trim().slice(0, GATE_COMMAND_MAX),
+      ownership: OWNERSHIP_MODES.find((t) => t === this.store.getSetting('ownership')) ?? 'off',
+      reviewWorkers: this.storedOff('reviewWorkers'),
+      testWriter: this.storedOff('testWriter'),
+      stallRule: this.storedOff('stallRule'),
+      claimGuard: this.storedOff('claimGuard'),
+      teamShapes: this.storedOff('teamShapes'),
     };
   }
 
@@ -393,6 +434,17 @@ export class AgentManager {
   private storedMaxTurns(): number {
     const n = Number(this.store.getSetting('workerMaxTurns'));
     return Number.isInteger(n) && n >= WORKER_MAX_TURNS_MIN && n <= WORKER_MAX_TURNS_MAX ? n : 0;
+  }
+
+  /** briefLimit as saved: 0 (off) or BRIEF_LIMIT_MIN..MAX; anything else reads as off. */
+  private storedBriefLimit(): number {
+    const n = Number(this.store.getSetting('briefLimit'));
+    return Number.isInteger(n) && n >= BRIEF_LIMIT_MIN && n <= BRIEF_LIMIT_MAX ? n : 0;
+  }
+
+  /** A cycle 2 on/off setting that is off until the user switches it on. */
+  private storedOff(key: string): boolean {
+    return this.store.getSetting(key) === 'true';
   }
 
   /** The saved token savers; both off when nothing valid is stored. */
@@ -403,6 +455,23 @@ export class AgentManager {
     } catch {
       return { caveman: false, rtk: false };
     }
+  }
+
+  /** The brief, gate and board switches (ConsoleAgents). */
+  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes'> {
+    const s = this.getSettings();
+    return {
+      briefSchema: s.briefSchema,
+      gate: s.gate,
+      gateCommand: s.gateCommand,
+      boardAuto: s.boardAuto,
+      briefLimit: s.briefLimit,
+      reviewWorkers: s.reviewWorkers,
+      testWriter: s.testWriter,
+      stallRule: s.stallRule,
+      claimGuard: s.claimGuard,
+      teamShapes: s.teamShapes,
+    };
   }
 
   /** The team switches (ConsoleAgents). */
@@ -785,7 +854,7 @@ export class AgentManager {
    * have to be an orchestrator: spawning makes it one in the UI sense without changing its configured role.
    * Throws an ApiError with a short message when it cannot.
    */
-  spawnSubagent(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number }): AgentSummary {
+  spawnSubagent(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number; owns?: string[]; kind?: SpawnKind }): AgentSummary {
     const parent = this.mustGet(parentId);
     if (parent.config.spawnedBy != null) throw badRequest('subagents cannot spawn');
     if (parent.finished) throw new ApiError(409, 'finished', `${parent.config.name} has finished`);
@@ -822,6 +891,8 @@ export class AgentManager {
       if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1 || input.maxTurns > SPAWN_MAX_TURNS_MAX) throw badRequest(`maxTurns must be a whole number from 1 to ${SPAWN_MAX_TURNS_MAX}`);
       this.workerTurnCaps.set(config.id, input.maxTurns);
     }
+    if (input.owns && input.owns.length > 0) this.workerOwns.set(config.id, input.owns);
+    if (input.kind === 'review' || input.kind === 'tests') this.workerKinds.set(config.id, input.kind);
     this.addAgent(config);
     this.journal.event(parentId, 'spawned', `Spawned ${name}: ${taskHeadline(task)}`, config.id);
     try {
@@ -1516,7 +1587,11 @@ export class AgentManager {
       orchestrator: !worker && rt.config.role === 'orchestrator',
       orchestratorTools: s.orchestratorTools,
       workerCacheTtl: s.workerCacheTtl,
+      orchestratorCacheTtl: s.orchestratorCacheTtl,
+      orchestratorEffort: s.orchestratorEffort,
       maxTurns: worker ? (this.workerTurnCaps.get(rt.config.id) ?? s.workerMaxTurns) : 0,
+      ...(worker && this.workerKinds.get(rt.config.id) === 'review' ? { toolProfile: 'readonly' as const } : {}),
+      ...(worker && s.ownership !== 'off' && this.workerOwns.has(rt.config.id) ? { owns: { mode: s.ownership, paths: this.workerOwns.get(rt.config.id)! } } : {}),
     };
   }
 
@@ -1537,9 +1612,10 @@ export class AgentManager {
       // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
       const terse = this.getSettings().tokenTools.caveman ? this.opts.cavemanPrompt : undefined;
-      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse);
+      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build');
     }
-    const role = effectiveRolePrompt(rt.config);
+    const s = this.getSettings();
+    const role = effectiveRolePrompt(rt.config, { textFirstChecks: s.textFirstChecks, teamShapes: s.teamShapes, ownership: s.ownership !== 'off' });
     if (!this.opts.mcpServer) return role;
     const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
     return composePrompt(role, boss?.config.name ?? null);
@@ -1660,6 +1736,8 @@ export class AgentManager {
       // Only agents that have the console's finish tool (no subagents, no plain control agents).
       finishStopHook: this.opts.plainAgents || rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
       rtkPath: this.rtkForHook(),
+      advisorModel: advisorModelFor(settings.orchestratorAdvisor, rt.config.model, rt.config.spawnedBy != null),
+      ownsGuardHook: this.leversOf(rt).owns ? path.join(path.dirname(this.opts.readGuardHook), 'owns-guard-hook.mjs') : null,
     });
     if (agentSettings) {
       fs.mkdirSync(agentDir, { recursive: true });
@@ -1896,7 +1974,13 @@ export class AgentManager {
       this.store.confirmSession(sessionId);
     }
     if (out.items.length > 0) this.record(rt, out.items);
-    for (const item of out.items) if (item.kind === 'tool_call') rt.turnToolCalls++;
+    for (const item of out.items) {
+      if (item.kind === 'tool_result' && !item.ok && rt.config.spawnedBy != null) this.consoleHooks?.onWorkerToolResult?.(agentId, item.ok, item.preview);
+      if (item.kind !== 'tool_call') continue;
+      rt.turnToolCalls++;
+      if (rt.config.spawnedBy != null) this.consoleHooks?.onWorkerToolCall?.(agentId, item.name, item.input);
+      else this.consoleHooks?.onAgentToolCall?.(agentId, item.name, item.input);
+    }
     for (const r of out.tokenRecords) this.store.upsertTokenRecord(agentId, sessionId, r);
     if (out.tokenRecords.length > 0) {
       this.hourCache.delete('*');
@@ -1943,6 +2027,13 @@ export class AgentManager {
       // Remember what the turn said; announceIdle hands it to the console once the process reports nothing else is queued.
       const counts = !out.turnEnded.isError && !rt.pendingFinish && !rt.awaitingResult && rt.config.spawnedBy == null && !rt.finished && rt.handoff === null;
       rt.turnTail = counts ? out.turnEnded.resultText.trim() || (this.lastAssistantText(agentId) ?? '').trim() : null;
+      if (counts && rt.turnTail !== null) {
+        try {
+          this.consoleHooks?.onAgentTurnEnd?.(agentId, rt.turnTail);
+        } catch (err) {
+          this.log(`[${rt.config.name}] turn-end hook failed: ${errText(err)}`);
+        }
+      }
     }
     if (out.turnEnded && rt.pendingFinish) {
       // The agent called `finish` and its turn is over: stop the process (no more tokens) and move it to the shelf.
@@ -1965,10 +2056,10 @@ export class AgentManager {
   private onSubagentTurnEnded(rt: Runtime, turn: TurnSummary): void {
     const id = rt.config.id;
     const name = rt.config.name;
-    this.markReported(rt);
     // --max-turns ended the turn: the CLI reports it as an error result, but the worker did work and the parent should get it as a report with a note.
     const atLimit = endedAtTurnLimit(turn.subtype, turn.terminalReason);
     if (turn.isError && !atLimit) {
+      this.markReported(rt);
       const reason = firstLine(turn.resultText) || 'the turn failed';
       this.journal.event(id, 'error', `Failed: ${reason}`);
       this.reportToParent(rt, formatFailureMessage(name, reason), `Failed: ${reason}`, true);
@@ -1981,12 +2072,49 @@ export class AgentManager {
       return;
     }
     const text = turn.resultText.trim() || (this.lastAssistantText(id) ?? '').trim();
+    // The console may check the report first (settings briefSchema, gate): bounce it back to the worker once, or add to what the parent reads.
+    let review: ReturnType<NonNullable<ConsoleHooks['reviewWorkerReport']>> = null;
+    try {
+      if (rt.config.spawnedBy) review = this.consoleHooks?.reviewWorkerReport?.(id, rt.config.spawnedBy, text) ?? null;
+    } catch (err) {
+      this.log(`[${name}] report review failed: ${errText(err)}`);
+    }
+    if (review === null) {
+      this.deliverReport(rt, text, text, atLimit);
+      return;
+    }
+    // The worker still owes its report while the review runs, so its parent cannot finish meanwhile.
+    const settle = (r: { bounce: string } | { text: string } | null): void => {
+      if (this.runtimes.get(id) !== rt || rt.finished || rt.state === 'stopped' || rt.state === 'error') return;
+      if (r && 'bounce' in r) {
+        try {
+          this.sendMessage(id, r.bounce, { automated: true });
+          return;
+        } catch (err) {
+          this.log(`[${name}] could not bounce its report: ${errText(err)}`);
+        }
+      }
+      this.deliverReport(rt, text, r && 'text' in r ? r.text : text, atLimit);
+    };
+    if (review instanceof Promise) {
+      review.then(settle, (err: unknown) => {
+        this.log(`[${name}] report review failed: ${errText(err)}`);
+        settle(null);
+      });
+    } else settle(review);
+  }
+
+  /** Delivers a worker's report: counts it, tells the parent (`shown` is what the parent reads, `text` what the worker wrote). */
+  private deliverReport(rt: Runtime, text: string, shown: string, atLimit: boolean): void {
+    const id = rt.config.id;
+    const name = rt.config.name;
+    this.markReported(rt);
     rt.reports++;
     rt.lastReport = text;
     rt.lastReportAt = this.now();
     this.store.setReports(id, rt.reports);
     const status = this.status(rt);
-    let message = formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }, atLimit);
+    let message = formatResultMessage(name, shown, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }, atLimit);
     const parentId = rt.config.spawnedBy;
     if (parentId && this.getSettings().rosterReminders) {
       // The reporting worker's process may not have gone idle yet: it has just reported, so the roster says so.

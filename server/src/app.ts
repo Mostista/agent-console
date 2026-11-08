@@ -192,7 +192,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     tools.post('/api/console/message', async (req) => ({ text: consoleSvc.message(who(req), body(req)) }));
     tools.post('/api/console/spawn', async (req) => ({ text: consoleSvc.spawn(who(req), body(req)) }));
     tools.post('/api/console/team', async (req) => ({ text: await consoleSvc.team(who(req), body(req)) }));
-    tools.post('/api/console/finish', async (req) => ({ text: consoleSvc.finish(who(req), body(req)) }));
+    tools.post('/api/console/finish', async (req) => ({ text: await consoleSvc.finish(who(req), body(req)) }));
     tools.get<{ Querystring: { waitMs?: string } }>('/api/console/pending', async (req, reply) => {
       let gone = false;
       reply.raw.once('close', () => (gone = true)); // the caller hung up: its messages stay queued

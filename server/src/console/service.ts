@@ -14,13 +14,34 @@ import {
   boardCounts,
   type MessagePolicy,
   type PermissionMode,
+  type Settings,
   type ServerMessage,
   type SpawnModel,
   DEFAULT_SPAWN_MODEL,
   SPAWN_MAX_TURNS_MAX,
   SPAWN_MODELS,
 } from '@console/shared';
-import { formatRoster, formatTeam, neutralizeResultText, type TeamEntry } from '../agent/subagent.js';
+import {
+  claimedNotWritten,
+  claimedNotWrittenNote,
+  formatRoster,
+  formatTeam,
+  hasBriefFields,
+  neutralizeResultText,
+  parseFilesList,
+  parseReport,
+  parseSpawnFields,
+  renderBrief,
+  reportCheckCommand,
+  siblingsFirst,
+  TEST_WRITER_OWNS,
+  verifiedIsEmpty,
+  writtenPath,
+  type SpawnKind,
+  type TeamEntry,
+} from '../agent/subagent.js';
+import { formatGate, gateFailed, runGate } from './gate.js';
+import { shapesText } from './shapes.js';
 import { detectChatQuestion } from './chat-question.js';
 import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } from './question.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -28,10 +49,15 @@ import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
 import { LoopGuard, type GuardVerdict } from './guard.js';
 import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompts } from './bypass.js';
-import { applyBoard, applyMilestones, boardProgress, closeOpenItems, openItems, positionOf, type BoardInput, type BoardResult, type MilestoneInput } from './board.js';
+import { applyBoard, applyMilestones, assignItems, boardProgress, closeOpenItems, openItems, positionOf, type BoardInput, type BoardResult, type MilestoneInput } from './board.js';
 import {
+  CLAIM_NUDGE,
   NudgeLog,
   RetryQueue,
+  STALL_NUDGE,
+  claimCheck,
+  stallCheck,
+  type TurnChange,
   deliveredNowNote,
   formatClock,
   idleTeamNudge,
@@ -78,7 +104,7 @@ export interface ConsoleAgents {
   /** The agent called `finish`: its turn ends, then it is stopped and moved to the shelf. Throws when it already finished. */
   requestFinish?(id: string, input: { outcome: string; decisions: string[] }): void;
   /** Creates a subagent of `parentId` and sends it its task (docs/subagents-spec.md). Throws an ApiError with a short message when it cannot. */
-  spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number }): AgentSummary;
+  spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number; owns?: string[]; kind?: SpawnKind }): AgentSummary;
   /** Names of the agent's workers that are mid-turn (working on the task or a follow-up, or queued for a slot). Idle workers that reported are not listed. */
   runningSubagents?(parentId: string): string[];
   /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
@@ -93,6 +119,10 @@ export interface ConsoleAgents {
   reviveAgent?(id: string, by: string): unknown;
   /** The team switches of the global settings (docs/efficiency-plan.md section 4); all on when absent. */
   teamSettings?(): TeamSettings;
+  /** The cycle-2 switches (docs/cycle2-plan.md section 2) this service reads; all off when absent. */
+  qualitySettings?(): QualitySettings;
+  /** The folder the agent works in (gate commands run there). */
+  workingDir?(id: string): string;
   /** While the weekly cutoff is on (docs/autonomy-plan.md T2): the one line `message` and `spawn` answer with. Null otherwise. */
   cutoffRefusal?(): string | null;
   /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
@@ -107,6 +137,34 @@ export interface TeamSettings {
   rosterReminders: boolean;
 }
 const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, rosterReminders: true };
+
+/** The settings of briefs, reports, gates and the board that this service reads (all off by default). */
+export type QualitySettings = Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit'> &
+  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes'>>;
+const QUALITY_OFF: QualitySettings = { briefSchema: false, gate: 'off', gateCommand: '', boardAuto: false, briefLimit: 0 };
+
+/** The text of the owns-guard hook's block message (hooks/owns-guard-hook.mjs); a failed tool result containing it is a denied write. */
+const DENIED_WRITE_MARK = 'is owned by another worker';
+
+/** What the console remembers about one worker for the checks on its reports. */
+interface WorkerRecord {
+  /** The brief's `check` command, or null. */
+  check: string | null;
+  kind: SpawnKind;
+  /** Paths of the worker's Write/Edit tool calls, as the tool reported them. */
+  written: Set<string>;
+  /** One bounce per report for a missing Verified section, and one for a red gate; both reset when a report is delivered. */
+  verifiedBounced: boolean;
+  gateBounced: boolean;
+  /** Writes the owns-guard hook denied since the last delivered report. */
+  denied: number;
+}
+
+/** What the console decides about a worker's report before the parent sees it: send the worker back once, or deliver this text. */
+export type ReportReview = { bounce: string } | { text: string };
+
+export const VERIFIED_BOUNCE = '[console] your report has no Verified section: run your check and report again';
+export const gateBounce = (tail: string): string => `[console] gate failed: ${tail}; fix and report again`;
 
 function routingOf(a: AgentLite): RoutingAgent {
   return { id: a.id, name: a.name, role: a.role, reportsTo: a.reportsTo, spawnedBy: a.spawnedBy };
@@ -184,6 +242,9 @@ export const STALE_QUESTION_MS = 10 * 60_000;
 /** The note on a question the agent decided itself at `finish`. */
 export const DECIDED_BY_AGENT_NOTE = 'decided by the agent (no answer after 10 min)';
 
+/** briefLimit: the soft note on the spawn reply when the brief is longer than the limit (0 is off). Nothing is cut. */
+export const briefLimitNote = (chars: number, limit: number): string => (limit > 0 && chars > limit ? `(brief was ${chars} chars; keep briefs under ${limit})` : '');
+
 const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const shortId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 10);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
@@ -239,6 +300,13 @@ export class ConsoleService {
   /** Messages a guard refused, delivered by the console itself once the guard lifts (one retry each). */
   private readonly retries = new RetryQueue();
   private readonly nudges: NudgeLog;
+  private readonly workers = new Map<string, WorkerRecord>();
+  /** What the orchestrator's turn in progress has changed so far (settings stallRule, claimGuard). */
+  private readonly turnNow = new Map<string, TurnChange>();
+  /** The summaries of an orchestrator's last two turns. */
+  private readonly turnRing = new Map<string, TurnChange[]>();
+  /** The gate command a test writer's report set for an orchestrator's team (setting testWriter), when `gateCommand` is empty. In memory only. */
+  private readonly adoptedGate = new Map<string, string>();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ConsoleServiceOptions) {
@@ -314,6 +382,7 @@ export class ConsoleService {
   private storeBoard(ownerId: string, res: BoardResult, options: { ids: boolean }): string {
     if (!res.ok) return `error: ${res.error}`;
     this.agents.setBoard(ownerId, res.board);
+    this.markTurn(ownerId, 'boardChanged');
     const total = boardCounts(res.board).total;
     for (const item of res.changed.done) this.journal.event(ownerId, 'milestone', `Reached milestone ${positionOf(res.board, item)} of ${total}: ${item.title}`);
     return `ok ${boardProgress(res.board, options)}`;
@@ -438,6 +507,7 @@ export class ConsoleService {
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (toWorker) this.markTurn(sender.id, 'workersChanged');
     this.journal.message(sender.id, recipient.id, text);
     this.journal.event(sender.id, 'message_sent', `Messaged ${recipient.name}`, recipient.id);
     this.journal.event(recipient.id, 'message_received', `Message from ${sender.name}`, sender.id);
@@ -477,6 +547,7 @@ export class ConsoleService {
 
   /** ConsoleHooks: a worker's turn ended and `text` went to its parent as the result. An empty report earns the parent a nudge. */
   onWorkerResult(workerId: string, parentId: string, text: string): void {
+    this.markTurn(parentId, 'workersChanged');
     if (text.trim() !== '') return;
     const worker = this.routingAgents().find((a) => a.id === workerId);
     if (!worker) return;
@@ -492,6 +563,47 @@ export class ConsoleService {
     if (this.openRequests(agentId).length > 0 || (this.agents.runningSubagents?.(agentId) ?? []).length > 0) return;
     const n = idleTeamNudge(agentId, this.agents.teamOf?.(agentId) ?? [], openItems(board).length);
     if (n) this.nudge(n);
+  }
+
+  // ---- guards on the orchestrator's own turns (settings stallRule and claimGuard; docs/next-steps/cycle2-structures.md row 7) ----
+
+  private markTurn(agentId: string, what: keyof TurnChange): void {
+    const now = this.turnNow.get(agentId) ?? { boardChanged: false, filesChanged: false, workersChanged: false };
+    now[what] = true;
+    this.turnNow.set(agentId, now);
+  }
+
+  /** ConsoleHooks: a top-level agent made a tool call. A Write or Edit counts as a file change for the stall rule. */
+  onAgentToolCall(agentId: string, name: string, input: Record<string, unknown>): void {
+    if (writtenPath(name, input)) this.markTurn(agentId, 'filesChanged');
+  }
+
+  /**
+   * ConsoleHooks: a top-level agent's turn ended; `text` is its final message, the chat the user sees. The turn goes into the agent's
+   * last-two ring. stallRule: two turns that changed no board item, file or worker (a user message or a worker report counts as a change,
+   * so waking up on input is not a stall) earn one STALL_NUDGE. claimGuard: a message that calls the work done while a worker is still
+   * working earns one CLAIM_NUDGE. Both go through `nudge`, so each is sent at most once per 10 minutes (keys `stall|id` and `claim|id`).
+   */
+  onAgentTurnEnd(agentId: string, text: string): void {
+    const summary = this.turnNow.get(agentId) ?? { boardChanged: false, filesChanged: false, workersChanged: false };
+    this.turnNow.delete(agentId);
+    const quality = this.quality();
+    if (!quality.stallRule && !quality.claimGuard) {
+      this.turnRing.delete(agentId);
+      return;
+    }
+    const agent = this.lite(agentId);
+    if (!agent || agent.finished || agent.spawnedBy != null) return;
+    const ring = [...(this.turnRing.get(agentId) ?? []), summary].slice(-2);
+    this.turnRing.set(agentId, ring);
+    if (quality.stallRule && stallCheck(ring)) {
+      this.turnRing.set(agentId, []);
+      this.nudge({ key: `stall|${agentId}`, to: agentId, text: STALL_NUDGE });
+    }
+    if (quality.claimGuard) {
+      const name = claimCheck(text, (this.agents.teamOf?.(agentId) ?? []).map((e) => ({ name: e.name, status: e.state })));
+      if (name) this.nudge({ key: `claim|${agentId}`, to: agentId, text: CLAIM_NUDGE(neutralizeResultText(name).replace(/\s+/g, ' ')) });
+    }
   }
 
   /** Writes the `[console]` line unless the same cause was mentioned in the last 10 minutes or the agent is gone or finished. */
@@ -542,10 +654,21 @@ export class ConsoleService {
    * The `spawn` tool: a top-level agent starts a worker on a full brief and goes on (or ends its turn); the worker's report arrives later and it can be sent follow-ups with `message`. Returns the one line the agent sees.
    * The manager does the work (name, config, first message); its short refusals ("6 subagents are already running") come back as text.
    */
-  spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown; maxTurns?: unknown }): string {
+  spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown; maxTurns?: unknown; goal?: unknown; owns?: unknown; given?: unknown; done?: unknown; check?: unknown; items?: unknown; kind?: unknown }): string {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: subagents cannot spawn';
-    const task = str(input.task)?.trim();
+    const quality = this.quality();
+    const parsed = parseSpawnFields(input, quality.briefSchema);
+    if (!parsed.ok) return parsed.error;
+    const { fields } = parsed;
+    if (fields.kind === 'review' && !quality.reviewWorkers) return 'error: review workers are off (setting reviewWorkers)';
+    if (fields.kind === 'tests') {
+      if (!quality.testWriter) return 'error: test writers are off (setting testWriter)';
+      if (!fields.brief.owns) fields.brief.owns = [TEST_WRITER_OWNS];
+    }
+    // briefSchema on and any structured field present: the fixed-layout brief is the task text (a free-text `task` follows as Notes).
+    const structured = quality.briefSchema && hasBriefFields(fields.brief);
+    const task = (structured ? renderBrief(fields.brief, str(input.task)?.trim() ?? '') : str(input.task)?.trim()) ?? '';
     if (!task) return 'error: task is required';
     const model = input.model === undefined || input.model === null || input.model === '' ? DEFAULT_SPAWN_MODEL : input.model;
     if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(SPAWN_MODELS, model)) return `error: model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`;
@@ -557,22 +680,112 @@ export class ConsoleService {
     const cutOff = this.agents.cutoffRefusal?.();
     if (cutOff) return cutOff;
     try {
-      const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel, ...(typeof turns === 'number' ? { maxTurns: turns } : {}) });
+      const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel, ...(typeof turns === 'number' ? { maxTurns: turns } : {}), ...(fields.brief.owns ? { owns: fields.brief.owns } : {}), ...(fields.kind !== 'build' ? { kind: fields.kind } : {}) });
+      this.workers.set(sub.config.id, { check: fields.brief.check ?? null, kind: fields.kind, written: new Set(), verifiedBounced: false, gateBounced: false, denied: 0 });
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
       const roster = this.rosterLine(agentId);
-      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${roster === '' ? '' : `\n${roster}`}`;
+      const notes = [this.assignNote(agentId, sub.config.name, fields.items, quality), briefLimitNote(task.length, quality.briefLimit)].filter((n) => n !== '');
+      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${notes.map((n) => `\n${n}`).join('')}${roster === '' ? '' : `\n${roster}`}`;
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  /** boardAuto: the `items` of a spawn get the worker as owner and status doing, server-side. Returns the line for the spawn reply, or '' when nothing was asked. */
+  private assignNote(parentId: string, worker: string, items: string[], quality: QualitySettings): string {
+    if (!quality.boardAuto || items.length === 0) return '';
+    const { board, assigned, skipped } = assignItems(this.agentById(parentId)?.board ?? null, items, worker);
+    if (assigned.length > 0) this.agents.setBoard(parentId, board);
+    return [assigned.length > 0 ? `items ${assigned.join(',')} assigned` : '', skipped.length > 0 ? `items ${skipped.join(',')} not open` : ''].filter((n) => n !== '').join('; ');
+  }
+
+  private quality(): QualitySettings {
+    return this.agents.qualitySettings?.() ?? QUALITY_OFF;
+  }
+
+  // ---- worker reports (settings briefSchema and gate) ----
+
+  /** ConsoleHooks: a worker made a tool call. Its Write/Edit paths are what its report's Files section is checked against. */
+  onWorkerToolCall(workerId: string, name: string, input: Record<string, unknown>): void {
+    const rec = this.workers.get(workerId);
+    const written = rec ? writtenPath(name, input) : null;
+    if (rec && written) rec.written.add(written);
+  }
+
+  /** ConsoleHooks: a failed tool call of a worker; the owns-guard hook's block message counts as one denied write. */
+  onWorkerToolResult(workerId: string, ok: boolean, text: string): void {
+    const rec = this.workers.get(workerId);
+    if (rec && !ok && text.includes(DENIED_WRITE_MARK)) rec.denied++;
+  }
+
+  /**
+   * ConsoleHooks: a worker's turn ended with `text`. Null: deliver it as it is (both settings off, or nothing to check). Otherwise
+   * either one bounce back to the worker (no Verified section after writing files; a red gate), or the text the parent gets:
+   * "For siblings" lines first, "claimed but not written: ..." and "gate: <cmd> exit N" appended. A promise when the gate has to run.
+   */
+  reviewWorkerReport(workerId: string, parentId: string, text: string): ReportReview | Promise<ReportReview> | null {
+    const rec = this.workers.get(workerId);
+    const quality = this.quality();
+    if (!rec || text.trim() === '') return null;
+    const typed = quality.briefSchema;
+    const check = quality.gate !== 'off' ? rec.check : null;
+    // A test writer's `Check: <command>` line becomes the team's gate command when none is set (setting testWriter).
+    let adoptNote: string | null = null;
+    if (rec.kind === 'tests' && quality.testWriter && quality.gate !== 'off' && quality.gateCommand.trim() === '') {
+      const cmd = reportCheckCommand(text);
+      if (cmd) {
+        this.adoptedGate.set(parentId, cmd);
+        adoptNote = `gate command set: ${cmd}`;
+      }
+    }
+    if (!typed && !check && rec.denied === 0 && !adoptNote) return null;
+    const sections = typed ? parseReport(text) : null;
+    if (sections && !rec.verifiedBounced && rec.written.size > 0 && verifiedIsEmpty(sections.verified)) {
+      rec.verifiedBounced = true;
+      return { bounce: VERIFIED_BOUNCE };
+    }
+    const deliver = (gateNote: string | null): ReportReview => {
+      rec.verifiedBounced = false;
+      rec.gateBounced = false;
+      const denied = rec.denied;
+      rec.denied = 0;
+      let out = text;
+      if (sections) {
+        out = siblingsFirst(text);
+        const claimed = sections.files === null ? [] : parseFilesList(sections.files);
+        const note = claimedNotWrittenNote(claimedNotWritten(claimed, rec.written));
+        if (note) out += `\n${note}`;
+      }
+      if (denied > 0) out += `\ndenied writes: ${denied}`;
+      if (adoptNote) out += `\n${adoptNote}`;
+      return { text: gateNote ? `${out}\n${gateNote}` : out };
+    };
+    if (!check) return deliver(null);
+    return runGate(check, this.workDir(workerId)).then((res): ReportReview => {
+      if (gateFailed(res) && !rec.gateBounced) {
+        rec.gateBounced = true;
+        return { bounce: gateBounce(res.tail || (res.timedOut ? 'timed out' : `exit ${res.exitCode ?? 'n/a'}`)) };
+      }
+      return deliver(formatGate(check, res));
+    });
+  }
+
+  private workDir(agentId: string): string {
+    try {
+      return this.agents.workingDir?.(agentId) ?? process.cwd();
+    } catch {
+      return process.cwd();
     }
   }
 
   /** The `team` tool: one line per worker, so an orchestrator can decide to wait or move on without being woken by pushes. */
   team(agentId: string): string;
   /** With `retire` the reply is a promise: the workers are on the shelf when it resolves. */
-  team(agentId: string, input: { retire?: unknown }): string | Promise<string>;
-  team(agentId: string, input: { retire?: unknown } = {}): string | Promise<string> {
+  team(agentId: string, input: { retire?: unknown; shapes?: unknown }): string | Promise<string>;
+  team(agentId: string, input: { retire?: unknown; shapes?: unknown } = {}): string | Promise<string> {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
+    if (input.shapes === true) return this.quality().teamShapes ? shapesText() : 'shapes are off (setting teamShapes)';
     const retire = input.retire;
     if (retire === undefined || retire === null || (Array.isArray(retire) && retire.length === 0)) return formatTeam(this.agents.teamOf?.(agentId) ?? []);
     if (!this.teamSettings().teamActions) return 'error: team actions are off in settings';
@@ -648,7 +861,20 @@ export class ConsoleService {
    * The agent says its whole task is done. The manager stops it after the current turn and fills in who it worked with,
    * how long it took and the tokens used. Returns the short reply the agent sees.
    */
-  finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string {
+  finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string | Promise<string> {
+    const first = this.tryFinish(agentId, input, false);
+    if (typeof first === 'string') return first;
+    // Setting gate 'report+finish': the team's command runs first; a red result refuses this finish with its output (a guard catch).
+    const cmd = first.gateCommand;
+    return runGate(cmd, this.workDir(agentId)).then((res) => {
+      if (gateFailed(res)) return `error: you cannot finish yet: ${formatGate(cmd, res)}`;
+      const again = this.tryFinish(agentId, input, true);
+      return typeof again === 'string' ? again : 'error: you cannot finish yet';
+    });
+  }
+
+  /** All of `finish`, except that it hands back `{ gateCommand }` instead of finishing when the gate still has to run (gateDone: it has). */
+  private tryFinish(agentId: string, input: { outcome?: unknown; decisions?: unknown }, gateDone: boolean): string | { gateCommand: string } {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: workers do not finish themselves: your parent retires you when it finishes';
     const outcome = str(input.outcome)?.trim();
@@ -673,6 +899,9 @@ export class ConsoleService {
       const roster = (this.agents.runningSubagents?.(agentId) ?? []).length > 0 ? this.rosterLine(agentId) : '';
       return `error: you cannot finish yet: ${this.openWork(agentId, false, stale.length > 0)}${roster === '' ? '' : `\n${roster}`}`;
     }
+    const quality = this.quality();
+    const gateCommand = quality.gateCommand.trim() || this.adoptedGate.get(agentId) || '';
+    if (!gateDone && quality.gate === 'report+finish' && gateCommand !== '') return { gateCommand };
     const decided = stale.map((q) => `Decided myself: ${clip(q.title.replace(/\s+/g, ' ').trim(), MAX_DECISION - 30)} (no answer)`);
     decisions = [...decisions, ...decided].slice(0, MAX_DECISIONS);
     try {

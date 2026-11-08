@@ -81,6 +81,25 @@ export const ORCHESTRATOR_TOOLS: readonly OrchestratorTools[] = ['full', 'coordi
 /** Prompt cache lifetime of spawned workers. */
 export type WorkerCacheTtl = '1h' | '5m';
 export const WORKER_CACHE_TTLS: readonly WorkerCacheTtl[] = ['1h', '5m'];
+/** Prompt cache lifetime of top-level agents (cycle 2). */
+export type OrchestratorCacheTtl = '1h' | '5m';
+export const ORCHESTRATOR_CACHE_TTLS: readonly OrchestratorCacheTtl[] = ['1h', '5m'];
+/** `--effort` for top-level agents whose config has none. */
+export type OrchestratorEffort = 'default' | 'low' | 'medium';
+export const ORCHESTRATOR_EFFORTS: readonly OrchestratorEffort[] = ['default', 'low', 'medium'];
+/** Opus advisor for a Sonnet orchestrator. */
+export type OrchestratorAdvisor = 'off' | 'opus';
+export const ORCHESTRATOR_ADVISORS: readonly OrchestratorAdvisor[] = ['off', 'opus'];
+/** briefLimit: 0 is off, otherwise MIN..MAX characters of `spawn.task`. */
+export const BRIEF_LIMIT_MIN = 300;
+export const BRIEF_LIMIT_MAX = 4000;
+/** gate: what runs the checks. */
+export type GateMode = 'off' | 'report' | 'report+finish';
+export const GATE_MODES: readonly GateMode[] = ['off', 'report', 'report+finish'];
+export const GATE_COMMAND_MAX = 500;
+/** ownership: a write outside `spawn.owns` is allowed (off), warned about, or denied. */
+export type OwnershipMode = 'off' | 'warn' | 'block';
+export const OWNERSHIP_MODES: readonly OwnershipMode[] = ['off', 'warn', 'block'];
 /** workerMaxTurns: 0 is off, otherwise MIN..MAX. A single worker may also get its own cap from `spawn` (1..SPAWN_MAX_TURNS_MAX). */
 export const WORKER_MAX_TURNS_MIN = 5;
 export const WORKER_MAX_TURNS_MAX = 500;
@@ -112,14 +131,44 @@ export interface Settings {
   autoRevive: boolean;
   /** The one-line roster after worker reports, spawn replies and finish refusals, and the idle-team nudge. Default on. */
   rosterReminders: boolean;
-  /** Tools of top-level orchestrators. Default 'full'. */
+  /** Tools of top-level orchestrators. Default 'coordinator'. */
   orchestratorTools: OrchestratorTools;
-  /** '5m' sets CLAUDE_CODE_PROMPT_CACHE_TTL=5m for spawned workers. Default '1h'. */
+  /** '5m' sets CLAUDE_CODE_PROMPT_CACHE_TTL=5m for spawned workers. Default '5m'. */
   workerCacheTtl: WorkerCacheTtl;
   /** `--max-turns` for spawned workers; 0 is off (default). */
   workerMaxTurns: number;
   /** Default both off. */
   tokenTools: TokenTools;
+  /** '5m' sets CLAUDE_CODE_PROMPT_CACHE_TTL=5m for top-level agents too. Default '1h'. */
+  orchestratorCacheTtl: OrchestratorCacheTtl;
+  /** `--effort` for top-level agents whose config has none. Default 'default' (none). */
+  orchestratorEffort: OrchestratorEffort;
+  /** Opus advisor for a Sonnet orchestrator, if the CLI exposes it headless. Default 'off'. */
+  orchestratorAdvisor: OrchestratorAdvisor;
+  /** `spawn { items }` sets owner and `doing`; `finish` closes; no solo board turns. Default off. */
+  boardAuto: boolean;
+  /** Playbook: check the app with text or DOM first, at most one small screenshot. Default off. */
+  textFirstChecks: boolean;
+  /** Soft cap on `spawn.task` characters; 0 is off (default), otherwise BRIEF_LIMIT_MIN..BRIEF_LIMIT_MAX. */
+  briefLimit: number;
+  /** `spawn` takes goal/owns/given/done/check and workers report under five headings. Default off. */
+  briefSchema: boolean;
+  /** Runs the brief's `check` on report and `gateCommand` on finish. Default 'off'. */
+  gate: GateMode;
+  /** Team-level command run on `finish` when `gate` is 'report+finish'. Up to GATE_COMMAND_MAX characters; default empty. */
+  gateCommand: string;
+  /** A write outside `spawn.owns` warns or is denied. Default 'off'. */
+  ownership: OwnershipMode;
+  /** `spawn { kind: 'review' }`: a read-only reviewer. Default off. */
+  reviewWorkers: boolean;
+  /** `spawn { kind: 'tests' }`: writes an acceptance script from the brief and contract only. Default off. */
+  testWriter: boolean;
+  /** Two orchestrator turns with no board, file or worker change get one nudge. Default off. */
+  stallRule: boolean;
+  /** Orchestrator chat claiming done while a worker is working gets one nudge. Default off. */
+  claimGuard: boolean;
+  /** `team { shapes: true }` returns the three team shapes. Default off. */
+  teamShapes: boolean;
   /** Read-only: whether rtk.exe was found at startup. Not accepted by PATCH. */
   tokenToolsStatus?: { rtk: 'ready' | 'missing' };
   /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */

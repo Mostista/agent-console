@@ -49,22 +49,65 @@ export function pickSubagentSprite(all: readonly string[], parentSprite: string,
   return free ?? usable[siblingSprites.length % usable.length] ?? 'knight';
 }
 
+/** Worker note v3 (setting briefSchema): the report has five headings, which the console parses (parseReport). */
+export const TYPED_REPORT_ASK =
+  'Then end with a report under exactly these headings: Done; Verified (each command, then its result); Files (paths you wrote); Open (what is left); For siblings (what other workers must know, or none). ';
+
 /**
  * The text of the system prompt note of a worker (docs/workers-spec.md, at most 70 words): short and Claude-like. It replaces the
  * console protocol note, because a worker's only console tool is `request` (docs/autonomy-plan.md, T3): the last sentence is the
  * whole guidance for it. `own` is a role prompt the user typed for it (normally empty).
  */
-export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null): string {
+export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null, typedReport = false, kind: SpawnKind = 'build'): string {
   const boss = parentName ?? 'its parent';
   const note =
-    `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
-    'Then reply with a report: what you did, how you verified it, what is left or uncertain. ' +
-    `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task. ` +
-    'Ask your parent with `request` only when you cannot proceed.';
+    kind === 'review'
+      ? reviewerNote(boss)
+      : kind === 'tests'
+        ? testWriterNote(boss)
+        : `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
+          (typedReport ? TYPED_REPORT_ASK : 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ') +
+          `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task. ` +
+          'Ask your parent with `request` only when you cannot proceed.';
   const base = own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
   // The caveman text (setting tokenTools.caveman) is the last paragraph. Workers only: the orchestrator's prompt never goes through here.
   const terse = terseStyle?.trim();
   return terse ? `${base}\n\n${terse}` : base;
+}
+
+/**
+ * The prompt note of a reviewer (spawn kind 'review', setting reviewWorkers; docs/next-steps/cycle2-structures.md row 4, at most 90 words).
+ * It gets the rendered brief only, never a builder's transcript; its tools are read-only (launch.ts REVIEW_TOOLS).
+ */
+export const reviewerNote = (boss: string): string =>
+  `You are a reviewer for ${boss}. You cannot edit files. Decide whether the work in the files listed below meets each "Done when" bullet (or the task text if there are none). ` +
+  'Run the Check command if one is given, and open the app the way the user will. Reply with PASS or FIX on the first line, then at most five findings, ' +
+  'each naming the requirement, file:line and what you saw. Skip style. ' +
+  'Ask your parent with `request` only when you cannot proceed.';
+
+/** The default `owns` of a test writer (spawn kind 'tests'). */
+export const TEST_WRITER_OWNS = 'tests/';
+
+/**
+ * The prompt note of a test writer (spawn kind 'tests', setting testWriter; structures row 9, at most 90 words). The report's last line
+ * `Check: <command>` becomes the team's gate command (service.ts) when none is set.
+ */
+export const testWriterNote = (boss: string): string =>
+  `You are a test writer for ${boss}. Write tests/acceptance.mjs (or the file the brief names) that checks each "Done when" bullet from the user's point of view, ` +
+  'using node and, if one is already in the work folder, jsdom or a headless browser. Read only the files named in Given or the brief, never the builders\' files. ' +
+  'End your report with a line "Check: <command>" that runs it. ' +
+  'Ask your parent with `request` only when you cannot proceed.';
+
+const CHECK_LINE = /^\s*(?:[-*]\s+)?(?:\*\*|__)?check(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*`?([^`]+?)`?\s*$/i;
+
+/** The command on the last `Check: <command>` line of a report, on one line, at most 400 characters; null when there is none. */
+export function reportCheckCommand(text: string): string | null {
+  let found: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = CHECK_LINE.exec(line);
+    if (m && m[1]!.trim() !== '') found = oneLine(m[1]!).slice(0, 400);
+  }
+  return found;
 }
 
 /** The CLI's result subtype when --max-turns ended the turn. */
@@ -181,4 +224,218 @@ export function reportOutcome(text: string): string {
 /** First line of a task, for "Spawned <name>: <task first line>". */
 export function taskHeadline(task: string): string {
   return oneLine(task.split('\n').find((l) => l.trim() !== '') ?? '');
+}
+
+// ---- structured brief and typed report (setting briefSchema; docs/next-steps/cycle2-structures.md rows 1 and 2) ----
+
+export const SPAWN_KINDS = ['build', 'review', 'tests'] as const;
+export type SpawnKind = (typeof SPAWN_KINDS)[number];
+
+/** The optional structured fields of `spawn`. */
+export interface BriefFields {
+  goal?: string;
+  owns?: string[];
+  given?: string;
+  done?: string[];
+  check?: string;
+}
+
+export const hasBriefFields = (f: BriefFields): boolean =>
+  Boolean(f.goal || f.given || f.check || (f.owns && f.owns.length > 0) || (f.done && f.done.length > 0));
+
+/**
+ * The fixed-layout brief: "Goal: ...\nOwns: a, b\nGiven: ...\nDone when:\n- ...\nCheck: <cmd>". Lines of absent fields are left out;
+ * free text from `task` (if the parent also gave one) follows as "Notes:".
+ */
+export function renderBrief(f: BriefFields, task = ''): string {
+  const lines: string[] = [];
+  if (f.goal) lines.push(`Goal: ${f.goal.trim()}`);
+  if (f.owns && f.owns.length > 0) lines.push(`Owns: ${f.owns.join(', ')}`);
+  if (f.given) lines.push(`Given: ${f.given.trim()}`);
+  if (f.done && f.done.length > 0) lines.push('Done when:', ...f.done.map((d) => `- ${d.trim()}`));
+  if (f.check) lines.push(`Check: ${f.check.trim()}`);
+  if (task.trim() !== '') lines.push(lines.length > 0 ? `Notes: ${task.trim()}` : task.trim());
+  return lines.join('\n');
+}
+
+/** The five headings of a typed report, in the order the worker writes them. */
+export type ReportKey = 'done' | 'verified' | 'files' | 'open' | 'forSiblings';
+export type ReportSections = Record<ReportKey, string | null>;
+
+const REPORT_NAMES: Record<string, ReportKey> = { done: 'done', verified: 'verified', files: 'files', open: 'open', 'for siblings': 'forSiblings' };
+const HEADING = /^\s*(#{1,6}\s*)?(?:[-*]\s+)?(\*\*|__)?(done|verified|files|open|for[ _-]siblings)\b(.*)$/i;
+
+interface FoundSection {
+  key: ReportKey;
+  start: number;
+  end: number;
+  content: string;
+}
+
+/** One line as a heading: the key and the text after it on the same line, or null. A bare word at the start of a sentence ("Done building it") is not a heading. */
+function headingOf(line: string): { key: ReportKey; rest: string } | null {
+  const m = HEADING.exec(line);
+  if (!m) return null;
+  const hashes = m[1];
+  const emphasis = m[2];
+  const name = m[3]!;
+  let rest = m[4]!;
+  let delimited = Boolean(hashes) || Boolean(emphasis);
+  const closer = (): void => {
+    if (emphasis) rest = rest.replace(/^\s*(?:\*\*|__)/, '');
+  };
+  const note = (): void => {
+    rest = rest.replace(/^\s*\([^)]*\)/, ''); // "Verified (command -> result)"
+  };
+  const colon = (): void => {
+    const c = /^\s*(?::|\s[-–—]\s)\s*/.exec(rest);
+    if (c) {
+      delimited = true;
+      rest = rest.slice(c[0].length);
+    }
+  };
+  closer();
+  note();
+  closer();
+  colon();
+  closer();
+  if (rest.trim() === '') delimited = true;
+  if (!delimited) return null;
+  return { key: REPORT_NAMES[name.toLowerCase().replace(/[_-]/g, ' ')]!, rest: rest.trim() };
+}
+
+function scanReport(text: string): { lines: string[]; found: FoundSection[] } {
+  const lines = text.split(/\r?\n/);
+  const heads: { key: ReportKey; at: number; rest: string }[] = [];
+  lines.forEach((line, i) => {
+    const h = headingOf(line);
+    if (h) heads.push({ key: h.key, at: i, rest: h.rest });
+  });
+  const found = heads.map((h, i) => {
+    const end = i + 1 < heads.length ? heads[i + 1]!.at : lines.length;
+    return { key: h.key, start: h.at, end, content: [h.rest, ...lines.slice(h.at + 1, end)].join('\n').trim() };
+  });
+  return { lines, found };
+}
+
+/** The five sections of a typed report. A missing heading is null; a heading with nothing under it is "". The first occurrence of a heading wins. */
+export function parseReport(text: string): ReportSections {
+  const out: ReportSections = { done: null, verified: null, files: null, open: null, forSiblings: null };
+  for (const s of scanReport(text).found) if (out[s.key] === null) out[s.key] = s.content;
+  return out;
+}
+
+const NOTHING = /^(none|n\/a|nothing|no|-|—|\.)\.?$/i;
+/** True when a Verified section is missing, empty or "none". */
+export const verifiedIsEmpty = (verified: string | null): boolean => verified === null || verified.trim() === '' || NOTHING.test(verified.trim());
+
+/** The paths in a Files section: bullets, commas or lines; a note after the path ("a.js (new)", "a.js - the parser") is dropped; "none" gives []. */
+export function parseFilesList(section: string | null): string[] {
+  if (section === null) return [];
+  const out: string[] = [];
+  for (const piece of section.split(/[\n,;]/)) {
+    const cleaned = piece.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/[`*_]/g, '').trim();
+    const token = cleaned.split(/\s+/)[0]?.replace(/[.,;:]+$/, '') ?? '';
+    if (token === '' || NOTHING.test(token) || !/[.\/\\]/.test(token)) continue;
+    if (!out.includes(token)) out.push(token);
+  }
+  return out;
+}
+
+const normPath = (p: string): string => p.replace(/[\\]/g, '/').replace(/[/]+/g, '/').replace(/^\.\//, '').toLowerCase();
+
+/** Claimed paths that no Write/Edit of the worker matches (a relative claim matches the tail of an absolute written path). */
+export function claimedNotWritten(claimed: readonly string[], written: Iterable<string>): string[] {
+  const w = [...written].map(normPath);
+  return claimed.filter((c) => {
+    const n = normPath(c);
+    return !w.some((p) => p === n || p.endsWith(`/${n}`) || n.endsWith(`/${p}`));
+  });
+}
+
+/** "claimed but not written: a.js, b.js", or null when every claim matches. */
+export const claimedNotWrittenNote = (missing: readonly string[]): string | null => (missing.length > 0 ? `claimed but not written: ${missing.join(', ')}` : null);
+
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+/** The path a Write/Edit tool call writes, or null for any other call. */
+export function writtenPath(toolName: string, input: Record<string, unknown>): string | null {
+  if (!WRITE_TOOLS.has(toolName)) return null;
+  const p = input.file_path ?? input.notebook_path ?? input.path;
+  return typeof p === 'string' && p !== '' ? p : null;
+}
+
+/** The report with its "For siblings" section moved to the top as one "For siblings: ..." paragraph (unchanged when that section is missing, empty or "none"). */
+export function siblingsFirst(text: string): string {
+  const { lines, found } = scanReport(text);
+  const sib = found.find((s) => s.key === 'forSiblings');
+  if (!sib || sib.content === '' || NOTHING.test(sib.content)) return text;
+  const rest = [...lines.slice(0, sib.start), ...lines.slice(sib.end)].join('\n').replace(/^\s+/, '');
+  return `For siblings: ${sib.content}\n${rest}`.trimEnd();
+}
+
+/** What `spawn` carries besides name, task, model and maxTurns. */
+export interface SpawnFields {
+  brief: BriefFields;
+  /** Board item ids (setting boardAuto). */
+  items: string[];
+  kind: SpawnKind;
+}
+
+const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const cleanList = (v: string[], max: number): string[] => v.map((x) => oneLine(x).slice(0, max)).filter((x) => x !== '');
+const unsafePath = (p: string): boolean => /^([a-z]:|[\\/])/i.test(p) || p.split(/[\\/]/).includes('..');
+
+/**
+ * The structured fields of a `spawn` call. `strict` (setting briefSchema on): a malformed field is an error with a short text the
+ * parent sees. Not strict: malformed fields are dropped, so the old behaviour (task only) is unchanged.
+ */
+export function parseSpawnFields(input: Record<string, unknown>, strict: boolean): { ok: true; fields: SpawnFields } | { ok: false; error: string } {
+  const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
+  const brief: BriefFields = {};
+  const text = (key: 'goal' | 'given' | 'check', max: number): string | null => {
+    const v = input[key];
+    if (v === undefined || v === null || v === '') return null;
+    if (typeof v !== 'string') return strict ? `${key} must be a string` : null;
+    const t = key === 'check' ? oneLine(v).slice(0, max) : v.trim().slice(0, max);
+    if (key === 'check') brief.check = t;
+    else brief[key] = t;
+    return null;
+  };
+  for (const [key, max] of [['goal', 600], ['given', 3000], ['check', 400]] as const) {
+    const err = text(key, max);
+    if (err) return fail(`error: ${err}`);
+  }
+  if (input.owns !== undefined && input.owns !== null) {
+    if (!isStringList(input.owns)) {
+      if (strict) return fail('error: owns must be a list of relative paths');
+    } else {
+      const owns = cleanList(input.owns, 200).slice(0, 30);
+      const bad = owns.find(unsafePath);
+      if (bad && strict) return fail(`error: owns must be relative paths inside the work folder (${bad})`);
+      if (!bad && owns.length > 0) brief.owns = owns;
+    }
+  }
+  if (input.done !== undefined && input.done !== null) {
+    if (!isStringList(input.done)) {
+      if (strict) return fail('error: done must be a list of 2 to 6 acceptance bullets');
+    } else {
+      const done = cleanList(input.done, 300);
+      if (done.length < 2 || done.length > 6) {
+        if (strict) return fail('error: done must be a list of 2 to 6 acceptance bullets');
+      } else brief.done = done;
+    }
+  }
+  let items: string[] = [];
+  if (input.items !== undefined && input.items !== null) {
+    if (!isStringList(input.items)) {
+      if (strict) return fail('error: items must be a list of board item ids');
+    } else items = cleanList(input.items, 20).slice(0, 20);
+  }
+  let kind: SpawnKind = 'build';
+  if (input.kind !== undefined && input.kind !== null && input.kind !== '') {
+    const k = SPAWN_KINDS.find((x) => x === input.kind);
+    if (k) kind = k;
+    else if (strict) return fail(`error: kind must be one of ${SPAWN_KINDS.join(', ')}`);
+  }
+  return { ok: true, fields: { brief, items, kind } };
 }

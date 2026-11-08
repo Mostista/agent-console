@@ -132,6 +132,14 @@ export function revisitGap(run: RunData): { from: number; to: number } | undefin
   return c ? { from: c.firstFinishSeq, to: c.seq } : undefined;
 }
 
+/**
+ * `--revisit-delay`: how much of the user's absence is left. `readySince` is when the orchestrator was first seen finished and idle;
+ * the change request goes out once this reaches 0 (immediately when `delayMin` is 0).
+ */
+export function revisitWaitLeftMs(readySince: number, now: number, delayMin: number): number {
+  return Math.max(0, readySince + Math.round(delayMin * 60_000) - now);
+}
+
 /** The harness side of the scenario: the user comes back once the orchestrator has finished (on the shelf) and is no longer busy. */
 export function readyToRevisit(orch: Pick<AgentSummary, 'finished' | 'status'>): boolean {
   const busy = orch.status.state === 'starting' || orch.status.state === 'working' || orch.status.queued > 0;

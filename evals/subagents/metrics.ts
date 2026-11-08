@@ -16,10 +16,10 @@ import { lastFooters, scanFollowUps, spawnCallOf, stripResultFooter, workerEnd, 
 
 /**
  * 2: group F gained `depth` (docs/workers-spec.md). 3: group D gained `staleQuestionsDecided`, group F the result-footer figures
- * (`footers`, `workerTokensFooter`). 4: group G "autonomy" (`g`, autonomy.ts; docs/autonomy-plan.md T5). Older stored metrics are
- * computed again from the stored run.
+ * (`footers`, `workerTokensFooter`). 4: group G "autonomy" (`g`, autonomy.ts; docs/autonomy-plan.md T5). 5: group H "quality signals"
+ * (`h`, docs/cycle2-plan.md T-F). Older stored metrics are computed again from the stored run.
  */
-export const METRICS_VERSION = 4;
+export const METRICS_VERSION = 5;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // shapes
@@ -165,6 +165,25 @@ export interface RunMetrics {
    * console's nudges and the minutes the orchestrator spent parked. Absent in metrics stored before version 4.
    */
   g?: AutonomyMetrics;
+
+  /** H. Quality signals (docs/cycle2-plan.md T-F): collisions, unbacked claims, solo board turns, screenshots, verification, red gates. Absent in metrics stored before version 5. */
+  h?: QualitySignals;
+}
+
+/** Group H: the signals that show whether a team structure (gate, ownership, brief schema) is doing its job. */
+export interface QualitySignals {
+  /** Files written (Write / Edit / MultiEdit / NotebookEdit that succeeded) by two or more different agents of the run. */
+  writeConflicts: { count: number; files: { file: string; agents: string[] }[] };
+  /** Paths named after "claimed but not written:" in the `[result from X]` texts the orchestrator received; 0 when the text never appears. */
+  claimedNotWritten: { count: number; paths: string[] };
+  /** Orchestrator model calls whose only tool call was the console board tool (`board` in the plans, `milestones` today). */
+  soloBoardTurns: number;
+  /** Read calls on .png / .jpg / .jpeg files, by all agents and by the orchestrator alone. */
+  screenshots: { total: number; orchestrator: number };
+  /** Verification calls per worker (`isVerificationCall`), averaged over the workers; null without workers. */
+  verificationPerWorker: number | null;
+  /** `gate: <cmd> exit N` lines with N != 0 the orchestrator received (in `[result from]` texts and in tool replies). */
+  gateRed: number;
 }
 
 /** One worker's depth. */
@@ -926,6 +945,116 @@ function depthOf(run: RunData): WorkerDepth {
   };
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// H. quality signals
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The file a Write-family call targets, normalised (slashes, lower case, relative to the agent's folder when it lies inside it). */
+function writtenFile(call: ToolCallItem, cwd: string | null | undefined): string | null {
+  if (!WRITE_TOOLS.has(call.name)) return null;
+  const target = str(call.input.file_path) || str(call.input.notebook_path);
+  if (target === '') return null;
+  const t = slash(target);
+  const base = cwd ? slash(cwd).replace(/\/+$/, '') + '/' : '';
+  return base !== '' && t.startsWith(base) ? t.slice(base.length) : t;
+}
+
+/** Files that two or more different agents of the run wrote to (successful Write / Edit calls only). */
+export function writeConflictsOf(run: RunData): QualitySignals['writeConflicts'] {
+  const byFile = new Map<string, Set<string>>();
+  for (const a of runAgents(run)) {
+    const cwd = (a.worker ? run.subagents.find((s) => s.config.id === a.id)?.config.cwd : null) ?? run.orchestrator.config.cwd;
+    for (const call of calls(a.items)) {
+      const file = writtenFile(call, cwd);
+      if (file === null) continue;
+      const res = resultOf(a.items, call.toolUseId);
+      if (res !== undefined && !res.ok) continue;
+      byFile.set(file, (byFile.get(file) ?? new Set<string>()).add(a.name));
+    }
+  }
+  const files = [...byFile.entries()]
+    .filter(([, agents]) => agents.size >= 2)
+    .map(([file, agents]) => ({ file, agents: [...agents].sort() }))
+    .sort((x, y) => x.file.localeCompare(y.file));
+  return { count: files.length, files };
+}
+
+const CLAIMED_NOT_WRITTEN = /claimed but not written:\s*([^\n]*)/gi;
+const PATH_TOKEN = /[\w./\\-]*\w\.[A-Za-z0-9]{1,8}\b/g;
+
+/** The paths that follow every "claimed but not written:" in a text (the rest of that line; words around the paths are ignored). */
+export function claimedNotWrittenIn(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(CLAIMED_NOT_WRITTEN)) for (const p of (m[1] ?? '').match(PATH_TOKEN) ?? []) out.push(p);
+  return out;
+}
+
+export function claimedNotWrittenOf(run: RunData): QualitySignals['claimedNotWritten'] {
+  const paths = orchItems(run)
+    .filter((i): i is Extract<TranscriptItem, { kind: 'user_message' }> => i.kind === 'user_message')
+    .flatMap((i) => blocksOf(i.text, '[result from ').flatMap(claimedNotWrittenIn));
+  return { count: paths.length, paths };
+}
+
+/**
+ * The tool calls of each model call of an agent, grouped by the rule of `apiTurnsOf` (a tool call right after a tool result joins
+ * the message before it). A model call with no tool call is an empty list.
+ */
+export function callsPerTurn(items: readonly TranscriptItem[]): ToolCallItem[][] {
+  const turns: ToolCallItem[][] = [];
+  let produced = false;
+  let afterResultAt: number | null = null;
+  for (const it of items) {
+    if (it.kind === 'assistant_text' || it.kind === 'thinking' || it.kind === 'tool_call') {
+      if (!produced) {
+        const joins = it.kind === 'tool_call' && afterResultAt !== null && turns.length > 0 && ms(it.ts) - afterResultAt < SAME_MESSAGE_MS;
+        if (!joins) turns.push([]);
+      }
+      if (it.kind === 'tool_call') turns[turns.length - 1]?.push(it);
+      produced = true;
+      afterResultAt = null;
+    } else if (it.kind === 'tool_result') {
+      produced = false;
+      afterResultAt = ms(it.ts);
+    } else if (it.kind === 'user_message') {
+      produced = false;
+      afterResultAt = null;
+    }
+  }
+  return turns;
+}
+
+/** Model calls whose only tool call is the console board tool (named `board` in the plans, `milestones` in the tool list today). */
+export function soloBoardTurnsOf(items: readonly TranscriptItem[]): number {
+  return callsPerTurn(items).filter((t) => t.length === 1 && (isTool(t[0] as ToolCallItem, 'board') || isTool(t[0] as ToolCallItem, 'milestones'))).length;
+}
+
+const IMAGE_FILE = /\.(?:png|jpe?g)$/i;
+export const isScreenshotRead = (c: ToolCallItem): boolean => c.name === 'Read' && IMAGE_FILE.test(str(c.input.file_path));
+
+const GATE_LINE = /\bgate:[^\n]*?\bexit\s+(\d+)/gi;
+
+/** `gate: <cmd> exit N` lines in a text whose N is not 0. */
+export function gateRedIn(text: string): number {
+  let n = 0;
+  for (const m of text.matchAll(GATE_LINE)) if (Number(m[1]) !== 0) n++;
+  return n;
+}
+
+export function qualityOf(run: RunData): QualitySignals {
+  const orch = orchItems(run);
+  const received = orch.flatMap((i) => (i.kind === 'user_message' ? [i.text] : i.kind === 'tool_result' ? [i.preview] : []));
+  const workerVerify = run.subagents.map((s) => calls(tx(run, s.config.id)).filter(isVerificationCall).length);
+  return {
+    writeConflicts: writeConflictsOf(run),
+    claimedNotWritten: claimedNotWrittenOf(run),
+    soloBoardTurns: soloBoardTurnsOf(orch),
+    screenshots: { total: sum(runAgents(run).map((a) => calls(a.items).filter(isScreenshotRead).length)), orchestrator: calls(orch).filter(isScreenshotRead).length },
+    verificationPerWorker: mean(workerVerify),
+    gateRed: sum(received.map(gateRedIn)),
+  };
+}
+
 function subagentsOf(run: RunData, tokensTotal: number): RunMetrics['f'] {
   const workerTokens = sum(workerTokenList(run).map((w) => w.tokens));
   const footers = [...lastFooters(run)].filter(([name]) => run.subagents.some((s) => s.config.name === name)).map(([name, f]) => ({ name, tokens: f.tokens, context: f.context, turns: f.turns }));
@@ -1029,6 +1158,7 @@ export function computeRunMetrics(run: RunData, opts: MetricsOptions = {}): RunM
     },
     f: subagentsOf(run, tokensTotal),
     g: autonomyOf(run),
+    h: qualityOf(run),
   };
 }
 

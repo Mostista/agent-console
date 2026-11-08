@@ -105,6 +105,10 @@ interface LogResult {
   costUsd: number | null;
   numTurns: number | null;
   durationMs: number | null;
+  /** Index of the CLI process/session the result closed. */
+  session: number;
+  /** The result's `modelUsage` per model id (cumulative for the process). The advisor model shows up here as a second entry. */
+  byModel: Record<string, Usage>;
 }
 
 export interface ParsedLog {
@@ -150,6 +154,44 @@ interface Ev {
   total_cost_usd?: number;
   num_turns?: number;
   duration_ms?: number;
+  modelUsage?: Record<string, { inputTokens?: number; cacheCreationInputTokens?: number; cacheReadInputTokens?: number; outputTokens?: number }>;
+}
+
+function modelUsageOf(m: Ev['modelUsage']): Record<string, Usage> {
+  const out: Record<string, Usage> = {};
+  for (const [id, u] of Object.entries(m ?? {})) out[id] = { input: n(u.inputTokens), cacheWrite: n(u.cacheCreationInputTokens), cacheRead: n(u.cacheReadInputTokens), output: n(u.outputTokens) };
+  return out;
+}
+
+/** A gap of this long between two API calls of one agent means the prompt cache (5m TTL) had expired: the next call is a "cold wake". */
+export const COLD_WAKE_GAP_MS = 5 * 60_000;
+
+/**
+ * Cache-creation tokens written by calls that came at least 5 minutes after the agent's previous call in the same session
+ * (the cold-wake cost; cycle 2 T-A, orchestrator cache TTL). Calls without timestamps on both sides are skipped.
+ */
+export function wakeTurnTokens(turns: readonly { ts: string | null; session: number; usage: Usage }[], gapMs: number = COLD_WAKE_GAP_MS): number {
+  let sum = 0;
+  for (let i = 1; i < turns.length; i++) {
+    const t = turns[i] as (typeof turns)[number];
+    const p = turns[i - 1] as (typeof turns)[number];
+    if (t.session !== p.session || t.ts === null || p.ts === null) continue;
+    const gap = Date.parse(t.ts) - Date.parse(p.ts);
+    if (Number.isFinite(gap) && gap >= gapMs) sum += t.usage.cacheWrite;
+  }
+  return sum;
+}
+
+/**
+ * Usage of every model other than the agent's own, from the last result of each process: the advisor's reads (cycle 2 T-A).
+ * Zero when no advisor was consulted (the CLI lists the advisor in modelUsage only after a call).
+ */
+export function advisorUsage(results: readonly { session: number; byModel: Record<string, Usage> }[], mainModel: string): Usage {
+  const lastBySession = new Map<number, Record<string, Usage>>();
+  for (const r of results) lastBySession.set(r.session, r.byModel);
+  let sum = zeroUsage();
+  for (const byModel of lastBySession.values()) for (const [id, u] of Object.entries(byModel)) if (id !== mainModel) sum = addUsage(sum, u);
+  return sum;
 }
 
 /** Parses the stream-json log of one agent (all its session files joined, in order). Lines that are not JSON are skipped. */
@@ -222,7 +264,7 @@ export function parseCliLog(text: string): ParsedLog {
         if (texts.length > 0) messages.push(message(texts.join('\n'), turns.length));
       }
     } else if (e.type === 'result') {
-      results.push({ usage: fromRaw(e.usage), costUsd: typeof e.total_cost_usd === 'number' ? e.total_cost_usd : null, numTurns: typeof e.num_turns === 'number' ? e.num_turns : null, durationMs: typeof e.duration_ms === 'number' ? e.duration_ms : null });
+      results.push({ usage: fromRaw(e.usage), costUsd: typeof e.total_cost_usd === 'number' ? e.total_cost_usd : null, numTurns: typeof e.num_turns === 'number' ? e.num_turns : null, durationMs: typeof e.duration_ms === 'number' ? e.duration_ms : null, session, byModel: modelUsageOf(e.modelUsage) });
     }
   }
   return { turns, replies, messages, results, sessions: session + 1 };
@@ -370,6 +412,9 @@ export interface AgentAccount {
   /** Waste calls by kind (a turn can hold several). */
   wasteCalls: Record<WasteKind, number>;
   cache: CacheBreakStats;
+  /** Report fields (T-F prints these): cache-creation tokens on calls after a >=5 min gap, and the advisor model's usage (zero without one). */
+  wakeTurnTokens: number;
+  advisor: Usage;
 }
 
 export interface AgentMeta {
@@ -411,6 +456,8 @@ function emptyAccount(meta: AgentMeta, source: AgentAccount['source']): AgentAcc
     waste: emptyBucket(),
     wasteCalls: { refusedFinish: 0, consoleError: 0, slip: 0, resent: 0 },
     cache: { bigWrites: emptyBucket(), bigWriteCauses: { ownOutput: 0, toolResult: 0, message: 0, other: 0 }, misses: emptyBucket() },
+    wakeTurnTokens: 0,
+    advisor: zeroUsage(),
   };
 }
 
@@ -435,6 +482,8 @@ export function accountAgent(meta: AgentMeta, log: ParsedLog): AgentAccount {
   acc.apiTurns = turns.length;
   acc.cliTurns = log.results.length;
   acc.firstCall = turns[0]?.usage ?? zeroUsage();
+  acc.wakeTurnTokens = wakeTurnTokens(turns);
+  acc.advisor = advisorUsage(log.results, meta.model);
   const list = listUsd(meta.model, acc.usage);
   acc.usd = acc.costUsd ?? list;
   // Each call's share of the agent's cost: list price of the call, scaled so the calls add up to the CLI's total.
@@ -586,6 +635,8 @@ export function sumAccounts(list: readonly AgentAccount[], name: string, role: A
     out.apiTurns += a.apiTurns;
     out.cliTurns += a.cliTurns;
     out.firstCall = addUsage(out.firstCall, a.firstCall);
+    out.wakeTurnTokens += a.wakeTurnTokens;
+    out.advisor = addUsage(out.advisor, a.advisor);
     out.usd += a.usd;
     if (a.costUsd !== null) {
       anyCost = true;

@@ -14,6 +14,7 @@ import {
   cacheReadShare,
   consoleCalls,
   inputSide,
+  listUsd,
   parseCliLog,
   share,
   sumAccounts,
@@ -264,6 +265,27 @@ function renderToolTable(rows: readonly SummaryRow[]): string {
   return lines.join('\n');
 }
 
+/**
+ * The write / read / output split of each side of a run (docs/next-steps/cycle2-tokens.md section 0): the orchestrator and all workers
+ * together, per run on average. Tokens by kind, and each kind's share of that side's list-price USD (output, cache writes, cache reads,
+ * uncached input; the list price of the side's own model, so the shares add to 100% and the money column is the CLI's cost).
+ */
+function renderAgentSplitTable(rows: readonly SummaryRow[]): string {
+  const lines = ['| model | scenario | agents | runs | output | c.write | c.read | uncached | USD | output % | c.write % | c.read % | uncached % |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|'];
+  for (const r of rows) {
+    for (const [label, a] of [['orchestrator', r.orchestrator], ['workers', r.subagents]] as const) {
+      if (totalUsage(a.usage) === 0) continue;
+      const u = a.usage;
+      const kind = (k: keyof typeof u): number => listUsd(a.model, { ...zeroUsage(), [k]: u[k] });
+      const list = listUsd(a.model, u);
+      lines.push(
+        `| ${modelLabel(r)} | ${r.scenario} | ${label} | ${r.runs} | ${kfmt(perRun(r, u.output))} | ${kfmt(perRun(r, u.cacheWrite))} | ${kfmt(perRun(r, u.cacheRead))} | ${kfmt(perRun(r, u.input))} | ${usd(perRun(r, a.usd))} | ${pct(share(kind('output'), list))} | ${pct(share(kind('cacheWrite'), list))} | ${pct(share(kind('cacheRead'), list))} | ${pct(share(kind('input'), list))} |`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
 /** Waste, tiny turns and cache breaks per model (pooled). */
 function renderWasteTable(rows: readonly SummaryRow[]): string {
   const lines = ['| model | runs | waste calls/run (finish / console err / slip / resent) | waste USD % | tiny turns/run (closing / waiting / other) | tiny USD % | big writes/run | big-write USD % | cache misses/run |', '|---|---|---|---|---|---|---|---|---|'];
@@ -307,6 +329,10 @@ export function renderTokensSummary(runs: readonly BatchRun[], title = 'Token ac
     '### Console tools',
     '',
     renderToolTable(rows),
+    '',
+    '### Orchestrator and workers: output, cache writes, cache reads',
+    '',
+    renderAgentSplitTable([...totals, ...rows]),
     '',
     '### Waste, tiny turns, cache',
     '',
