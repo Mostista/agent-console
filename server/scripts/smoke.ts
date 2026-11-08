@@ -126,7 +126,7 @@ try {
   check('turn 1: transcript has ok tool_result', result?.kind === 'tool_result' && result.ok, result?.kind === 'tool_result' ? `${result.fullLength} chars, ${result.durationMs} ms` : 'none');
   check('turn 1: assistant text has the node version', /v?24\./.test(textOf(t1)), textOf(t1));
   check('turn 1: turn_end present', t1.some((i) => i.kind === 'turn_end' && !i.isError));
-  check('turn 1: streamed text deltas arrived on /ws', wsMessages.some((m) => m.type === 'transcript.delta' && m.agentId === id));
+  check('turn 1: streamed text deltas arrived on /ws', wsMessages.some((m) => m.type === 'transcript.deltas' && m.agentId === id));
 
   const s1 = runtime.manager.getAgent(id).status;
   check('context > 0', s1.contextTokens > 0, `context=${s1.contextTokens} window=${s1.contextWindow}`);

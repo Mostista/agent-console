@@ -88,6 +88,62 @@ describe('store: live messages', () => {
   });
 });
 
+describe('store: snapshot, batched deltas and the role prompt', () => {
+  it('applies a snapshot message in one update: agents, order, inbox, settings and usage', () => {
+    const { handleMessage } = useStore.getState();
+    useStore.setState({ agents: { gone: agent('gone') }, order: ['gone'], loaded: false });
+    let updates = 0;
+    const unsubscribe = useStore.subscribe(() => updates++);
+    const pending: InboxItem = {
+      id: 'i1', agentId: 'a', kind: 'question', title: 'q', detail: '', tool: null, status: 'pending', comment: null, createdAt: '2026-10-30T10:00:00.000Z', resolvedAt: null,
+      blocking: false, agentSays: null, longInput: false, deliveryFailed: false, options: null, answer: null, source: null,
+    } as InboxItem;
+    handleMessage({
+      type: 'snapshot',
+      agents: [agent('a'), agent('b', 'working')],
+      order: ['a', 'b'],
+      inbox: [pending],
+      settings: { workspaceDir: 'C:/w' } as never,
+      usage: { pastHourTokens: 5, perAgent: [], windows: { fiveHour: null, sevenDay: null }, cutoff: null } as never,
+    });
+    unsubscribe();
+    const s = useStore.getState();
+    expect(updates).toBe(1);
+    expect(s.order).toEqual(['a', 'b']);
+    expect(Object.keys(s.agents)).toEqual(['a', 'b']); // the agent the server no longer has is dropped
+    expect(s.pendingCount).toBe(1);
+    expect(s.pendingByAgent.a).toBeDefined();
+    expect(s.settings).toMatchObject({ workspaceDir: 'C:/w' });
+    expect(s.usage?.pastHourTokens).toBe(5);
+    expect(s.loaded).toBe(true);
+  });
+
+  it('applies transcript.deltas as a batch, in order', async () => {
+    useStore.setState({ transcripts: { a: { ...emptyTranscript(), load: 'ready' } } });
+    const d = (text: string) => ({ messageId: 'm1', blockIndex: 0, kind: 'text' as const, text });
+    useStore.getState().handleMessage({ type: 'transcript.deltas', agentId: 'a', deltas: [d('Hel'), d('lo '), d('there')] });
+    await vi.waitFor(() => expect(Object.keys(useStore.getState().transcripts.a!.streams)).toHaveLength(1));
+    expect(buildTimeline(useStore.getState().transcripts.a!)[0]).toMatchObject({ blocks: [{ text: 'Hello there', streaming: true }] });
+    expect(useStore.getState().activity.a).toBe('writing');
+  });
+
+  it('keeps the role prompt it has when a live agent.updated leaves it out', () => {
+    const { handleMessage } = useStore.getState();
+    const full = agent('a');
+    full.config.systemPrompt = 'Be brief.';
+    handleMessage({ type: 'agent.updated', agent: full });
+    const live = agent('a', 'working');
+    delete (live.config as { systemPrompt?: string }).systemPrompt;
+    handleMessage({ type: 'agent.updated', agent: live });
+    expect(useStore.getState().agents.a?.status.state).toBe('working');
+    expect(useStore.getState().agents.a?.config.systemPrompt).toBe('Be brief.');
+    const edited = agent('a', 'working');
+    edited.config.systemPrompt = 'Be very brief.';
+    handleMessage({ type: 'agent.updated', agent: edited });
+    expect(useStore.getState().agents.a?.config.systemPrompt).toBe('Be very brief.');
+  });
+});
+
 describe('store: tabs', () => {
   it('opens, switches by index and closes tabs, falling back to a neighbour', () => {
     const s = useStore.getState();

@@ -80,15 +80,16 @@ describe('AgentManager', () => {
     expect(rt.store.latestUsageSnapshot()?.sevenDayUtilization).toBe(0.4);
   });
 
-  it('broadcasts transcript.appended and, with partial messages, transcript.delta', async () => {
+  it('broadcasts transcript.appended and, with partial messages, coalesced transcript.deltas', async () => {
     const rt = setup();
     const { config } = rt.manager.createAgent({ name: 'w' });
     rt.manager.sendMessage(config.id, 'hello');
     await until(() => stateOf(rt, config.id) === 'waiting');
     const appended = rt.messages.filter((m): m is Extract<ServerMessage, { type: 'transcript.appended' }> => m.type === 'transcript.appended');
     expect(appended.flatMap((m) => m.items).some((i) => i.kind === 'turn_end')).toBe(true);
-    const delta = rt.messages.find((m) => m.type === 'transcript.delta');
-    expect(delta).toMatchObject({ agentId: config.id, delta: { kind: 'text', text: 'echo: hello', blockIndex: 0 } });
+    const delta = rt.messages.find((m) => m.type === 'transcript.deltas');
+    expect(delta).toMatchObject({ agentId: config.id, deltas: [{ kind: 'text', text: 'echo: hello', blockIndex: 0 }] });
+    expect(rt.messages.some((m) => m.type === 'transcript.delta')).toBe(false);
   });
 
   it('stops, then resumes the same session with --resume and keeps counting from the same generation', async () => {

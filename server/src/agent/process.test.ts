@@ -174,3 +174,27 @@ describe('AgentProcess', () => {
     expect(proc.status).toBe('error');
   });
 });
+
+describe('LineBuffer cursor', () => {
+  it('splits many lines in one chunk and keeps the partial tail across chunks', () => {
+    const lb = new LineBuffer();
+    expect(lb.push(Buffer.from('a\nb\nc'))).toEqual(['a', 'b']);
+    expect(lb.push(Buffer.from('d\n\ne\nf'))).toEqual(['cd', '', 'e']);
+    expect(lb.push(Buffer.from('\n'))).toEqual(['f']);
+    expect(lb.end()).toEqual([]);
+  });
+
+  it('one huge line without a newline arrives intact, however it is cut', () => {
+    const lb = new LineBuffer();
+    const big = 'z'.repeat(300_000);
+    for (let i = 0; i < big.length; i += 7000) expect(lb.push(Buffer.from(big.slice(i, i + 7000)))).toEqual([]);
+    expect(lb.push(Buffer.from('\nnext\n'))).toEqual([big, 'next']);
+  });
+
+  it('handles a CRLF split between chunks and a chunk of only a newline', () => {
+    const lb = new LineBuffer();
+    expect(lb.push(Buffer.from('x\r'))).toEqual([]);
+    expect(lb.push(Buffer.from('\n'))).toEqual(['x']);
+    expect(lb.push(Buffer.from('\n'))).toEqual(['']);
+  });
+});

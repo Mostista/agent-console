@@ -38,15 +38,22 @@ describe('app', () => {
     expect((res.json() as HealthResponse).ok).toBe(true);
   });
 
-  it('/ws sends hello, then the agent snapshot and usage', async () => {
+  it('/ws sends hello, then one snapshot with the agents, order, inbox, settings and usage', async () => {
     const received: ServerMessage[] = [];
     const ws = await app.injectWS('/ws', { headers: { host: 'localhost:80' } }, {
       onInit(socket) {
         socket.on('message', (data: Buffer) => received.push(JSON.parse(data.toString()) as ServerMessage));
       },
     });
-    await until(() => received.length >= 3);
-    expect(received.map((m) => m.type).slice(0, 3)).toEqual(['hello', 'agent.updated', 'usage.updated']);
+    await until(() => received.length >= 2);
+    expect(received.map((m) => m.type).slice(0, 2)).toEqual(['hello', 'snapshot']);
+    const snap = received[1] as Extract<ServerMessage, { type: 'snapshot' }>;
+    expect(snap.agents).toHaveLength(1);
+    expect(snap.agents[0]!.config.systemPrompt).toEqual(expect.any(String)); // the snapshot carries the full config
+    expect(snap.order).toEqual(snap.agents.map((a) => a.config.id));
+    expect(snap.settings.workspaceDir).toEqual(expect.any(String));
+    expect(snap.usage.perAgent).toHaveLength(1);
+    expect(Array.isArray(snap.inbox)).toBe(true);
     ws.terminate();
   });
 

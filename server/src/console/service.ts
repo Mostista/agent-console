@@ -50,9 +50,24 @@ export interface DeliveryOptions {
   automated?: boolean;
 }
 
+/** The few fields of an agent the service reads on almost every call. Cheap to build: no totals, no config copy. */
+export interface AgentLite {
+  id: string;
+  name: string;
+  role: AgentSummary['config']['role'];
+  reportsTo: string | null;
+  spawnedBy: string | null;
+  finished: boolean;
+  state: AgentSummary['status']['state'];
+  board: Board | null;
+}
+
 /** What the service needs from the agent manager. */
 export interface ConsoleAgents {
   listAgents(): AgentSummary[];
+  /** Cheap reads of the runtime map (no summaries built). When absent, the service derives them from listAgents(). */
+  agentLite?(id: string): AgentLite | undefined;
+  agentLites?(): AgentLite[];
   hasAgent(id: string): boolean;
   sendMessage(id: string, text: string, options?: DeliveryOptions): unknown;
   setBoard(id: string, board: Board): void;
@@ -92,6 +107,23 @@ export interface TeamSettings {
   rosterReminders: boolean;
 }
 const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, rosterReminders: true };
+
+function routingOf(a: AgentLite): RoutingAgent {
+  return { id: a.id, name: a.name, role: a.role, reportsTo: a.reportsTo, spawnedBy: a.spawnedBy };
+}
+
+function liteOf(a: AgentSummary): AgentLite {
+  return {
+    id: a.config.id,
+    name: a.config.name,
+    role: a.config.role,
+    reportsTo: a.config.reportsTo,
+    spawnedBy: a.config.spawnedBy ?? null,
+    finished: a.finished != null,
+    state: a.status.state,
+    board: a.status.board,
+  };
+}
 
 export interface ConsoleServiceOptions {
   store: Store;
@@ -267,15 +299,15 @@ export class ConsoleService {
 
   /** Whose board a call touches: the agent's own, or for a worker its parent's (as a worker that may only update what it owns). Null for a worker without a parent. */
   private boardTarget(agentId: string): { ownerId: string; actor?: { name: string; ownerOnly: boolean } } | null {
-    const a = this.agentList().find((x) => x.config.id === agentId);
+    const a = this.lite(agentId);
     if (!a) return { ownerId: agentId };
-    if (a.config.spawnedBy == null) return { ownerId: agentId };
-    if (!this.agents.hasAgent(a.config.spawnedBy)) return null;
-    return { ownerId: a.config.spawnedBy, actor: { name: a.config.name, ownerOnly: true } };
+    if (a.spawnedBy == null) return { ownerId: agentId };
+    if (!this.agents.hasAgent(a.spawnedBy)) return null;
+    return { ownerId: a.spawnedBy, actor: { name: a.name, ownerOnly: true } };
   }
 
   private agentNames(): string[] {
-    return this.agentList().map((a) => a.config.name);
+    return this.lites().map((a) => a.name);
   }
 
   /** Persists a successful result, journals every item newly done ("Reached milestone 2 of 3: Write body"), and returns the reply line. */
@@ -311,7 +343,7 @@ export class ConsoleService {
     let detail = str(input.detail)?.trim() ?? null;
 
     // A parent or orchestrator that has finished cannot take the request: it goes to the user's inbox instead.
-    const route = routeRequest(sender, this.routingAgents().filter((a) => !this.isFinished(a.id)));
+    const route = routeRequest(sender, this.lites().filter((a) => !a.finished).map(routingOf));
     if (route.to !== 'user') {
       // A worker asking its own parent or orchestrator is family: the guard never refuses it (nothing to check, T1).
       const boss = route.to === 'parent' ? route.parent : route.orchestrator;
@@ -880,9 +912,9 @@ export class ConsoleService {
    * card is made from it (source 'chat'), so the question is in the inbox even though the agent only chatted. Returns the card.
    */
   onAgentIdle(agentId: string, text: string): InboxItem | null {
-    const agent = this.agentList().find((a) => a.config.id === agentId);
-    if (!agent || agent.finished != null || agent.config.spawnedBy != null) return null;
-    this.nudgeIdleTeam(agentId, agent.status.board);
+    const agent = this.lite(agentId);
+    if (!agent || agent.finished || agent.spawnedBy != null) return null;
+    this.nudgeIdleTeam(agentId, agent.board);
     if (this.openRequests(agentId).length > 0) return null;
     const q = detectChatQuestion(text);
     if (!q) return null;
@@ -966,8 +998,16 @@ export class ConsoleService {
     return this.agents.listAgents();
   }
 
+  private lites(): AgentLite[] {
+    return this.agents.agentLites?.() ?? this.agentList().map(liteOf);
+  }
+
+  private lite(id: string): AgentLite | undefined {
+    return this.agents.agentLite ? this.agents.agentLite(id) : this.agentList().map(liteOf).find((a) => a.id === id);
+  }
+
   private isSubagent(id: string): boolean {
-    return this.agentList().some((a) => a.config.id === id && a.config.spawnedBy != null);
+    return this.lite(id)?.spawnedBy != null;
   }
 
   /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. `ignoreMilestones`: the caller (finish) closes open milestones itself and only wants the other blockers. */
@@ -1029,26 +1069,26 @@ export class ConsoleService {
   /** What the agent is told when the user handles a card: a plain reply for a chat-made question, the `[console]` line otherwise. */
   private outcomeText(item: InboxItem, accepted: boolean, answer: string | null, comment: string | null): string {
     if (item.source !== 'chat') return formatRequestOutcome(item, accepted, answer, comment);
-    const state = this.agentList().find((a) => a.config.id === item.agentId)?.status.state;
+    const state = this.lite(item.agentId)?.state;
     return formatChatAnswer(item, accepted, answer, comment, state === 'working' || state === 'starting');
   }
 
   private isFinished(id: string): boolean {
-    return this.agentList().some((a) => a.config.id === id && a.finished != null);
+    return this.lite(id)?.finished === true;
   }
 
   private agentById(id: string): { board: Board | null } | undefined {
-    const a = this.agentList().find((x) => x.config.id === id);
-    return a ? { board: a.status.board } : undefined;
+    const a = this.lite(id);
+    return a ? { board: a.board } : undefined;
   }
 
   private routingAgents(): RoutingAgent[] {
-    return this.agentList().map((a) => ({ id: a.config.id, name: a.config.name, role: a.config.role, reportsTo: a.config.reportsTo, spawnedBy: a.config.spawnedBy ?? null }));
+    return this.lites().map(routingOf);
   }
 
   private mustAgent(id: string): RoutingAgent {
-    const a = this.routingAgents().find((x) => x.id === id);
+    const a = this.lite(id);
     if (!a) throw notFound(`agent ${id}`);
-    return a;
+    return routingOf(a);
   }
 }

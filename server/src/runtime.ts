@@ -70,6 +70,14 @@ function loadCavemanPrompt(): string {
 
 export function createRuntime(options: RuntimeOptions): Runtime {
   const store = new Store(options.dbFile ?? path.join(options.dataDir, 'console.db'));
+  try {
+    const swept = store.sweepRetention();
+    if (swept.transcriptItems > 0 || swept.usageSnapshots > 0) {
+      (options.log ?? (() => {}))(`retention: removed ${swept.transcriptItems} old transcript items and ${swept.usageSnapshots} old usage snapshots`);
+    }
+  } catch (err) {
+    (options.log ?? (() => {}))(`retention sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
   const hub = new Hub();
   const sprites = loadSpriteIds();
   const manager = new AgentManager({

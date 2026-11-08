@@ -198,6 +198,12 @@ function remember(key: string, value: string): void {
 
 const initialTabs = loadTabs();
 
+/** Live agent.updated messages leave out config.systemPrompt unless it changed: the one the page has stays. */
+function keepPrompt(existing: AgentSummary | undefined, incoming: AgentSummary): AgentSummary {
+  if (typeof incoming.config.systemPrompt === 'string' || !existing) return incoming;
+  return { ...incoming, config: { ...incoming.config, systemPrompt: existing.config.systemPrompt } };
+}
+
 export const useStore = create<ConsoleState & Actions>((set, get) => {
   const patchTranscript = (id: string, fn: (t: TranscriptState) => TranscriptState) =>
     set((s) => ({ transcripts: { ...s.transcripts, [id]: fn(s.transcripts[id] ?? emptyTranscript()) } }));
@@ -208,7 +214,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       const existing = s.agents[agent.config.id];
       if (existing && existing.status.updatedAt > agent.status.updatedAt) return s;
       return {
-        agents: { ...s.agents, [agent.config.id]: agent },
+        agents: { ...s.agents, [agent.config.id]: keepPrompt(existing, agent) },
         order: s.order.includes(agent.config.id) ? s.order : [...s.order, agent.config.id],
       };
     });
@@ -254,6 +260,66 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     });
   };
 
+  /** The whole state the page draws from (REST boot or the ws snapshot) in ONE set: one render, one derived-inbox pass. */
+  const applySnapshot = (data: {
+    agents: AgentSummary[] | { error: string };
+    settings?: Settings;
+    usage?: UsageSummary;
+    inbox?: InboxItem[];
+  }) => {
+    let gone: string[] = [];
+    set((s) => {
+      const patch: Partial<ConsoleState> = {};
+      if (Array.isArray(data.agents)) {
+        const next = { ...s.agents };
+        const order = [...s.order];
+        const inOrder = new Set(order);
+        const known = new Set<string>();
+        for (const a of data.agents) {
+          const id = a.config.id;
+          known.add(id);
+          const existing = next[id];
+          if (existing && existing.status.updatedAt > a.status.updatedAt) continue; // newest wins, as upsertAgent
+          next[id] = keepPrompt(existing, a);
+          if (!inOrder.has(id)) {
+            inOrder.add(id);
+            order.push(id);
+          }
+        }
+        // Agents deleted while we were offline (or from another window).
+        gone = Object.keys(next).filter((id) => !known.has(id));
+        const transcripts = { ...s.transcripts };
+        for (const id of gone) {
+          delete next[id];
+          delete transcripts[id];
+        }
+        const tabs = s.tabs.filter((id) => known.has(id) || isPageTab(id));
+        const active = s.active === GRAPH_TAB || tabs.includes(s.active) ? s.active : GRAPH_TAB;
+        saveTabs(tabs, active);
+        Object.assign(patch, {
+          agents: next,
+          order: order.filter((id) => known.has(id)),
+          transcripts,
+          tabs,
+          active,
+          panel: s.panel !== null && gone.includes(s.panel) ? null : s.panel,
+          loaded: true,
+        });
+      } else {
+        patch.bootError = data.agents.error;
+      }
+      if (data.settings) patch.settings = data.settings;
+      if (data.usage) patch.usage = data.usage;
+      if (data.inbox) {
+        const merged = { ...s.inbox };
+        for (const item of data.inbox) merged[item.id] = item;
+        Object.assign(patch, inboxPatch(merged));
+      }
+      return patch;
+    });
+    for (const id of gone) useMenu.getState().forget(id);
+  };
+
   return {
     conn: 'connecting',
     loaded: false,
@@ -283,58 +349,12 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     async boot() {
       set({ bootError: null });
       const [agents, settings, usage, inbox] = await Promise.allSettled([api.listAgents(), api.getSettings(), api.usage(), api.inboxSnapshot()]);
-      // One set for the whole snapshot (one render, one derived-inbox pass), not one per agent and per inbox item.
-      let gone: string[] = [];
-      set((s) => {
-        const patch: Partial<ConsoleState> = {};
-        if (agents.status === 'fulfilled') {
-          const next = { ...s.agents };
-          const order = [...s.order];
-          const inOrder = new Set(order);
-          const known = new Set<string>();
-          for (const a of agents.value) {
-            const id = a.config.id;
-            known.add(id);
-            const existing = next[id];
-            if (existing && existing.status.updatedAt > a.status.updatedAt) continue; // newest wins, as upsertAgent
-            next[id] = a;
-            if (!inOrder.has(id)) {
-              inOrder.add(id);
-              order.push(id);
-            }
-          }
-          // Agents deleted while we were offline (or from another window).
-          gone = Object.keys(next).filter((id) => !known.has(id));
-          const transcripts = { ...s.transcripts };
-          for (const id of gone) {
-            delete next[id];
-            delete transcripts[id];
-          }
-          const tabs = s.tabs.filter((id) => known.has(id) || isPageTab(id));
-          const active = s.active === GRAPH_TAB || tabs.includes(s.active) ? s.active : GRAPH_TAB;
-          saveTabs(tabs, active);
-          Object.assign(patch, {
-            agents: next,
-            order: order.filter((id) => known.has(id)),
-            transcripts,
-            tabs,
-            active,
-            panel: s.panel !== null && gone.includes(s.panel) ? null : s.panel,
-            loaded: true,
-          });
-        } else {
-          patch.bootError = errText(agents.reason);
-        }
-        if (settings.status === 'fulfilled') patch.settings = settings.value;
-        if (usage.status === 'fulfilled') patch.usage = usage.value;
-        if (inbox.status === 'fulfilled') {
-          const merged = { ...s.inbox };
-          for (const item of inbox.value) merged[item.id] = item;
-          Object.assign(patch, inboxPatch(merged));
-        }
-        return patch;
+      applySnapshot({
+        agents: agents.status === 'fulfilled' ? agents.value : { error: errText(agents.reason) },
+        settings: settings.status === 'fulfilled' ? settings.value : undefined,
+        usage: usage.status === 'fulfilled' ? usage.value : undefined,
+        inbox: inbox.status === 'fulfilled' ? inbox.value : undefined,
       });
-      for (const id of gone) useMenu.getState().forget(id);
     },
 
     /** After a reconnect: refresh snapshots and catch up on transcript items missed while offline. */
@@ -388,6 +408,13 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
         case 'transcript.delta':
           deltaQueue.push({ agentId: m.agentId, delta: m.delta });
           scheduleFlush(flushDeltas);
+          break;
+        case 'transcript.deltas':
+          for (const delta of m.deltas) deltaQueue.push({ agentId: m.agentId, delta });
+          scheduleFlush(flushDeltas);
+          break;
+        case 'snapshot':
+          applySnapshot({ agents: m.agents, settings: m.settings, usage: m.usage, inbox: m.inbox });
           break;
         case 'usage.updated':
           set({ usage: m.usage });

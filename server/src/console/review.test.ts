@@ -308,14 +308,15 @@ describe('11. open requests and the hello snapshot', () => {
     await app.ready();
     const rest = (await app.inject({ method: 'GET', url: '/api/inbox?snapshot=1' })).json() as InboxItem[];
     expect(rest).toHaveLength(52);
-    const received: string[] = [];
+    const received: Array<{ type: string; inbox?: InboxItem[] }> = [];
     const ws = await app.injectWS('/ws', { headers: { host: 'localhost:80' } }, {
       onInit(socket) {
-        socket.on('message', (d: Buffer) => received.push((JSON.parse(d.toString()) as { type: string }).type));
+        socket.on('message', (d: Buffer) => received.push(JSON.parse(d.toString()) as { type: string; inbox?: InboxItem[] }));
       },
     });
-    await until(() => received.includes('usage.updated'));
-    expect(received.filter((t) => t === 'inbox.updated')).toHaveLength(52);
+    await until(() => received.some((m) => m.type === 'snapshot'));
+    expect(received.filter((m) => m.type === 'inbox.updated')).toHaveLength(0); // one snapshot message, not one per item
+    expect(received.find((m) => m.type === 'snapshot')!.inbox).toHaveLength(52);
     ws.terminate();
   });
 });

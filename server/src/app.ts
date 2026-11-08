@@ -219,10 +219,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     socket.on('error', () => hub.remove(socket));
     const hello: ServerMessage = { type: 'hello', serverTime: new Date().toISOString(), version: config.version };
     hub.sendTo(socket, hello);
-    for (const agent of manager.listAgents()) hub.sendTo(socket, { type: 'agent.updated', agent });
-    // Pending items and the last handled ones only: the history can be long.
-    for (const item of consoleSvc.snapshot().reverse()) hub.sendTo(socket, { type: 'inbox.updated', item });
-    hub.sendTo(socket, { type: 'usage.updated', usage: manager.usage() });
+    // One message with everything the page draws from (the page applies it in a single store update). Pending inbox items and the
+    // last handled ones only: the history can be long. Live changes after this still come as one message each.
+    const agents = manager.listAgents();
+    hub.sendTo(socket, {
+      type: 'snapshot',
+      agents,
+      order: agents.map((a) => a.config.id),
+      inbox: consoleSvc.snapshot(),
+      settings: manager.getSettings(),
+      usage: manager.usage(),
+    });
   });
 
   return app;

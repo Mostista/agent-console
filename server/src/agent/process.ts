@@ -44,6 +44,8 @@ const STDERR_TAIL_LINES = 30;
 export class LineBuffer {
   private readonly decoder = new StringDecoder('utf8');
   private pending = '';
+  /** Where the next newline search starts: everything before it is already known to hold no newline. */
+  private scanFrom = 0;
 
   push(chunk: Buffer): string[] {
     this.pending += this.decoder.write(chunk);
@@ -55,16 +57,24 @@ export class LineBuffer {
     this.pending += this.decoder.end();
     const rest = this.pending;
     this.pending = '';
+    this.scanFrom = 0;
     return rest.trim() ? [rest] : [];
   }
 
   private drain(): string[] {
+    // A cursor walks the chunk and the buffer is sliced once at the end, not once per line. A long line without a newline is
+    // searched from where the previous chunk stopped, so a huge line is scanned once in total.
     const lines: string[] = [];
+    const text = this.pending;
+    let start = 0;
     let i: number;
-    while ((i = this.pending.indexOf('\n')) !== -1) {
-      lines.push(this.pending.slice(0, i).replace(/\r$/, ''));
-      this.pending = this.pending.slice(i + 1);
+    while ((i = text.indexOf('\n', Math.max(start, this.scanFrom))) !== -1) {
+      lines.push(text.slice(start, i).replace(/\r$/, ''));
+      start = i + 1;
+      this.scanFrom = start;
     }
+    this.pending = start === 0 ? text : text.slice(start);
+    this.scanFrom = this.pending.length;
     return lines;
   }
 }

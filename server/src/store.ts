@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -277,7 +277,47 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
       }
     },
   },
+  {
+    id: 14,
+    name: 'perf-indexes',
+    // docs/efficiency-plan.md T2 (A9): per-agent token record scans and the delivery_failed lookups in the inbox list.
+    sql: `
+      CREATE INDEX IF NOT EXISTS token_records_agent_ts ON token_records (agent_id, ts);
+      CREATE INDEX IF NOT EXISTS inbox_items_delivery_failed ON inbox_items (delivery_failed);
+    `,
+  },
 ];
+
+/** Keep this many newest transcript items for an agent that has been archived long enough. */
+export const RETENTION_KEEP_ITEMS = 5000;
+/** An agent counts as long archived after this many days. */
+export const RETENTION_ARCHIVE_DAYS = 7;
+/** Newest usage snapshots kept. */
+export const RETENTION_KEEP_SNAPSHOTS = 10000;
+
+/**
+ * Startup retention sweep. The only deletions are: (1) transcript_items older than the newest
+ * RETENTION_KEEP_ITEMS of an agent that was archived more than RETENTION_ARCHIVE_DAYS ago (live and recently
+ * archived agents keep everything; agents, sessions, token records and inbox items are never touched), and
+ * (2) usage_snapshots beyond the newest RETENTION_KEEP_SNAPSHOTS rows. Returns the rows removed.
+ */
+export function runRetention(
+  db: DatabaseSync,
+  now: Date = new Date(),
+  opts: { keepItems?: number; archiveDays?: number; keepSnapshots?: number } = {},
+): { transcriptItems: number; usageSnapshots: number } {
+  const keepItems = opts.keepItems ?? RETENTION_KEEP_ITEMS;
+  const cutoff = new Date(now.getTime() - (opts.archiveDays ?? RETENTION_ARCHIVE_DAYS) * 86_400_000).toISOString();
+  const keepSnapshots = opts.keepSnapshots ?? RETENTION_KEEP_SNAPSHOTS;
+  let transcriptItems = 0;
+  const agents = db.prepare('SELECT id FROM agents WHERE archived_at IS NOT NULL AND archived_at < ?').all(cutoff) as Array<{ id: string }>;
+  const del = db.prepare(
+    `DELETE FROM transcript_items WHERE agent_id = ? AND seq <= (SELECT MAX(seq) FROM transcript_items WHERE agent_id = ?) - ?`,
+  );
+  for (const a of agents) transcriptItems += Number(del.run(a.id, a.id, keepItems).changes);
+  const snaps = db.prepare('DELETE FROM usage_snapshots WHERE id <= (SELECT MAX(id) FROM usage_snapshots) - ?').run(keepSnapshots);
+  return { transcriptItems, usageSnapshots: Number(snaps.changes) };
+}
 
 export interface AgentRow {
   config: AgentConfig;
@@ -329,8 +369,28 @@ export class Store {
   constructor(file: string) {
     if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
     this.migrate();
+  }
+
+  /** Startup sweep, see runRetention. Called once by the app after construction. */
+  sweepRetention(now: Date = new Date()): { transcriptItems: number; usageSnapshots: number } {
+    this.seqCache.clear();
+    return runRetention(this.db, now);
+  }
+
+  private readonly stmts = new Map<string, StatementSync>();
+  private readonly seqCache = new Map<string, number>();
+  private txDepth = 0;
+
+  /** One prepared statement per distinct SQL text. */
+  private stmt(sql: string): StatementSync {
+    let s = this.stmts.get(sql);
+    if (!s) {
+      s = this.db.prepare(sql);
+      this.stmts.set(sql, s);
+    }
+    return s;
   }
 
   private migrate(): void {
@@ -369,25 +429,46 @@ export class Store {
   }
 
   private all(sql: string, ...params: SQLInputValue[]): Row[] {
-    return this.db.prepare(sql).all(...params) as Row[];
+    return this.stmt(sql).all(...params) as Row[];
   }
   private get(sql: string, ...params: SQLInputValue[]): Row | undefined {
-    return this.db.prepare(sql).get(...params) as Row | undefined;
+    return this.stmt(sql).get(...params) as Row | undefined;
   }
   private run(sql: string, ...params: SQLInputValue[]): void {
-    this.db.prepare(sql).run(...params);
+    this.stmt(sql).run(...params);
   }
 
   /** Runs `fn` in one transaction. */
   transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      // Nested: a savepoint, so a failure undoes only this part and the outer transaction decides about the rest.
+      const name = `sp${this.txDepth}`;
+      this.db.exec(`SAVEPOINT ${name}`);
+      this.txDepth++;
+      try {
+        const result = fn();
+        this.db.exec(`RELEASE ${name}`);
+        return result;
+      } catch (err) {
+        this.db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
+        this.seqCache.clear();
+        throw err;
+      } finally {
+        this.txDepth--;
+      }
+    }
     this.db.exec('BEGIN');
+    this.txDepth++;
     try {
       const result = fn();
       this.db.exec('COMMIT');
       return result;
     } catch (err) {
       this.db.exec('ROLLBACK');
+      this.seqCache.clear();
       throw err;
+    } finally {
+      this.txDepth--;
     }
   }
 
@@ -633,22 +714,39 @@ export class Store {
   // ---- transcript ----
 
   lastSeq(agentId: string): number {
+    const cached = this.seqCache.get(agentId);
+    if (cached !== undefined) return cached;
     const row = this.get('SELECT COALESCE(MAX(seq), 0) AS s FROM transcript_items WHERE agent_id = ?', agentId);
-    return Number(row?.s ?? 0);
+    const seq = Number(row?.s ?? 0);
+    this.seqCache.set(agentId, seq);
+    return seq;
   }
 
   /** Stores items and returns them with their assigned seq. */
   appendItems(agentId: string, sessionId: string, items: NewTranscriptItem[]): TranscriptItem[] {
     if (items.length === 0) return [];
+    try {
+      return this.appendOnce(agentId, sessionId, items);
+    } catch (err) {
+      // Another writer (a second server on the same file) used the seq the cache expected: read the real last seq and try once more.
+      if ((err as { errcode?: number }).errcode !== 1555) throw err;
+      this.seqCache.delete(agentId);
+      return this.appendOnce(agentId, sessionId, items);
+    }
+  }
+
+  private appendOnce(agentId: string, sessionId: string, items: NewTranscriptItem[]): TranscriptItem[] {
     return this.transaction(() => {
       let seq = this.lastSeq(agentId);
-      const stmt = this.db.prepare('INSERT INTO transcript_items (agent_id, seq, session_id, json) VALUES (?, ?, ?, ?)');
-      return items.map((item) => {
+      const stmt = this.stmt('INSERT INTO transcript_items (agent_id, seq, session_id, json) VALUES (?, ?, ?, ?)');
+      const stored = items.map((item) => {
         seq++;
-        const stored = { ...item, seq } as TranscriptItem;
-        stmt.run(agentId, seq, sessionId, JSON.stringify(stored));
-        return stored;
+        const row = { ...item, seq } as TranscriptItem;
+        stmt.run(agentId, seq, sessionId, JSON.stringify(row));
+        return row;
       });
+      this.seqCache.set(agentId, seq);
+      return stored;
     });
   }
 

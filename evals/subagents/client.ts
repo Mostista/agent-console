@@ -196,13 +196,21 @@ export class ConsoleClient {
   }
 
   private apply(msg: ServerMessage): void {
+    if (msg.type === 'snapshot') {
+      // The state sent on connect: same as one agent.updated per agent and one inbox.updated per item.
+      for (const agent of msg.agents) {
+        this.agents.set(agent.config.id, agent);
+        this.noteMilestones(agent);
+      }
+      for (const item of msg.inbox) this.inbox.set(item.id, item);
+    }
     if (msg.type === 'agent.updated') {
       this.agents.set(msg.agent.config.id, msg.agent);
       this.noteMilestones(msg.agent);
     }
     if (msg.type === 'agent.removed') this.agents.delete(msg.agentId);
     else if (msg.type === 'inbox.updated') this.inbox.set(msg.item.id, msg.item);
-    if (this.eventLog !== null && msg.type !== 'transcript.delta' && msg.type !== 'usage.updated') {
+    if (this.eventLog !== null && msg.type !== 'transcript.delta' && msg.type !== 'transcript.deltas' && msg.type !== 'usage.updated') {
       fs.writeSync(this.eventLog, JSON.stringify({ t: new Date().toISOString(), ...msg }) + '\n');
     }
   }

@@ -62,9 +62,11 @@ import { externalizeImages, type Outgoing } from './input.js';
 import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
 import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
+import { DeltaBatcher } from './deltas.js';
 import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
 import type { WorkerTurn } from '../console/nudges.js';
+import type { AgentLite } from '../console/service.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, handoffContinuationText, pickHandoffNote, shouldAskHandoff, type HandoffCheck } from './handoff.js';
 import {
@@ -226,6 +228,10 @@ interface Runtime {
   handoffFirstTurn: boolean;
   /** A handoff started this generation and no turn boundary has passed since: that first boundary never asks for the next handoff. */
   handoffGrace: boolean;
+  /** Tokens and cost summed over all generations. Loaded from the store on first use, then kept up to date at each turn end. */
+  totals?: { tokensUsed: number; costUsd: number };
+  /** The systemPrompt last broadcast in an agent.updated. Broadcasts leave the prompt out while it equals this. */
+  sentPrompt?: string;
 }
 
 interface PendingMessage extends Outgoing {
@@ -254,6 +260,10 @@ export class AgentManager {
   /** Per-worker --max-turns from `spawn { maxTurns }`; wins over the workerMaxTurns setting. In memory only. */
   private readonly workerTurnCaps = new Map<string, number>();
   private rtkMissingLogged = false;
+  /** Streamed deltas leave in batches per agent (one /ws frame per ~40 ms, not per delta). */
+  private readonly deltas = new DeltaBatcher((agentId, deltas) => this.opts.broadcast({ type: 'transcript.deltas', agentId, deltas }));
+  /** "Past hour" token sums per agent ('*' = all agents), recomputed when that agent logs tokens or after USAGE_CACHE_MS. */
+  private readonly hourCache = new Map<string, { at: number; tokens: number }>();
   /**
    * Pause-all is on. Set by pauseAll(), cleared when the user sends any message or by resumeAll(). It is not a separate
    * queue: pause-all sets the per-agent `paused` flag on every agent, and each agent's `held` list is the one queue.
@@ -561,6 +571,29 @@ export class AgentManager {
     return this.runtimes.has(id);
   }
 
+  /** ConsoleAgents: the fields the console service reads on nearly every tool call, straight from the runtime (no summary, no totals). */
+  agentLite(id: string): AgentLite | undefined {
+    const rt = this.runtimes.get(id);
+    return rt ? this.liteOf(rt) : undefined;
+  }
+
+  agentLites(): AgentLite[] {
+    return [...this.runtimes.values()].map((rt) => this.liteOf(rt));
+  }
+
+  private liteOf(rt: Runtime): AgentLite {
+    return {
+      id: rt.config.id,
+      name: rt.config.name,
+      role: rt.config.role,
+      reportsTo: rt.config.reportsTo,
+      spawnedBy: rt.config.spawnedBy ?? null,
+      finished: rt.finished !== null,
+      state: rt.state,
+      board: rt.board,
+    };
+  }
+
   /** Agent names are unique, compared without regard to case. `exceptId` is the agent being renamed. */
   private checkNameFree(name: string, exceptId: string | null): void {
     const key = name.trim().toLowerCase();
@@ -689,7 +722,7 @@ export class AgentManager {
           name: rt.config.name,
           state,
           reports: rt.reports,
-          tokens: this.store.agentTotals(rt.config.id).tokensUsed,
+          tokens: this.totalsOf(rt).tokensUsed,
           seconds: state === 'working' ? Math.max(0, Math.round((this.now() - (start ?? this.now())) / 1000)) : null,
           sinceReport: rt.lastReportAt === null ? null : Math.max(0, Math.round((this.now() - rt.lastReportAt) / 1000)),
         };
@@ -1106,6 +1139,8 @@ export class AgentManager {
     this.store.archiveAgent(id, nowIso);
     this.store.expirePendingForAgent(id, nowIso);
     this.runtimes.delete(id);
+    this.deltas.discard(id);
+    this.hourCache.delete(id);
     this.wakeExternal(id);
     for (const item of open) {
       const after = this.store.getInboxItem(item.id);
@@ -1210,7 +1245,7 @@ export class AgentManager {
     const info: FinishedInfo = {
       at: nowIso,
       durationMs: Math.max(0, this.now() - (start ? Date.parse(start) : this.now())),
-      tokens: this.store.agentTotals(id).tokensUsed,
+      tokens: this.totalsOf(rt).tokensUsed,
       report: { outcome: report.outcome, workedWith: report.workedWith ?? this.workedWithOf(id), decisions: report.decisions, source: report.source },
     };
     rt.finished = info;
@@ -1283,6 +1318,7 @@ export class AgentManager {
   }
 
   async shutdown(): Promise<void> {
+    this.deltas.flush();
     this.shuttingDown = true; // processes stopped now are not failures: subagents must not report to parents that are going down too
     if (this.cutoffTimer) clearTimeout(this.cutoffTimer);
     this.cutoffTimer = null;
@@ -1310,23 +1346,32 @@ export class AgentManager {
   // ---- usage ----
 
   usage(): UsageSummary {
-    const since = this.now() - 3_600_000;
     return {
-      pastHourTokens: this.store.tokensSince(since),
+      pastHourTokens: this.pastHour('*'),
       windows: this.windows,
       cutoff: this.isCutOff() ? this.cutoff : null,
       perAgent: [...this.runtimes.values()].map((rt) => {
-        const totals = this.store.agentTotals(rt.config.id);
+        const totals = this.totalsOf(rt);
         return {
           agentId: rt.config.id,
           name: rt.config.name,
           tokensUsedTotal: totals.tokensUsed,
           tokensThisGen: rt.session?.tokensUsed ?? 0,
           costUsd: totals.costUsd,
-          pastHourTokens: this.store.tokensSince(since, rt.config.id),
+          pastHourTokens: this.pastHour(rt.config.id),
         };
       }),
     };
+  }
+
+  /** Past-hour tokens for one agent or '*'. A query runs only for an agent whose token records changed (or when the cached value is old). */
+  private pastHour(key: string): number {
+    const now = this.now();
+    const hit = this.hourCache.get(key);
+    if (hit && now - hit.at < USAGE_CACHE_MS) return hit.tokens;
+    const tokens = this.store.tokensSince(now - 3_600_000, key === '*' ? undefined : key);
+    this.hourCache.set(key, { at: now, tokens });
+    return tokens;
   }
 
   // ---- external agents (docs/external-agent.md) ----
@@ -1842,16 +1887,22 @@ export class AgentManager {
 
   private onOutput(rt: Runtime, sessionId: string, out: ParseOutput): void {
     const agentId = rt.config.id;
+    let changed = out.init !== undefined;
+    this.deltas.add(agentId, out.deltas);
+    // One transaction per stdout chunk for everything it writes (items, token records, context, turn totals).
+    this.store.transaction(() => {
     if (out.init && rt.session && !rt.session.confirmed) {
       rt.session.confirmed = true;
       this.store.confirmSession(sessionId);
     }
     if (out.items.length > 0) this.record(rt, out.items);
     for (const item of out.items) if (item.kind === 'tool_call') rt.turnToolCalls++;
-    for (const delta of out.deltas) this.opts.broadcast({ type: 'transcript.delta', agentId, delta });
     for (const r of out.tokenRecords) this.store.upsertTokenRecord(agentId, sessionId, r);
+    if (out.tokenRecords.length > 0) {
+      this.hourCache.delete('*');
+      this.hourCache.delete(agentId);
+    }
 
-    let changed = out.init !== undefined;
     if (out.fastMode && (rt.fastMode?.state !== out.fastMode.state || rt.fastMode?.reason !== out.fastMode.reason)) {
       rt.fastMode = out.fastMode;
       changed = true;
@@ -1864,6 +1915,9 @@ export class AgentManager {
     }
     if (out.turnEnded && rt.session) {
       const t = out.turnEnded;
+      const totals = this.totalsOf(rt); // loaded before the write below, so the delta is not counted twice
+      totals.tokensUsed += t.tokensDelta;
+      totals.costUsd += t.costDeltaUsd;
       this.store.addSessionUsage(sessionId, {
         tokensDelta: t.tokensDelta,
         costDelta: t.costDeltaUsd,
@@ -1877,6 +1931,8 @@ export class AgentManager {
       rt.lastIncludesPrior = t.cumulativeIncludesPrior;
       changed = true;
     }
+    });
+    if (out.turnEnded) this.deltas.flush(agentId); // nothing streamed lags behind the end of a turn
     if (out.rateLimit) {
       this.updateWindows(agentId, out.rateLimit.fiveHour, out.rateLimit.sevenDay);
       this.evaluateCutoff(agentId);
@@ -2026,7 +2082,10 @@ ${roster}`;
     // Big pasted images are kept as files so the database and the transcript pages stay small.
     const kept = externalizeImages(items, path.join(this.opts.dataDir, 'agents', rt.config.id, 'images'));
     const stored = this.store.appendItems(rt.config.id, sessionId, kept);
-    if (stored.length > 0) this.opts.broadcast({ type: 'transcript.appended', agentId: rt.config.id, items: stored });
+    if (stored.length > 0) {
+      this.deltas.flush(rt.config.id); // streamed text must not arrive after the final item that replaces it
+      this.opts.broadcast({ type: 'transcript.appended', agentId: rt.config.id, items: stored });
+    }
   }
 
   private setState(rt: Runtime, state: AgentState, error: string | null): void {
@@ -2048,8 +2107,12 @@ ${roster}`;
     };
   }
 
+  private totalsOf(rt: Runtime): { tokensUsed: number; costUsd: number } {
+    return (rt.totals ??= this.store.agentTotals(rt.config.id));
+  }
+
   private status(rt: Runtime): AgentStatus {
-    const totals = this.store.agentTotals(rt.config.id);
+    const totals = this.totalsOf(rt);
     return {
       agentId: rt.config.id,
       state: rt.state,
@@ -2072,7 +2135,15 @@ ${roster}`;
 
   private emitAgent(rt: Runtime): void {
     rt.updatedAt = this.iso();
-    this.opts.broadcast({ type: 'agent.updated', agent: this.summary(rt) });
+    const agent = this.summary(rt);
+    // The role prompt can be long and changes rarely: it travels with the first broadcast and after an edit, not with every status change.
+    if (rt.sentPrompt === rt.config.systemPrompt) {
+      const { systemPrompt: _omit, ...config } = agent.config;
+      this.opts.broadcast({ type: 'agent.updated', agent: { ...agent, config: config as AgentConfig } });
+    } else {
+      rt.sentPrompt = rt.config.systemPrompt;
+      this.opts.broadcast({ type: 'agent.updated', agent });
+    }
   }
 
   private emitUsage(): void {
@@ -2101,6 +2172,9 @@ function blankSession(agentId: string, sessionId: string, startedAt: string, mod
     tokensUsed: 0, costUsd: 0, cumTokens: 0, cumCost: 0, contextTokens: 0, contextWindow: null,
   };
 }
+
+/** A cached past-hour token sum is trusted this long unless the agent logged tokens meanwhile. */
+const USAGE_CACHE_MS = 30_000;
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

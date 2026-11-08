@@ -96,6 +96,7 @@ export interface AgentStatus {
 }
 
 export interface AgentSummary {
+  /** Over /ws, `agent.updated` leaves out `config.systemPrompt` unless the config changed; REST lists and snapshots always carry it. Merge, do not replace. */
   config: AgentConfig;
   status: AgentStatus;
   /** Set when the agent finished: it sits on the Completed shelf instead of the graph. Null or missing: active (phase 4). */
