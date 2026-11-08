@@ -161,3 +161,12 @@ handoff note from the board) is merged on master. First live rounds on the merge
 followup/tip/pomodoro/palette 8 of 8 (evals/.runs/20261104-154300 and -154303), zero interventions. T9–T13 are not started; before T10
 is built, apply the corrections in docs/next-steps/plan.md section 2 (`deliver.verified` is a gate command the server runs, board items
 carry an optional `check`, "done" shows as claimed until the check ran).
+
+## 7. Status (2026-11-08)
+
+T9's deliver / stand by / retire became decisions 1–4 of docs/efficiency-plan.md and shipped on 2026-11-08: `finish` retires every own
+worker, `team { retire }`, auto-revive on a parent's `message` to a retired worker, roster reminders, and the idle-team nudge. The
+`revisit` scenario passed 3 of 3 on revived / retired / finish-twice / app-after-change (docs/evals/efficiency.md). The `check` command on
+board items and the gate the server runs (docs/next-steps/plan.md section 2) are cycle 2: docs/cycle2-plan.md, builder T-B (`gate`,
+`gateCommand`, `briefSchema`). T10–T13 are folded into cycle 2 (reviewer and test-writer kinds, team shapes, stall and claim guards) or
+deferred with a reason there (the evaluator).
