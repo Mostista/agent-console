@@ -30,5 +30,15 @@ Two things changed before the second round:
    function pass, so a fix needs reading across 3-5 files. The old library is `bugfix-easy`. `defectsFixed` reports as a share of the
    seeded defects (4 in fixit, 3 in bugfix).
 
-Second round: `fixit-baseline2` (`20261109-005027`), `kanban-baseline2` (`20261109-005029`), `bugfix-hard-baseline` (`20261109-005031`);
-results below when they land.
+Second round (`fixit-baseline2` `20261109-005027`, `kanban-baseline2` `20261109-005029`, `bugfix-hard-baseline` `20261109-005031`):
+
+| scenario | orch | ALL | quality | tokens / time per run | what failed | fix |
+|---|---|---|---|---|---|---|
+| fixit | Opus | 2/3 | 3/3 apps, 4/4 defects every run, 0 regressions | 371k, 1m44s | run 1: one spawn refused, "done must be a list of 2 to 6 acceptance bullets" for a one-bullet reviewer brief | `done` now accepts 1-8 bullets (the orchestrator just padded it to three and lost a turn) |
+| kanban | Opus | 2/3 (3/3 on recheck) | 18/18 steps in 2 runs; run 3 built a checkbox "Sort by due date" that the check did not recognise | 214k, 1m33s | harness: `sortByDue` knew selects and buttons only | the check accepts a labelled checkbox; run 3 passes on recheck |
+| bugfix (hard) | Opus | 2/3 | 3/3 fixed all three defects, tests pass, tests unchanged | 115k, 38 s, $0.206, 0 workers | run 3 never called `finish` (the known Opus finish slip) | none; the slip is what finishWaits/evaluator arms are measured against |
+
+**Block A verdict.** With an Opus orchestrator every new scenario is at the quality ceiling, like `team` and `team-shared` were in cycle 2;
+Opus solves even the hard bugfix alone in one turn and never spawns a scout. The quality signal cycle 3 needs therefore has to come from
+the arms that can fail: the Sonnet orchestrator (block B, where cycle 2 saw finish-after-spawn slips in 3/15 runs) and the verifier
+structures measured on it. Block D (scouts on bugfix) is a cost question only.

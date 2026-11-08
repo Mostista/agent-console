@@ -277,9 +277,16 @@ async function sortByDue(page: Page): Promise<string> {
     await sleep(250);
     return 'select';
   }
+  // A checkbox or switch labelled "Sort by due date" (kanban-baseline2 run 3 built one and was failed for it).
+  const toggle = page.getByRole('checkbox', { name: /sort|due/i }).filter({ visible: true });
+  if ((await toggle.count()) > 0) {
+    await toggle.first().check();
+    await sleep(250);
+    return 'checkbox';
+  }
   if (await clickLabelled(page, /sort/i, /search/i)) return 'button';
   if (await clickLabelled(page, /\bdue\b/i)) return 'due button';
-  throw new Error('no sort control (a select with a due-date option, or a button that says sort)');
+  throw new Error('no sort control (a select with a due-date option, a checkbox, or a button that says sort)');
 }
 
 const expectOnly = async (page: Page, show: readonly string[], hide: readonly string[], what: string): Promise<void> => {

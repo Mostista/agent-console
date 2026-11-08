@@ -452,12 +452,14 @@ export function parseSpawnFields(input: Record<string, unknown>, strict: boolean
     }
   }
   if (input.done !== undefined && input.done !== null) {
+    // The schema asks for 2-6 bullets; one is accepted too (a reviewer's "list the bugs or say none" is one bullet, and the refusal cost a
+    // whole orchestrator turn in every cycle-3 fixit run), as are up to eight. Only a non-list, an empty list or more than eight is refused.
     if (!isStringList(input.done)) {
-      if (strict) return fail('error: done must be a list of 2 to 6 acceptance bullets');
+      if (strict) return fail('error: done must be a list of 1 to 8 acceptance bullets');
     } else {
       const done = cleanList(input.done, 300);
-      if (done.length < 2 || done.length > 6) {
-        if (strict) return fail('error: done must be a list of 2 to 6 acceptance bullets');
+      if (done.length < 1 || done.length > 8) {
+        if (strict) return fail('error: done must be a list of 1 to 8 acceptance bullets');
       } else brief.done = done;
     }
   }

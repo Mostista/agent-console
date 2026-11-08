@@ -46,14 +46,18 @@ describe('parseSpawnFields', () => {
   });
 
   it('is strict when briefSchema is on and lenient (fields dropped) when it is off', () => {
-    expect(parseSpawnFields({ done: ['only one'] }, true)).toEqual({ ok: false, error: 'error: done must be a list of 2 to 6 acceptance bullets' });
-    expect(parseSpawnFields({ done: ['1', '2', '3', '4', '5', '6', '7'] }, true).ok).toBe(false);
+    expect(parseSpawnFields({ done: [] }, true)).toEqual({ ok: false, error: 'error: done must be a list of 1 to 8 acceptance bullets' });
+    expect(parseSpawnFields({ done: 'one' }, true).ok).toBe(false);
+    expect(parseSpawnFields({ done: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] }, true).ok).toBe(false);
+    // One bullet and seven are fine (cycle 3 block A: a one-bullet reviewer brief was refused in every fixit run and cost a turn).
+    expect(parseSpawnFields({ done: ['only one'] }, true)).toEqual({ ok: true, fields: { brief: { done: ['only one'] }, items: [], kind: 'build' } });
+    expect(parseSpawnFields({ done: ['1', '2', '3', '4', '5', '6', '7'] }, true).ok).toBe(true);
     expect(parseSpawnFields({ owns: ['/etc/passwd'] }, true).ok).toBe(false);
     expect(parseSpawnFields({ owns: ['../x'] }, true).ok).toBe(false);
     expect(parseSpawnFields({ owns: ['C:\\x'] }, true).ok).toBe(false);
     expect(parseSpawnFields({ kind: 'wizard' }, true)).toEqual({ ok: false, error: 'error: kind must be one of build, review, tests' });
     expect(parseSpawnFields({ goal: 5 }, true).ok).toBe(false);
-    expect(parseSpawnFields({ done: ['only one'], kind: 'wizard', owns: '/x', goal: 5 }, false)).toEqual({ ok: true, fields: { brief: {}, items: [], kind: 'build' } });
+    expect(parseSpawnFields({ done: [], kind: 'wizard', owns: '/x', goal: 5 }, false)).toEqual({ ok: true, fields: { brief: {}, items: [], kind: 'build' } });
   });
 });
 
@@ -219,7 +223,7 @@ describe('spawn with the structured brief', () => {
 
   it('a bad field is refused with a short text', () => {
     const { svc, boss } = setup({ briefSchema: false });
-    expect(svc.spawn(boss, { name: 'w', goal: 'g', done: ['one'] })).toBe('error: done must be a list of 2 to 6 acceptance bullets');
+    expect(svc.spawn(boss, { name: 'w', goal: 'g', done: [] })).toBe('error: done must be a list of 1 to 8 acceptance bullets');
   });
 
   it('boardAuto: items get the worker as owner and doing; the reply says so', () => {
