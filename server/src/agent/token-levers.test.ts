@@ -193,7 +193,7 @@ describe('the manager', () => {
   const nameId = (rt: TestRuntime, name: string) => rt.manager.listAgents().find((a) => a.config.name === name)!.config.id;
   const results = (rt: TestRuntime, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' && i.text.startsWith('[result from') ? [i.text] : []));
 
-  it('defaults: coordinator tools, 5m worker cache, everything else off, rtk reported missing in the tests', () => {
+  it('defaults: coordinator tools, 5m worker cache, no token tools, rtk reported missing in the tests', () => {
     const { rt } = setup();
     expect(rt.manager.getSettings()).toMatchObject({ orchestratorTools: 'coordinator', workerCacheTtl: '5m', workerMaxTurns: 0, tokenTools: { caveman: false, rtk: false } });
     expect(rt.manager.getSettings().tokenToolsStatus).toEqual({ rtk: expect.stringMatching(/^(ready|missing)$/) });

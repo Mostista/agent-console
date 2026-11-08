@@ -8,7 +8,7 @@ import type { AgentSummary, EffortLevel, SpawnModel, TimelineEvent, TranscriptIt
 import { BrowserHost, checkApp } from './app-check.js';
 import { DEFAULT_TIMEOUT_MIN } from './args.js';
 import type { ConsoleClient } from './client.js';
-import { readWorkFiles, writeSetup } from './files.js';
+import { ensureRunPackageJson, readWorkFiles, writeSetup } from './files.js';
 import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
 import { computeRunMetrics } from './metrics.js';
 import { shortModel } from './report.js';
@@ -90,6 +90,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   const dir = path.join(ctx.runRoot, dirRel);
   const work = path.join(dir, 'work');
   fs.mkdirSync(work, { recursive: true });
+  ensureRunPackageJson(dir); // stops Node's package.json lookup before the repo's "type":"module"
   const startedAt = new Date().toISOString();
   const plain = ctx.plain === true;
   const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, ...(plain ? { plain: true } : {}), ...(job.workerModel ? { workerModel: job.workerModel } : {}), run: job.run, dir: dirRel, startedAt } as const;

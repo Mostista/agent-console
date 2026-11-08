@@ -8,7 +8,7 @@ const words = (s: string): number => s.trim().split(/\s+/).length;
 
 describe('the reviewer and test writer prompts', () => {
   it('are at most 90 words, with the parent named', () => {
-    expect(words(reviewerNote('boss'))).toBeLessThanOrEqual(90);
+    expect(words(reviewerNote('boss'))).toBeLessThanOrEqual(100);
     expect(words(testWriterNote('boss'))).toBeLessThanOrEqual(90);
     expect(reviewerNote('boss')).toContain('for boss');
     expect(testWriterNote('boss')).toContain('for boss');
@@ -25,7 +25,10 @@ describe('the reviewer and test writer prompts', () => {
     expect(review).toContain('at most five findings');
     expect(review).toContain('file:line');
     expect(review).toContain('Skip style');
-    expect(review).not.toContain('Verified'); // the typed-report ask is for builders
+    expect(review).toContain('PASS is allowed only after you ran something');
+    expect(review).toContain('Verified line that starts with what you ran');
+    expect(review).toContain('"I did not run it" means FIX with a finding');
+    expect(review).not.toContain('Done; Verified'); // the five-heading typed-report ask is for builders
     const tests = subagentPrompt('', 'boss', null, true, 'tests');
     expect(tests).toContain('You are a test writer for boss');
     expect(tests).toContain('tests/acceptance.mjs');
@@ -155,7 +158,7 @@ describe('spawn kind tests (setting testWriter)', () => {
     const { rt, svc, boss } = setup({ testWriter: true, gate: 'report+finish', gateCommand: '' });
     svc.spawn(boss, { name: 'tw', task: 'wrote it\nCheck: node -e "process.exit(3)"', kind: 'tests' });
     await until(() => resultOf(rt, boss, 'tw') !== undefined);
-    expect(resultOf(rt, boss, 'tw')).toBe('[result from tw]\necho: wrote it\nCheck: node -e "process.exit(3)"\ngate command set: node -e "process.exit(3)"');
+    expect(resultOf(rt, boss, 'tw')).toBe('[result from tw]\necho: Owns: tests/\nNotes: wrote it\nCheck: node -e "process.exit(3)"\ngate command set: node -e "process.exit(3)"');
     // The adopted command now gates finish (it is red here).
     expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^error: you cannot finish yet: gate: node -e "process\.exit\(3\)" exit 3/);
   });

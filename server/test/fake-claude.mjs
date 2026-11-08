@@ -43,7 +43,8 @@ async function handle(text, content = text) {
     process.stderr.write('fatal: simulated crash\n');
     process.exit(3);
   }
-  if (text === 'hang') return new Promise(() => {});
+  // "hang" alone, or as the Notes of a rendered structured brief ("Owns: a.txt\nNotes: hang").
+  if (text === 'hang' || text.endsWith('\nNotes: hang')) return new Promise(() => {});
   if (text === 'garbage') process.stdout.write('this is not json\n');
   out({ type: 'system', subtype: 'init', session_id: sessionId, model, cwd: process.cwd(), tools: [] });
   out({ type: 'user', message: { role: 'user', content }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });

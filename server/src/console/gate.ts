@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { cleanEnv } from '../agent/launch.js';
 
 /**
@@ -18,6 +20,8 @@ export interface GateResult {
   /** At most GATE_TAIL_LINES lines: the lines containing ERROR first, then the last lines. */
   tail: string;
   timedOut: boolean;
+  /** Which shell ran the command: 'sh' (a POSIX shell) or 'cmd'. Absent for results built by hand. */
+  shell?: 'sh' | 'cmd';
 }
 
 /** The last `max` non-empty lines of `output`, except that lines containing "error" (any case) come first. Original order inside both groups. */
@@ -34,10 +38,38 @@ export function gateTail(output: string, max = GATE_TAIL_LINES): string {
   return [...errors, ...(room > 0 ? others.slice(-room) : [])].join('\n');
 }
 
-/** The process to run a shell command line without the CLAUDE and ANTHROPIC variables: cmd.exe on Windows, sh elsewhere. */
-export function shellInvocation(cmd: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; verbatim: boolean } {
-  if (platform === 'win32') return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${cmd}"`], verbatim: true };
-  return { file: 'sh', args: ['-c', cmd], verbatim: false };
+/**
+ * A POSIX shell for the gate on Windows: sh.exe from PATH, else Git for Windows' sh.exe. Null when there is none.
+ * (Off Windows plain `sh` is always used.)
+ */
+export function findPosixShell(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = fs.existsSync): string | null {
+  const dirs = (env.PATH ?? env.Path ?? '').split(';').filter((d) => d !== '');
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, 'C:\\Program Files'].filter((d): d is string => Boolean(d));
+  const candidates = [
+    ...dirs.map((d) => path.win32.join(d, 'sh.exe')),
+    ...roots.flatMap((r) => [path.win32.join(r, 'Git', 'bin', 'sh.exe'), path.win32.join(r, 'Git', 'usr', 'bin', 'sh.exe')]),
+  ];
+  return candidates.find((c) => exists(c)) ?? null;
+}
+
+let cachedShell: string | null | undefined;
+
+/**
+ * The process to run a shell command line without the CLAUDE and ANTHROPIC variables: `sh -c` when a POSIX shell exists (always
+ * off Windows), else cmd.exe. `sh` is the shell path found on Windows (null: none, use cmd.exe; undefined: look it up).
+ */
+export function shellInvocation(
+  cmd: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  sh: string | null | undefined = undefined,
+): { file: string; args: string[]; verbatim: boolean; shell: 'sh' | 'cmd' } {
+  if (platform === 'win32') {
+    const found = sh === undefined ? (cachedShell ??= findPosixShell(env)) : sh;
+    if (found) return { file: found, args: ['-c', cmd], verbatim: false, shell: 'sh' };
+    return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${cmd}"`], verbatim: true, shell: 'cmd' };
+  }
+  return { file: 'sh', args: ['-c', cmd], verbatim: false, shell: 'sh' };
 }
 
 function killTree(pid: number | undefined): void {
@@ -65,14 +97,14 @@ export function runGate(cmd: string, cwd: string, options: { timeoutMs?: number 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ exitCode, tail: gateTail(captured), timedOut });
+      resolve({ exitCode, tail: gateTail(captured), timedOut, shell: sh.shell });
     };
     let child;
     try {
       child = spawn(sh.file, sh.args, { cwd, env: cleanEnv(process.env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: sh.verbatim, detached: process.platform !== 'win32' });
     } catch (err) {
       captured = `could not start: ${err instanceof Error ? err.message : String(err)}`;
-      resolve({ exitCode: null, tail: gateTail(captured), timedOut: false });
+      resolve({ exitCode: null, tail: gateTail(captured), timedOut: false, shell: sh.shell });
       return;
     }
     const timer = setTimeout(() => {
@@ -97,7 +129,8 @@ export function runGate(cmd: string, cwd: string, options: { timeoutMs?: number 
 
 /** "gate: <cmd> exit 1" with the tail underneath when it failed ("gate: <cmd> timed out after 60s"). A green gate is one line. */
 export function formatGate(cmd: string, r: GateResult, timeoutMs = GATE_TIMEOUT_MS): string {
-  const head = r.timedOut ? `gate: ${cmd} timed out after ${Math.round(timeoutMs / 1000)}s` : `gate: ${cmd} exit ${r.exitCode ?? 'n/a'}`;
+  const via = r.shell && gateFailed(r) ? ` (${r.shell})` : '';
+  const head = r.timedOut ? `gate: ${cmd} timed out after ${Math.round(timeoutMs / 1000)}s${via}` : `gate: ${cmd} exit ${r.exitCode ?? 'n/a'}${via}`;
   return r.exitCode === 0 || r.tail === '' ? head : `${head}\n${r.tail}`;
 }
 

@@ -7,6 +7,16 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.claude']);
 const MAX_FILE = 300_000;
 const MAX_FILES = 200;
 
+/**
+ * Writes a minimal package.json into `dir` (the parent of a run's work folder) unless it has one. Run folders sit under the repo,
+ * whose package.json has "type":"module": without this a worker's CommonJS `node x.js` fails there.
+ */
+export function ensureRunPackageJson(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'package.json');
+  if (!fs.existsSync(file)) fs.writeFileSync(file, '{"name":"workspace","private":true}\n');
+}
+
 /** Writes the scenario's pre-existing files (paths relative to `dir`, forward slashes). */
 export function writeSetup(dir: string, files: Record<string, string> | undefined): void {
   for (const [name, content] of Object.entries(files ?? {})) {

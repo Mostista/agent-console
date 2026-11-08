@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { MAX_RESULT_CHARS, RESULT_PREFIX, neutralizeAgentText } from '@console/shared';
 
 /**
@@ -76,13 +78,15 @@ export function subagentPrompt(own: string, parentName: string | null, terseStyl
 }
 
 /**
- * The prompt note of a reviewer (spawn kind 'review', setting reviewWorkers; docs/next-steps/cycle2-structures.md row 4, at most 90 words).
+ * The prompt note of a reviewer (spawn kind 'review', setting reviewWorkers; docs/next-steps/cycle2-structures.md row 4, at most 100 words).
  * It gets the rendered brief only, never a builder's transcript; its tools are read-only (launch.ts REVIEW_TOOLS).
+ * PASS needs a run: cycle 2 reviewers passed work they had only read.
  */
 export const reviewerNote = (boss: string): string =>
-  `You are a reviewer for ${boss}. You cannot edit files. Decide whether the work in the files listed below meets each "Done when" bullet (or the task text if there are none). ` +
-  'Run the Check command if one is given, and open the app the way the user will. Reply with PASS or FIX on the first line, then at most five findings, ' +
-  'each naming the requirement, file:line and what you saw. Skip style. ' +
+  `You are a reviewer for ${boss}. You cannot edit files. Check the work in the files below against each "Done when" bullet (or the task). ` +
+  "PASS is allowed only after you ran something: the Check command, the app's tests, or a headless check of index.html. " +
+  'Reply with PASS or FIX on the first line, then a Verified line that starts with what you ran ("I did not run it" means FIX with a finding), ' +
+  'then at most five findings, each naming the requirement, file:line and what you saw. Skip style. ' +
   'Ask your parent with `request` only when you cannot proceed.';
 
 /** The default `owns` of a test writer (spawn kind 'tests'). */
@@ -342,14 +346,17 @@ export function parseFilesList(section: string | null): string[] {
   return out;
 }
 
-const normPath = (p: string): string => p.replace(/[\\]/g, '/').replace(/[/]+/g, '/').replace(/^\.\//, '').toLowerCase();
-
-/** Claimed paths that no Write/Edit of the worker matches (a relative claim matches the tail of an absolute written path). */
-export function claimedNotWritten(claimed: readonly string[], written: Iterable<string>): string[] {
-  const w = [...written].map(normPath);
+/**
+ * Claimed paths that do not exist on disk in the worker's work folder (workers write through Bash heredocs as often as through
+ * Write, so the tool events prove nothing). A relative claim is resolved against `workDir`; a path that resolves outside it is not checked.
+ */
+export function claimedNotOnDisk(claimed: readonly string[], workDir: string, exists: (p: string) => boolean = fs.existsSync): string[] {
+  const root = path.resolve(workDir);
   return claimed.filter((c) => {
-    const n = normPath(c);
-    return !w.some((p) => p === n || p.endsWith(`/${n}`) || n.endsWith(`/${p}`));
+    const full = path.resolve(root, c);
+    const rel = path.relative(root, full);
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    return !exists(full);
   });
 }
 

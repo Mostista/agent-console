@@ -319,8 +319,8 @@ const TEAM_TOGGLES: ReadonlyArray<{ key: 'teamActions' | 'autoRevive' | 'rosterR
   { key: 'teamActions', label: 'Orchestrators may retire their workers' },
   { key: 'autoRevive', label: 'Messaging a retired worker revives it' },
   { key: 'rosterReminders', label: 'Roster reminders', hint: 'A one-line roster after each worker report and a nudge when the whole team is idle.' },
-  { key: 'stallRule', label: 'Stall rule', hint: 'Two orchestrator turns with no board, file or worker change get one nudge.', on: false },
-  { key: 'claimGuard', label: 'Claim guard', hint: 'An orchestrator saying it is done while a worker is still working gets one nudge.', on: false },
+  { key: 'stallRule', label: 'Stall rule', hint: 'Two orchestrator turns with no board, file or worker change get one nudge.' },
+  { key: 'claimGuard', label: 'Claim guard', hint: 'An orchestrator saying it is done while a worker is still working gets one nudge.' },
   { key: 'teamShapes', label: 'Team shapes', hint: 'The team tool can return the three team shapes, and the playbook points to them.', on: false },
 ];
 
@@ -448,10 +448,10 @@ function TokenSaversSection() {
         <Segmented full label="Orchestrator advisor" value={settings?.orchestratorAdvisor ?? 'off'} options={ADVISOR_OPTIONS} onChange={(value) => void updateSettings({ orchestratorAdvisor: value })} />
       </Row>
       <Row label="Automatic board" hint="Spawning with items sets owner and doing, finish closes them, and the orchestrator skips solo board turns.">
-        <Toggle checked={settings?.boardAuto ?? false} label="Automatic board" disabled={loading} onChange={(next) => void updateSettings({ boardAuto: next })} />
+        <Toggle checked={settings?.boardAuto ?? true} label="Automatic board" disabled={loading} onChange={(next) => void updateSettings({ boardAuto: next })} />
       </Row>
       <Row label="Text-first checks" hint="Agents check the app with text or the DOM first, and take at most one small screenshot.">
-        <Toggle checked={settings?.textFirstChecks ?? false} label="Text-first checks" disabled={loading} onChange={(next) => void updateSettings({ textFirstChecks: next })} />
+        <Toggle checked={settings?.textFirstChecks ?? true} label="Text-first checks" disabled={loading} onChange={(next) => void updateSettings({ textFirstChecks: next })} />
       </Row>
       <Row label="Brief length limit" htmlFor="gs-brief" hint={`0 is off. Otherwise ${BRIEF_LIMIT_MIN} to ${BRIEF_LIMIT_MAX} characters; the spawn reply says when a brief is over it.`}>
         <input
@@ -519,11 +519,11 @@ function QualityGatesSection() {
   };
   return (
     <Section title="Quality gates">
-      <Row label="Structured briefs" hint="Spawn takes goal, owns, given, done and check, and workers report under five headings.">
-        <Toggle checked={settings?.briefSchema ?? false} label="Structured briefs" disabled={loading} onChange={(next) => void updateSettings({ briefSchema: next })} />
+      <Row label="Typed report" hint="Workers report under Done, Verified, Files, Open, For siblings; a missing Verified gets one bounce.">
+        <Toggle checked={settings?.briefSchema ?? true} label="Typed report" disabled={loading} onChange={(next) => void updateSettings({ briefSchema: next })} />
       </Row>
       <Row label="Gate" hint="Runs the brief's check command when a worker reports, and the team command when the orchestrator finishes." stack>
-        <Segmented full label="Gate" value={settings?.gate ?? 'off'} options={GATE_OPTIONS} onChange={(value) => void updateSettings({ gate: value })} />
+        <Segmented full label="Gate" value={settings?.gate ?? 'report'} options={GATE_OPTIONS} onChange={(value) => void updateSettings({ gate: value })} />
       </Row>
       <Row label="Gate command" htmlFor="gs-gate-cmd" hint="Runs when the orchestrator finishes and the gate is on Report + finish. Empty runs nothing.">
         <input
@@ -542,7 +542,7 @@ function QualityGatesSection() {
         />
       </Row>
       <Row label="File ownership" hint="A worker writing outside the files its brief owns is warned, or blocked." stack>
-        <Segmented full label="File ownership" value={settings?.ownership ?? 'off'} options={OWNERSHIP_OPTIONS} onChange={(value) => void updateSettings({ ownership: value })} />
+        <Segmented full label="File ownership" value={settings?.ownership ?? 'block'} options={OWNERSHIP_OPTIONS} onChange={(value) => void updateSettings({ ownership: value })} />
       </Row>
       <Row label="Review workers" hint="Orchestrators may spawn a read-only reviewer that answers PASS or FIX with up to five findings.">
         <Toggle checked={settings?.reviewWorkers ?? false} label="Review workers" disabled={loading} onChange={(next) => void updateSettings({ reviewWorkers: next })} />

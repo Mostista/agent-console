@@ -145,27 +145,30 @@ export interface Settings {
   orchestratorEffort: OrchestratorEffort;
   /** Opus advisor for a Sonnet orchestrator, if the CLI exposes it headless. Default 'off'. */
   orchestratorAdvisor: OrchestratorAdvisor;
-  /** `spawn { items }` sets owner and `doing`; `finish` closes; no solo board turns. Default off. */
+  /** `spawn { items }` sets owner and `doing`; `finish` closes; no solo board turns. Default on. */
   boardAuto: boolean;
-  /** Playbook: check the app with text or DOM first, at most one small screenshot. Default off. */
+  /** Playbook: check the app with text or DOM first, at most one small screenshot. Default on. */
   textFirstChecks: boolean;
   /** Soft cap on `spawn.task` characters; 0 is off (default), otherwise BRIEF_LIMIT_MIN..BRIEF_LIMIT_MAX. */
   briefLimit: number;
-  /** `spawn` takes goal/owns/given/done/check and workers report under five headings. Default off. */
+  /**
+   * The typed report: workers report under Done, Verified, Files, Open, For siblings; a missing Verified gets one bounce, and the
+   * console parses the report. The structured `spawn` fields (goal/owns/given/done/check) reach the worker whatever this says. Default on.
+   */
   briefSchema: boolean;
-  /** Runs the brief's `check` on report and `gateCommand` on finish. Default 'off'. */
+  /** Runs the brief's `check` on report and `gateCommand` on finish. Default 'report'. */
   gate: GateMode;
   /** Team-level command run on `finish` when `gate` is 'report+finish'. Up to GATE_COMMAND_MAX characters; default empty. */
   gateCommand: string;
-  /** A write outside `spawn.owns` warns or is denied. Default 'off'. */
+  /** A write outside `spawn.owns` warns or is denied. Default 'block'. */
   ownership: OwnershipMode;
   /** `spawn { kind: 'review' }`: a read-only reviewer. Default off. */
   reviewWorkers: boolean;
   /** `spawn { kind: 'tests' }`: writes an acceptance script from the brief and contract only. Default off. */
   testWriter: boolean;
-  /** Two orchestrator turns with no board, file or worker change get one nudge. Default off. */
+  /** Two orchestrator turns with no board, file or worker change get one nudge. Default on. */
   stallRule: boolean;
-  /** Orchestrator chat claiming done while a worker is working gets one nudge. Default off. */
+  /** Orchestrator chat claiming done while a worker is working gets one nudge. Default on. */
   claimGuard: boolean;
   /** `team { shapes: true }` returns the three team shapes. Default off. */
   teamShapes: boolean;

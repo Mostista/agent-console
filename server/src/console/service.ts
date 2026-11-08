@@ -22,7 +22,7 @@ import {
   SPAWN_MODELS,
 } from '@console/shared';
 import {
-  claimedNotWritten,
+  claimedNotOnDisk,
   claimedNotWrittenNote,
   formatRoster,
   formatTeam,
@@ -658,7 +658,8 @@ export class ConsoleService {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: subagents cannot spawn';
     const quality = this.quality();
-    const parsed = parseSpawnFields(input, quality.briefSchema);
+    // The structured fields are always honoured (a malformed one is an error the parent sees); briefSchema only governs the typed report.
+    const parsed = parseSpawnFields(input, true);
     if (!parsed.ok) return parsed.error;
     const { fields } = parsed;
     if (fields.kind === 'review' && !quality.reviewWorkers) return 'error: review workers are off (setting reviewWorkers): check the work yourself; this call started nobody';
@@ -666,8 +667,8 @@ export class ConsoleService {
       if (!quality.testWriter) return 'error: test writers are off (setting testWriter): spawn a build worker instead; this call started nobody';
       if (!fields.brief.owns) fields.brief.owns = [TEST_WRITER_OWNS];
     }
-    // briefSchema on and any structured field present: the fixed-layout brief is the task text (a free-text `task` follows as Notes).
-    const structured = quality.briefSchema && hasBriefFields(fields.brief);
+    // Any structured field present: the fixed-layout brief is the task text, whatever the briefSchema setting (a free-text `task` follows as Notes).
+    const structured = hasBriefFields(fields.brief);
     const task = (structured ? renderBrief(fields.brief, str(input.task)?.trim() ?? '') : str(input.task)?.trim()) ?? '';
     if (!task) return 'error: task is required';
     const model = input.model === undefined || input.model === null || input.model === '' ? DEFAULT_SPAWN_MODEL : input.model;
@@ -753,7 +754,7 @@ export class ConsoleService {
       if (sections) {
         out = siblingsFirst(text);
         const claimed = sections.files === null ? [] : parseFilesList(sections.files);
-        const note = claimedNotWrittenNote(claimedNotWritten(claimed, rec.written));
+        const note = claimedNotWrittenNote(claimedNotOnDisk(claimed, this.workDir(workerId)));
         if (note) out += `\n${note}`;
       }
       if (denied > 0) out += `\ndenied writes: ${denied}`;

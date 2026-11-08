@@ -63,6 +63,7 @@ import type {
 } from '@console/shared';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
+import { ensureWorkspaceDir } from '../workspace.js';
 import type { SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
@@ -380,7 +381,7 @@ export class AgentManager {
       this.cutoff = { utilization: week.utilization, cutoff: limit, resetsAt: week.resetsAt, since: this.windows.updatedAt ?? this.iso() };
       this.scheduleCutoffTimer();
     }
-    fs.mkdirSync(this.getSettings().workspaceDir, { recursive: true });
+    ensureWorkspaceDir(this.getSettings().workspaceDir);
   }
 
   /** Connects the console service (tokens for console-mcp, cleanup when a process ends). */
@@ -415,17 +416,17 @@ export class AgentManager {
       orchestratorCacheTtl: ORCHESTRATOR_CACHE_TTLS.find((t) => t === this.store.getSetting('orchestratorCacheTtl')) ?? '1h',
       orchestratorEffort: ORCHESTRATOR_EFFORTS.find((t) => t === this.store.getSetting('orchestratorEffort')) ?? 'default',
       orchestratorAdvisor: ORCHESTRATOR_ADVISORS.find((t) => t === this.store.getSetting('orchestratorAdvisor')) ?? 'off',
-      boardAuto: this.storedOff('boardAuto'),
-      textFirstChecks: this.storedOff('textFirstChecks'),
+      boardAuto: this.storedFlag('boardAuto'),
+      textFirstChecks: this.storedFlag('textFirstChecks'),
       briefLimit: this.storedBriefLimit(),
-      briefSchema: this.storedOff('briefSchema'),
-      gate: GATE_MODES.find((t) => t === this.store.getSetting('gate')) ?? 'off',
+      briefSchema: this.storedFlag('briefSchema'),
+      gate: GATE_MODES.find((t) => t === this.store.getSetting('gate')) ?? 'report',
       gateCommand: (this.store.getSetting('gateCommand') ?? '').trim().slice(0, GATE_COMMAND_MAX),
-      ownership: OWNERSHIP_MODES.find((t) => t === this.store.getSetting('ownership')) ?? 'off',
+      ownership: OWNERSHIP_MODES.find((t) => t === this.store.getSetting('ownership')) ?? 'block',
       reviewWorkers: this.storedOff('reviewWorkers'),
       testWriter: this.storedOff('testWriter'),
-      stallRule: this.storedOff('stallRule'),
-      claimGuard: this.storedOff('claimGuard'),
+      stallRule: this.storedFlag('stallRule'),
+      claimGuard: this.storedFlag('claimGuard'),
       teamShapes: this.storedOff('teamShapes'),
     };
   }
@@ -442,7 +443,7 @@ export class AgentManager {
     return Number.isInteger(n) && n >= BRIEF_LIMIT_MIN && n <= BRIEF_LIMIT_MAX ? n : 0;
   }
 
-  /** A cycle 2 on/off setting that is off until the user switches it on. */
+  /** An on/off setting that is off until the user switches it on (reviewWorkers, testWriter, teamShapes). */
   private storedOff(key: string): boolean {
     return this.store.getSetting(key) === 'true';
   }
@@ -486,7 +487,7 @@ export class AgentManager {
   }
 
   /** An on/off setting that is on until the user switches it off. */
-  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders'): boolean {
+  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'boardAuto' | 'textFirstChecks' | 'briefSchema' | 'stallRule' | 'claimGuard'): boolean {
     return this.store.getSetting(key) !== 'false';
   }
 
@@ -521,7 +522,7 @@ export class AgentManager {
    * process raises later is approved by the console service as it arrives (the service reads the mode).
    */
   updateSettings(patch: UpdateSettingsRequest): Settings {
-    if (patch.workspaceDir !== undefined) fs.mkdirSync(patch.workspaceDir, { recursive: true });
+    if (patch.workspaceDir !== undefined) ensureWorkspaceDir(patch.workspaceDir);
     for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' || key === 'tokenTools' ? JSON.stringify(value) : String(value));
     if (patch.permissionMode !== undefined && isBypass(patch.permissionMode)) this.consoleHooks?.onBypassEnabled();
     // A moved cutoff is measured against the last window on record at once: lowered under it, everything stops; raised above it, the cutoff lifts.
@@ -1717,7 +1718,8 @@ export class AgentManager {
     if (rt.proc?.alive) return rt.proc;
 
     const settings = this.getSettings();
-    fs.mkdirSync(rt.config.cwd ?? settings.workspaceDir, { recursive: true });
+    if (rt.config.cwd) fs.mkdirSync(rt.config.cwd, { recursive: true });
+    else ensureWorkspaceDir(settings.workspaceDir);
     const agentId = rt.config.id;
 
     // A session that never reached system/init has no conversation file to resume: start it fresh.

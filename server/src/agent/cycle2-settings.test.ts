@@ -6,17 +6,17 @@ const DEFAULTS = {
   orchestratorCacheTtl: '1h',
   orchestratorEffort: 'default',
   orchestratorAdvisor: 'off',
-  boardAuto: false,
-  textFirstChecks: false,
+  boardAuto: true,
+  textFirstChecks: true,
   briefLimit: 0,
-  briefSchema: false,
-  gate: 'off',
+  briefSchema: true,
+  gate: 'report',
   gateCommand: '',
-  ownership: 'off',
+  ownership: 'block',
   reviewWorkers: false,
   testWriter: false,
-  stallRule: false,
-  claimGuard: false,
+  stallRule: true,
+  claimGuard: true,
   teamShapes: false,
 };
 
@@ -81,16 +81,19 @@ describe('cycle 2 settings: manager', () => {
     await Promise.all(runtimes.splice(0).map((r) => r.cleanup()));
   });
   const setup = () => {
-    const rt = makeRuntime();
+    const rt = makeRuntime({ productDefaults: true });
     runtimes.push(rt);
     return rt;
   };
 
-  it('defaults of every new setting, and the two flipped defaults', () => {
+  it('defaults of every new setting (cycle 2 decisions: the seven winners are on), and each can be switched off again', () => {
     const s = setup().manager.getSettings();
     expect(s).toMatchObject(DEFAULTS);
     expect(s.orchestratorTools).toBe('coordinator');
     expect(s.workerCacheTtl).toBe('5m');
+    const rt = setup();
+    rt.manager.updateSettings(parseUpdateSettings({ boardAuto: false, textFirstChecks: false, briefSchema: false, gate: 'off', ownership: 'off', stallRule: false, claimGuard: false }));
+    expect(rt.manager.getSettings()).toMatchObject({ boardAuto: false, textFirstChecks: false, briefSchema: false, gate: 'off', ownership: 'off', stallRule: false, claimGuard: false });
   });
 
   it('stores and reads each setting back', () => {

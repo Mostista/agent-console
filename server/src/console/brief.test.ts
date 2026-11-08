@@ -1,7 +1,10 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import {
-  claimedNotWritten,
+  claimedNotOnDisk,
   claimedNotWrittenNote,
   parseFilesList,
   parseReport,
@@ -112,11 +115,19 @@ describe('file claims', () => {
     expect(parseFilesList(null)).toEqual([]);
   });
 
-  it('flags claimed files that no Write or Edit matches, relative against absolute and any slash style', () => {
-    const written = ['C:\\work\\src\\parser.js', '/work/tests/p.test.js'];
-    expect(claimedNotWritten(['src/parser.js', 'tests/p.test.js', 'src/ui.js', 'README.md'], written)).toEqual(['src/ui.js', 'README.md']);
-    expect(claimedNotWritten(['./src/PARSER.js'], written)).toEqual([]);
-    expect(claimedNotWritten([], written)).toEqual([]);
+  it('flags claimed files that are not on disk in the work folder; paths outside it are not checked', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claims-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'src'));
+      fs.writeFileSync(path.join(dir, 'src', 'parser.js'), 'x');
+      fs.writeFileSync(path.join(dir, 'README.md'), 'x');
+      expect(claimedNotOnDisk(['src/parser.js', './README.md', 'src/ui.js', 'tests/p.test.js'], dir)).toEqual(['src/ui.js', 'tests/p.test.js']);
+      expect(claimedNotOnDisk([path.join(dir, 'src', 'parser.js'), path.join(dir, 'gone.js')], dir)).toEqual([path.join(dir, 'gone.js')]);
+      expect(claimedNotOnDisk(['../outside.js', path.resolve(dir, '..', 'other', 'x.js')], dir)).toEqual([]);
+      expect(claimedNotOnDisk([], dir)).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
     expect(claimedNotWrittenNote(['a.js', 'b.js'])).toBe('claimed but not written: a.js, b.js');
     expect(claimedNotWrittenNote([])).toBeNull();
   });
@@ -183,22 +194,31 @@ const FOOTER = /\n\(\S[^\n]*: [\d.]+k tokens, [\d.]+k context, \d+ turns?\)$/;
 const resultOf = (rt: TestRuntime, boss: string, name: string) => userTexts(rt, boss).find((t) => t.startsWith(`[result from ${name}]`))?.replace(FOOTER, '');
 
 describe('spawn with the structured brief', () => {
-  it('sends the fixed-layout brief as the worker task when briefSchema is on', async () => {
-    const { rt, svc, boss } = setup({ briefSchema: true });
+  it('sends the fixed-layout brief as the worker task, with briefSchema on or off', async () => {
+    const { rt, svc, boss } = setup({ briefSchema: false });
     expect(svc.spawn(boss, { name: 'w', goal: 'Add tags', owns: ['src/tags.js'], done: ['saved', 'listed'], check: 'npm test' })).toBe('Started w. Its result will arrive as a message "[result from w]".');
     const w = idOf(rt, 'w');
     await until(() => userTexts(rt, w).length > 0);
     expect(userTexts(rt, w)[0]).toBe('Goal: Add tags\nOwns: src/tags.js\nDone when:\n- saved\n- listed\nCheck: npm test');
   });
 
-  it('with briefSchema off the fields are ignored and task is required as before', () => {
-    const { svc, boss } = setup();
-    expect(svc.spawn(boss, { name: 'w', goal: 'Add tags' })).toBe('error: task is required');
-    expect(svc.spawn(boss, { name: 'w', task: 'hang', goal: 'ignored', done: ['one'] })).toMatch(/^Started w\./);
+  it('with briefSchema off the structured fields still make the brief, and task follows as Notes', async () => {
+    const { rt, svc, boss } = setup({ briefSchema: false });
+    expect(svc.spawn(boss, { name: 'w', goal: 'Add tags' })).toMatch(/^Started w\./);
+    await until(() => userTexts(rt, idOf(rt, 'w')).length > 0);
+    expect(userTexts(rt, idOf(rt, 'w'))[0]).toBe('Goal: Add tags');
+    expect(svc.spawn(boss, { name: 'v', task: 'extra', goal: 'G' })).toMatch(/^Started v\./);
+    await until(() => userTexts(rt, idOf(rt, 'v')).length > 0);
+    expect(userTexts(rt, idOf(rt, 'v'))[0]).toBe('Goal: G\nNotes: extra');
   });
 
-  it('with briefSchema on a bad field is refused with a short text', () => {
-    const { svc, boss } = setup({ briefSchema: true });
+  it('without any structured field task is required', () => {
+    const { svc, boss } = setup();
+    expect(svc.spawn(boss, { name: 'w' })).toBe('error: task is required');
+  });
+
+  it('a bad field is refused with a short text', () => {
+    const { svc, boss } = setup({ briefSchema: false });
     expect(svc.spawn(boss, { name: 'w', goal: 'g', done: ['one'] })).toBe('error: done must be a list of 2 to 6 acceptance bullets');
   });
 
@@ -251,18 +271,19 @@ describe('the typed report', () => {
     expect(resultOf(rt, boss, 'w')).toBe('[result from w]\necho: start');
   });
 
-  it('puts For siblings first and names files that were claimed but never written', () => {
+  it('puts For siblings first and names files that were claimed but are not on disk (a Bash-written file counts)', () => {
     const { rt, svc, boss } = setup({ briefSchema: true });
     svc.spawn(boss, { name: 'w', task: 'hang' });
     const w = idOf(rt, 'w');
-    svc.onWorkerToolCall(w, 'Edit', { file_path: 'C:\\work\\a.js' });
+    fs.mkdirSync(rt.manager.workingDir(w), { recursive: true });
+    fs.writeFileSync(path.join(rt.manager.workingDir(w), 'a.js'), 'x');
     const review = svc.reviewWorkerReport(w, boss, 'Done: built\nVerified: node t.js -> ok\nFiles: a.js, b.js\nOpen: none\nFor siblings: use /api');
     expect(review).toEqual({ text: 'For siblings: use /api\nDone: built\nVerified: node t.js -> ok\nFiles: a.js, b.js\nOpen: none\nclaimed but not written: b.js' });
     expect(rt.manager.getAgent(boss)).toBeTruthy();
   });
 
   it('with briefSchema and gate off the report passes through untouched', async () => {
-    const { rt, svc, boss } = setup();
+    const { rt, svc, boss } = setup({ briefSchema: false, gate: 'off' });
     svc.spawn(boss, { name: 'w', task: 'x\nFiles: a.js\nFor siblings: hi' });
     await until(() => resultOf(rt, boss, 'w') !== undefined);
     expect(resultOf(rt, boss, 'w')).toBe('[result from w]\necho: x\nFiles: a.js\nFor siblings: hi');

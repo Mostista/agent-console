@@ -44,7 +44,7 @@ interface Mock {
 
 function newMock(): Mock {
   return {
-    settings: { permissionMode: 'manual', messagePolicy: 'anyone', workspaceDir: 'C:\\Users\\me\\agent-workspace\\a-rather-long-folder-name\\for-the-team', maxConcurrentAgents: 4, weeklyCutoff: 0.96, teamActions: true, autoRevive: true, rosterReminders: true, orchestratorTools: 'coordinator', workerCacheTtl: '5m', workerMaxTurns: 0, tokenTools: { caveman: false, rtk: false }, tokenToolsStatus: { rtk: 'missing' }, orchestratorCacheTtl: '1h', orchestratorEffort: 'default', orchestratorAdvisor: 'off', boardAuto: false, textFirstChecks: false, briefLimit: 0, briefSchema: false, gate: 'off', gateCommand: '', ownership: 'off', reviewWorkers: false, testWriter: false, stallRule: false, claimGuard: false, teamShapes: false },
+    settings: { permissionMode: 'manual', messagePolicy: 'anyone', workspaceDir: 'C:\\Users\\me\\agent-workspace\\a-rather-long-folder-name\\for-the-team', maxConcurrentAgents: 4, weeklyCutoff: 0.96, teamActions: true, autoRevive: true, rosterReminders: true, orchestratorTools: 'coordinator', workerCacheTtl: '5m', workerMaxTurns: 0, tokenTools: { caveman: false, rtk: false }, tokenToolsStatus: { rtk: 'missing' }, orchestratorCacheTtl: '1h', orchestratorEffort: 'default', orchestratorAdvisor: 'off', boardAuto: true, textFirstChecks: true, briefLimit: 0, briefSchema: true, gate: 'report', gateCommand: '', ownership: 'block', reviewWorkers: false, testWriter: false, stallRule: true, claimGuard: true, teamShapes: false },
     agents: [agent('a1', 'Ada', 'wizard'), agent('a2', 'Bo', 'knight', {}, 'a1'), agent('a3', 'Cy', 'sage', {}, 'a1')],
     inbox: [],
     timeline: {},
