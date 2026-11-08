@@ -104,7 +104,7 @@ const resultOf = (rt: TestRuntime, boss: string, name: string) => userTexts(rt, 
 describe('spawn kind review (setting reviewWorkers)', () => {
   it('is refused with the setting off, and nothing is spawned', () => {
     const { rt, svc, boss } = setup({ reviewWorkers: false });
-    expect(svc.spawn(boss, { name: 'rev', task: 'look', kind: 'review' })).toBe('error: review workers are off (setting reviewWorkers)');
+    expect(svc.spawn(boss, { name: 'rev', task: 'look', kind: 'review' })).toBe('error: review workers are off (setting reviewWorkers): check the work yourself; this call started nobody');
     expect(rt.manager.listAgents().map((a) => a.config.name)).toEqual(['boss']);
   });
 
@@ -135,7 +135,7 @@ describe('spawn kind review (setting reviewWorkers)', () => {
 describe('spawn kind tests (setting testWriter)', () => {
   it('is refused with the setting off', () => {
     const { rt, svc, boss } = setup({ testWriter: false });
-    expect(svc.spawn(boss, { name: 'tw', task: 'write tests', kind: 'tests' })).toBe('error: test writers are off (setting testWriter)');
+    expect(svc.spawn(boss, { name: 'tw', task: 'write tests', kind: 'tests' })).toBe('error: test writers are off (setting testWriter): spawn a build worker instead; this call started nobody');
     expect(rt.manager.listAgents().map((a) => a.config.name)).toEqual(['boss']);
   });
 

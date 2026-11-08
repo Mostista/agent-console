@@ -661,9 +661,9 @@ export class ConsoleService {
     const parsed = parseSpawnFields(input, quality.briefSchema);
     if (!parsed.ok) return parsed.error;
     const { fields } = parsed;
-    if (fields.kind === 'review' && !quality.reviewWorkers) return 'error: review workers are off (setting reviewWorkers)';
+    if (fields.kind === 'review' && !quality.reviewWorkers) return 'error: review workers are off (setting reviewWorkers): check the work yourself; this call started nobody';
     if (fields.kind === 'tests') {
-      if (!quality.testWriter) return 'error: test writers are off (setting testWriter)';
+      if (!quality.testWriter) return 'error: test writers are off (setting testWriter): spawn a build worker instead; this call started nobody';
       if (!fields.brief.owns) fields.brief.owns = [TEST_WRITER_OWNS];
     }
     // briefSchema on and any structured field present: the fixed-layout brief is the task text (a free-text `task` follows as Notes).
