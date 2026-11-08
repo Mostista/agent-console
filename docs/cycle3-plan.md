@@ -83,6 +83,9 @@ the change fixes a measured miss; zero-risk changes may flip on a smaller effect
 ## 5. Not this cycle
 
 - Changing the default orchestrator model before block B has n≥5 on scenarios that can fail.
-- Hiding disabled kinds from the spawn schema (the tool list is static per process; the refusal text now steers instead).
+- ~~Hiding disabled kinds from the spawn schema~~: done in block A after all. Every fixit baseline run (Opus and Sonnet) lost two
+  spawn calls to `kind: review` / `kind: tests` refusals, because the schema advertised kinds the settings had off. The console
+  server now passes the kinds that are on (`CONSOLE_KINDS`) to the orchestrator's MCP server, which lists `kind` only for them
+  (none by default), and a kinds change relaunches the orchestrator like a playbook change (docs/evals/cycle3.md, block A).
 - Third-party token tools: nothing new since cycle 1's survey met the bar (docs/next-steps/cycle2-tokens.md §2); re-survey in
   cycle 4.

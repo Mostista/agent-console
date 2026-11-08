@@ -2,7 +2,7 @@
 const { ParseError } = require('./errors');
 const { isDigit, isAlpha, isSpace } = require('./utils');
 
-// Splits an expression into tokens: { type: 'num' | 'id' | 'op' | '(' | ')' | ',', value, pos }.
+// Splits an expression into tokens: { type: 'num' | 'id' | 'op' | 'bang' | '(' | ')' | ',', value, pos }.
 function tokenize(source) {
   const tokens = [];
   let i = 0;
@@ -22,6 +22,8 @@ function tokenize(source) {
       tokens.push({ type: 'id', value: source.slice(start, i), pos: start });
     } else if ('+-*/%^'.includes(ch)) {
       tokens.push({ type: 'op', value: ch, pos: i++ });
+    } else if (ch === '!') {
+      tokens.push({ type: 'bang', value: ch, pos: i++ });
     } else if (ch === '(' || ch === ')' || ch === ',') {
       tokens.push({ type: ch, value: ch, pos: i++ });
     } else {

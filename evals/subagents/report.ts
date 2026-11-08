@@ -520,7 +520,8 @@ export const METRIC_DEFS: readonly MetricDef[] = [
   { id: 'verifyMean', group: 'H', label: 'verification steps per worker (mean)', value: (r) => r.metrics.h?.verificationPerWorker ?? null, agg: 'mean', fmt: one, cell: true },
   { id: 'gateRed', group: 'H', label: 'red gates', value: (r) => r.metrics.h?.gateRed ?? null, agg: 'sum', fmt: one, cell: true },
   // I. outcome counts and scouting (docs/cycle3-plan.md H1): metrics.i is absent in metrics stored before version 6 (read as not measured).
-  { id: 'defectsFixed', group: 'I', label: 'defects fixed (of 4)', value: (r) => r.metrics.i?.defectsFixed ?? null, agg: 'mean', fmt: one, cell: true, target: { text: '4 of 4', ok: (v) => v >= 4 } },
+  // The share, not the count: fixit seeds 4 defects, the hard bugfix 3 (H2), so one target serves both.
+  { id: 'defectsFixed', group: 'I', label: 'defects fixed (share of seeded)', value: (r) => (r.metrics.i?.defectsFixed == null || !r.metrics.i.defectsTotal ? null : r.metrics.i.defectsFixed / r.metrics.i.defectsTotal), agg: 'mean', fmt: pct, cell: true, target: { text: '100%', ok: (v) => v >= 1 } },
   { id: 'regressions', group: 'I', label: 'regressions', value: (r) => r.metrics.i?.regressions ?? null, agg: 'sum', fmt: one, cell: true, target: { text: '0', ok: (v) => v === 0 } },
   { id: 'testsPass', group: 'I', label: 'tests pass', value: (r) => (r.metrics.i?.testsPass == null ? null : Number(r.metrics.i.testsPass)), agg: 'mean', fmt: pct, cell: true },
   { id: 'testsUnchanged', group: 'I', label: 'tests unchanged', value: (r) => (r.metrics.i?.testsUnchanged == null ? null : Number(r.metrics.i.testsUnchanged)), agg: 'mean', fmt: pct, cell: true, target: { text: '100%', ok: (v) => v === 1 } },

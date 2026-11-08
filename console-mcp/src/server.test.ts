@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { APPROVE_TOOL, BOARD_TOOL, TOOLS, WORKER_BOARD_TOOL, WORKER_REQUEST_TOOL, createServer, type ConsoleMcpOptions } from './server.js';
+import { APPROVE_TOOL, BOARD_TOOL, TOOLS, WORKER_BOARD_TOOL, WORKER_REQUEST_TOOL, createServer, listedTools, spawnTool, type ConsoleMcpOptions } from './server.js';
 
 interface Seen {
   method: string;
@@ -140,6 +140,33 @@ describe('console-mcp tools', () => {
     const res = await client.callTool({ name: 'spawn', arguments: { name: 'a', task: 'do it', model: 'sonnet' } });
     expect(textOf(res)).toMatch(/^Started a\./);
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/spawn', body: { name: 'a', task: 'do it', model: 'sonnet' } });
+  });
+
+  it('lists the spawn `kind` field only for the kinds that are on, so no orchestrator asks for a refused kind (cycle 3 block A)', async () => {
+    type Props = Record<string, { enum?: string[]; description?: string }>;
+    // Default (reviewWorkers and testWriter off): no `kind` at all, the other fields untouched.
+    const off = spawnTool().inputSchema.properties as Props;
+    expect(off.kind).toBeUndefined();
+    expect(Object.keys(off)).toEqual(['name', 'task', 'model', 'maxTurns', 'goal', 'owns', 'given', 'done', 'check', 'items']);
+    // One kind on: build plus that kind, and a description of only that kind.
+    const review = spawnTool(['review']).inputSchema.properties as Props;
+    expect(review.kind!.enum).toEqual(['build', 'review']);
+    expect(review.kind!.description).toBe('review: read-only, answers PASS or FIX');
+    const tests = spawnTool(['tests']).inputSchema.properties as Props;
+    expect(tests.kind!.enum).toEqual(['build', 'tests']);
+    expect(tests.kind!.description).not.toContain('review');
+    // Both on: the full field, as TOOLS has it.
+    expect(spawnTool(['tests', 'review']).inputSchema).toEqual(TOOLS.find((t) => t.name === 'spawn')!.inputSchema);
+    // The listing an agent gets follows the option; a worker's listing has no spawn at all.
+    const listed = listedTools({ kinds: ['review'] }).find((t) => t.name === 'spawn')!;
+    expect((listed.inputSchema.properties as Props).kind!.enum).toEqual(['build', 'review']);
+    expect((listedTools({}).find((t) => t.name === 'spawn')!.inputSchema.properties as Props).kind).toBeUndefined();
+    expect(listedTools({ subagent: true, kinds: ['review'] }).map((t) => t.name)).toEqual(['request', 'board']);
+    const c = await fakeConsole(() => ({ json: { text: 'ok' } }));
+    closers.push(c.close);
+    const client = await connect(c.url, { kinds: ['tests'] });
+    const spawn = (await client.listTools()).tools.find((t) => t.name === 'spawn')!;
+    expect((spawn.inputSchema.properties as Props).kind!.enum).toEqual(['build', 'tests']);
   });
 
   it('the milestones tool is gone from the listing and from the server (the old route stays on the console server)', async () => {

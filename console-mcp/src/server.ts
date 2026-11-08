@@ -16,12 +16,35 @@ export interface ConsoleMcpOptions {
   includeApprove?: boolean;
   /** A worker (spawned subagent): it gets only `request` (to its parent; docs/autonomy-plan.md T3) and `board` (to update the items it owns; looping-plan T8), plus `approve` when includeApprove is set. */
   subagent?: boolean;
+  /** The spawn kinds switched on besides `build` (settings reviewWorkers -> 'review', testWriter -> 'tests'); the `kind` field is listed only when there is one, so an orchestrator never asks for a kind the console refuses (cycle 3 block A: every fixit run lost two spawn calls to refusals). */
+  kinds?: readonly SpawnKind[];
   fetch?: typeof fetch;
   /** Wait per long-poll request while a permission prompt is open. */
   approveWaitMs?: number;
 }
 
 const str = { type: 'string' } as const;
+
+/** The optional worker kinds a `spawn` may name besides `build`. */
+export type SpawnKind = 'review' | 'tests';
+/** What each optional kind does, one clause each; the listed description joins the clauses of the kinds that are on. */
+const KIND_CLAUSES: Record<SpawnKind, string> = {
+  review: 'review: read-only, answers PASS or FIX',
+  tests: 'tests: writes the acceptance script, its Check becomes the gate',
+};
+
+/**
+ * The `spawn` tool with only the kinds that are on: no `kind` field at all when none is (the default), else the enum of `build` plus
+ * those kinds and a description of just them. The kinds come from the settings at launch (CONSOLE_KINDS), so an orchestrator is never
+ * offered a kind the console would refuse.
+ */
+export function spawnTool(kinds: readonly SpawnKind[] = []): Tool {
+  const full = TOOLS.find((t) => t.name === 'spawn')!;
+  const { kind: _kind, ...rest } = full.inputSchema.properties as Record<string, object>;
+  const on = (['review', 'tests'] as const).filter((k) => kinds.includes(k));
+  const properties = on.length === 0 ? rest : { ...rest, kind: { type: 'string', enum: ['build', ...on], description: on.map((k) => KIND_CLAUSES[k]).join('; ') } };
+  return { ...full, inputSchema: { ...full.inputSchema, properties } };
+}
 
 const boardStatus = { type: 'string', enum: ['todo', 'doing', 'done', 'blocked', 'dropped'] } as const;
 /** One `update` entry: the item by id, then what changes. Kept flat (no nested `properties`) by listing the keys in the description. */
@@ -133,8 +156,8 @@ const text = (t: string, isError = false): TextResult => ({ content: [{ type: 't
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The tools an agent sees: the console tools (top-level agents) or the worker's `request` and `board` (subagents), plus `approve` when a person answers permission prompts. */
-export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent'>): Tool[] {
-  const own = options.subagent ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : TOOLS;
+export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent' | 'kinds'>): Tool[] {
+  const own = options.subagent ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : TOOLS.map((t) => (t.name === 'spawn' ? spawnTool(options.kinds) : t));
   return options.includeApprove ? [...own, APPROVE_TOOL] : own;
 }
 

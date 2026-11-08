@@ -13,10 +13,21 @@ function stringify(node) {
     case 'num': return formatNumber(node.value);
     case 'ident': return node.name;
     case 'unary': return `${node.op}${stringify(node.arg)}`;
+    case 'postfix': return `${stringify(node.arg)}${node.op === 'bang' ? '!' : node.op}`;
     case 'binary': return `(${stringify(node.left)} ${node.op} ${stringify(node.right)})`;
     case 'call': return `${node.name}(${node.args.map(stringify).join(', ')})`;
     default: return '?';
   }
 }
 
-module.exports = { formatNumber, stringify };
+// One line of a session: "x = 5" for an assignment, "x * 3 = 15" for an expression.
+function formatEntry(entry) {
+  const value = formatNumber(entry.value);
+  return entry.name ? `${entry.name} = ${value}` : `${entry.source} = ${value}`;
+}
+
+function formatSession(entries) {
+  return entries.map(formatEntry).join('\n');
+}
+
+module.exports = { formatNumber, stringify, formatEntry, formatSession };

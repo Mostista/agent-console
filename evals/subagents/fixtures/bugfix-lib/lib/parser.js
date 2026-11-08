@@ -3,8 +3,8 @@ const ast = require('./ast');
 const { ParseError } = require('./errors');
 const { PRECEDENCE, RIGHT_ASSOC, UNARY_PRECEDENCE } = require('./constants');
 
-// Precedence-climbing parser: tokens in, syntax tree out.
-function parse(tokens) {
+// Precedence-climbing parser: tokens in, syntax tree out. A postfix token (`!`) is accepted only when the registry has a handler for its kind.
+function parse(tokens, registry = null) {
   let at = 0;
   const peek = () => tokens[at];
   const next = () => tokens[at++];
@@ -17,7 +17,7 @@ function parse(tokens) {
   function primary() {
     const t = next();
     if (!t) throw new ParseError('unexpected end of input');
-    if (t.type === 'num') return ast.num(t.value);
+    if (t.type === 'num') return postfixes(ast.num(t.value));
     if (t.type === 'id') {
       if (peek() && peek().type === '(') {
         next();
@@ -30,19 +30,29 @@ function parse(tokens) {
           }
         }
         expect(')');
-        return ast.call(t.value, args);
+        return postfixes(ast.call(t.value, args));
       }
-      return ast.ident(t.value);
+      return postfixes(ast.ident(t.value));
     }
     if (t.type === '(') {
       const inner = expression(0);
       expect(')');
-      return inner;
+      return postfixes(inner);
     }
     if (t.type === 'op' && (t.value === '-' || t.value === '+')) {
       return ast.unary(t.value, expression(UNARY_PRECEDENCE));
     }
     throw new ParseError(`unexpected "${t.value}"`, t.pos);
+  }
+
+  function postfixes(node) {
+    let out = node;
+    while (peek() && peek().type === 'bang') {
+      const t = next();
+      if (!registry || !registry.postfix(t.type)) throw new ParseError(`unexpected "${t.value}"`, t.pos);
+      out = ast.postfix(t.type, out);
+    }
+    return out;
   }
 
   function expression(minPrec) {

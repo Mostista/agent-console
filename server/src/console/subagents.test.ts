@@ -154,6 +154,23 @@ describe('spawn: the subagent it creates', () => {
     expect(rt.manager.inspect(boss).launch!.args).not.toEqual(args);
   });
 
+  it("the orchestrator's MCP server is told which spawn kinds are on (CONSOLE_KINDS), workers never (cycle 3 block A)", async () => {
+    const { rt, boss } = setup();
+    rt.manager.sendMessage(boss, 'x');
+    await until(() => state(rt, boss) === 'waiting');
+    const read = (id: string) => (JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', id, 'mcp.json'), 'utf8')) as { mcpServers: { console: { env: Record<string, string> } } }).mcpServers.console.env;
+    expect(read(boss).CONSOLE_KINDS).toBeUndefined(); // both kinds off: the `kind` field is not listed at all
+    // Switching a kind on changes the playbook, so the next message relaunches the process (a graceful stop first) and rewrites its mcp.json.
+    rt.manager.updateSettings({ reviewWorkers: true, testWriter: true });
+    rt.manager.sendMessage(boss, 'y');
+    await until(() => read(boss).CONSOLE_KINDS !== undefined, 10_000);
+    expect(read(boss).CONSOLE_KINDS).toBe('review,tests');
+    await until(() => state(rt, boss) === 'waiting');
+    const s = spawn(rt, boss, 'scout', 'hang');
+    await until(() => state(rt, s) === 'working');
+    expect(read(s).CONSOLE_KINDS).toBeUndefined();
+  }, 15_000);
+
   it('outside Bypass the subagent MCP server lists approve as well', async () => {
     const { rt, boss } = setup({ manual: true });
     const s = spawn(rt, boss, 'scout', 'hang');

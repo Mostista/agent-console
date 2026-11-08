@@ -1599,7 +1599,15 @@ export class AgentManager {
   }
 
   private signature(rt: Runtime): string {
-    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt));
+    // The spawn kinds are part of the MCP config, so a change to them relaunches a top-level agent too (its prompt may not change: a custom prompt, or a plain worker).
+    const kinds = rt.config.spawnedBy == null ? this.spawnKinds() : [];
+    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt)) + (kinds.length > 0 ? `|kinds:${kinds.join(',')}` : '');
+  }
+
+  /** The spawn kinds switched on besides build (reviewWorkers -> review, testWriter -> tests): listed in the orchestrator's MCP server as CONSOLE_KINDS. */
+  private spawnKinds(): string[] {
+    const q = this.qualitySettings();
+    return [...(q.reviewWorkers ? ['review'] : []), ...(q.testWriter ? ['tests'] : [])];
   }
 
   /**
@@ -1665,6 +1673,9 @@ export class AgentManager {
     const spec = this.opts.mcpServer;
     if (!spec || !this.consoleHooks) return null;
     const subagent = rt.config.spawnedBy != null;
+    // The spawn kinds that are on (reviewWorkers -> review, testWriter -> tests): the MCP server lists `kind` only for these, so the
+    // orchestrator is never offered a kind the console refuses (cycle 3 block A). Read at launch, like the playbook lines.
+    const kinds = subagent ? [] : this.spawnKinds();
     // A subagent's server (CONSOLE_SUBAGENT=1) lists only `request`, routed to its parent (docs/autonomy-plan.md T3), plus `approve`
     // when a person answers prompts. --strict-mcp-config stays, so nothing else is picked up.
     const file = path.join(agentDir, 'mcp.json');
@@ -1681,6 +1692,7 @@ export class AgentManager {
             // The permission prompt tool is only listed (and only costs tokens) when a person must answer prompts.
             ...(withApprove ? { CONSOLE_APPROVE: '1' } : {}),
             ...(subagent ? { CONSOLE_SUBAGENT: '1' } : {}),
+            ...(kinds.length > 0 ? { CONSOLE_KINDS: kinds.join(',') } : {}),
           },
         },
       },

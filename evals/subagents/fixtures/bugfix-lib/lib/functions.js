@@ -5,7 +5,7 @@ const need = (name, args, n) => {
   if (args.length !== n) throw new EvalError(`${name}() takes ${n} argument(s), got ${args.length}`);
 };
 
-// The built-in functions: name -> (args) -> number.
+// The built-in functions: name -> (args) -> number. Plugins add more through the registry.
 const FUNCTIONS = {
   sqrt: (a) => (need('sqrt', a, 1), Math.sqrt(a[0])),
   abs: (a) => (need('abs', a, 1), Math.abs(a[0])),
