@@ -131,7 +131,7 @@ describe('console-mcp tools', () => {
       'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
     );
     expect(spawn.description).toBe('Start a worker on a full brief.');
-    expect(JSON.stringify(spawn).length).toBeLessThan(960); // 520 before the T-B fields goal/owns/given/done/check/items/kind (+426 chars, about 107 tokens; docs/cycle2-plan.md); was 500 before the optional maxTurns field (about 8 tokens in every orchestrator's context)
+    expect(JSON.stringify(spawn).length).toBeLessThan(1080); // 960 before the `kind` description (+~100 chars, so the orchestrator knows what review/tests workers do; cycle 2 block D); 520 before the T-B fields goal/owns/given/done/check/items/kind (+426 chars, about 107 tokens; docs/cycle2-plan.md); was 500 before the optional maxTurns field (about 8 tokens in every orchestrator's context)
     expect((spawn.inputSchema.properties as Record<string, { type?: string }>).maxTurns!.type).toBe('integer');
     expect(spawn.inputSchema.required).not.toContain('maxTurns');
     const c = await fakeConsole(() => ({ json: { text: 'Started a. Its result will arrive as a message "[result from a]".' } }));
@@ -180,7 +180,7 @@ describe('console-mcp tools', () => {
     }
     // Rough budget guard (about 4 characters per token): the seven agent tools stay under 600 tokens of JSON (was 515 for seven, 425 for six, 330 for five, before `spawn`).
     // `board` replaced the `milestones` alias (docs/efficiency-plan.md, decision 5); `team` gained `retire`.
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(2850); // 2400 before the T-B spawn fields; was 2500 with the alias; 2050 before `board`; 1700 before the spawn brief hint
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(3000); // 2850 before the `kind` description; 2400 before the T-B spawn fields; was 2500 with the alias; 2050 before `board`; 1700 before the spawn brief hint
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
     // (was 230; the outcome's "1-2 short sentences" hint adds about 37 characters, round 5: 3 Sonnet runs sent unparseable JSON for a long outcome.)

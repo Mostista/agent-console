@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ORCHESTRATOR_PLAYBOOK, OWNERSHIP_RULE, ROLE_PROMPTS, TEAM_SHAPES_RULE, TEAM_SIZE_RULE, TEXT_FIRST_RULE, effectiveRolePrompt, orchestratorPlaybook } from './roles.js';
+import { ORCHESTRATOR_PLAYBOOK, OWNERSHIP_RULE, REVIEW_RULE, ROLE_PROMPTS, TESTS_RULE, TEAM_SHAPES_RULE, TEAM_SIZE_RULE, TEXT_FIRST_RULE, effectiveRolePrompt, orchestratorPlaybook } from './roles.js';
 
 /**
  * The orchestrator's playbook (docs/autonomy-plan.md, T3). The brief lists the points it must make and a budget of 400 tokens; the
@@ -78,6 +78,16 @@ describe('cycle 2 playbook lines (docs/cycle2-plan.md, T-C)', () => {
     expect(orchestratorPlaybook({ ownership: true })).toBe(ORCHESTRATOR_PLAYBOOK + OWNERSHIP_RULE);
     expect(orchestratorPlaybook({ ownership: false })).toBe(ORCHESTRATOR_PLAYBOOK);
     expect(OWNERSHIP_RULE).toContain('Own the shared files yourself: write the skeleton and shared interface first, then spawn builders with disjoint `owns`.');
+  });
+
+  it('review and test-writer rules (cycle 2 block D): behind reviewWorkers and testWriter, tests first, review last', () => {
+    expect(words(REVIEW_RULE)).toBeLessThanOrEqual(30);
+    expect(words(TESTS_RULE)).toBeLessThanOrEqual(25);
+    expect(orchestratorPlaybook({ reviewWorkers: true })).toBe(ORCHESTRATOR_PLAYBOOK + REVIEW_RULE);
+    expect(orchestratorPlaybook({ testWriter: true })).toBe(ORCHESTRATOR_PLAYBOOK + TESTS_RULE);
+    expect(orchestratorPlaybook({ testWriter: true, reviewWorkers: true })).toBe(ORCHESTRATOR_PLAYBOOK + TESTS_RULE + REVIEW_RULE);
+    expect(REVIEW_RULE).toContain('kind: "review"');
+    expect(TESTS_RULE).toContain('kind: "tests"');
   });
 
   it('applies options to the default orchestrator prompt only', () => {

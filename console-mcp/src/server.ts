@@ -80,7 +80,11 @@ export const TOOLS: Tool[] = [
         done: { type: 'array', items: str, description: '2-6 bullets' },
         check: { type: 'string', description: 'shell command' },
         items: { type: 'array', items: str, description: 'board ids' },
-        kind: { type: 'string', enum: ['build', 'review', 'tests'] },
+        kind: {
+          type: 'string',
+          enum: ['build', 'review', 'tests'],
+          description: 'review: read-only, answers PASS or FIX; tests: writes the acceptance script, its Check becomes the gate',
+        },
       },
       required: ['name'],
     },

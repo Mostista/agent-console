@@ -276,12 +276,22 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     // ---- the outcome check (g) ----
     const finalAnswer = finalText(transcripts[orchId] ?? []);
     let outcome: OutcomeCheck;
+    const runCheck = (): Promise<OutcomeCheck> => {
+      if (scenario.kind === 'answer') return Promise.resolve(checkAnswer(finalAnswer, scenario.answer as RegExp));
+      if (scenario.kind === 'files') return Promise.resolve({ ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] });
+      return checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'), { minWords: scenario.minWords });
+    };
     try {
-      if (scenario.kind === 'answer') outcome = checkAnswer(finalAnswer, scenario.answer as RegExp);
-      else if (scenario.kind === 'files') outcome = { ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] };
-      else outcome = await checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'), { minWords: scenario.minWords });
-    } catch (err) {
-      outcome = { ok: false, detail: `outcome check crashed: ${err instanceof Error ? err.message : String(err)}`, steps: [], consoleErrors: [] };
+      outcome = await runCheck();
+    } catch (first) {
+      // A crashed check says nothing about the app: retry once on a fresh browser before recording a harness error.
+      ctx.log(`${label}: outcome check crashed (${first instanceof Error ? first.message : String(first)}); retrying once with a fresh browser`);
+      await ctx.browser.restart().catch(() => undefined);
+      try {
+        outcome = await runCheck();
+      } catch (err) {
+        outcome = { ok: false, detail: `outcome check crashed: ${err instanceof Error ? err.message : String(err)}`, steps: [], consoleErrors: [], crashed: true };
+      }
     }
     writeJson(path.join(dir, 'outcome.json'), outcome);
 
@@ -301,7 +311,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       ...(revisitInfo ? { revisit: revisitInfo } : {}),
     };
     writeJson(path.join(dir, 'run.json'), result);
-    ctx.log(`${label}${plain ? ' (plain)' : ''}: ${score.pass ? 'PASS' : 'FAIL'} (${score.criteria.filter((c) => !c.ok).map((c) => c.id).join(', ') || 'all criteria'})`);
+    ctx.log(`${label}${plain ? ' (plain)' : ''}: ${score.pass ? 'PASS' : outcome.crashed ? 'FAIL (harness)' : 'FAIL'} (${score.criteria.filter((c) => !c.ok).map((c) => c.id).join(', ') || 'all criteria'})`);
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

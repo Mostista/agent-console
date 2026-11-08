@@ -218,3 +218,42 @@ describe('the word rule (H13), without a browser', () => {
     expect(reassessRealContent(noStep, 35)).toBe(noStep);
   });
 });
+
+describe('BrowserHost relaunch', () => {
+  class FakeHost extends BrowserHost {
+    launched = 0;
+    alive: Array<{ isConnected: () => boolean; on: () => void; close: () => Promise<void> }> = [];
+    protected override async launch(): Promise<never> {
+      this.launched++;
+      await new Promise((r) => setTimeout(r, 5));
+      const b = { connected: true, isConnected() { return this.connected; }, on() {}, async close() { this.connected = false; } };
+      this.alive.push(b as never);
+      return b as never;
+    }
+  }
+
+  it('concurrent get() calls share one launch', async () => {
+    const h = new FakeHost();
+    const [a, b] = await Promise.all([h.get(), h.get()]);
+    expect(a).toBe(b);
+    expect(h.launched).toBe(1);
+  });
+
+  it('relaunches when the cached browser is no longer connected (the run-3 crash)', async () => {
+    const h = new FakeHost();
+    const first = await h.get();
+    await first.close();
+    const second = await h.get();
+    expect(second).not.toBe(first);
+    expect(second.isConnected()).toBe(true);
+    expect(h.launched).toBe(2);
+  });
+
+  it('restart() drops the browser so the next get() launches again', async () => {
+    const h = new FakeHost();
+    await h.get();
+    await h.restart();
+    await h.get();
+    expect(h.launched).toBe(2);
+  });
+});

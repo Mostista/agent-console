@@ -2,7 +2,7 @@
 import { findModel } from '@console/shared';
 import { BRIEF_TARGET_CHARS, type RunMetrics } from './metrics.js';
 import { armLine, type ArmInfo } from './arm.js';
-import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type Category, type CriterionId, type RunResult, type UserAction } from './types.js';
+import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type Category, type CriterionId, type OutcomeCheck, type RunResult, type UserAction } from './types.js';
 
 type Counts = Record<CriterionId, number>;
 
@@ -280,6 +280,9 @@ export function describeUserAction(a: UserAction): string {
 }
 
 /** summary.md: tables per category, then every failed run with the failing criteria and the reason. */
+/** A check that crashed (harness error); older runs only have the detail prefix. */
+export const isCrashed = (o: OutcomeCheck | null | undefined): boolean => o?.crashed === true || (o != null && !o.ok && o.detail.startsWith('outcome check crashed'));
+
 export function renderSummary(results: readonly RunResult[], meta: SummaryMeta): string {
   const rows = aggregate(results);
   const out: string[] = [];
@@ -307,6 +310,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
     out.push(`### ${r.scenario} / ${orchLabel(r.orchestrator, r.plain)} / run ${r.run}  (${r.dir})`);
     if (r.error) out.push(`- run error: ${r.error}`);
     for (const c of r.score?.criteria ?? []) if (!c.ok) out.push(`- [${CRITERION_CATEGORY[c.id]}] ${CRITERION_LABEL[c.id]}: ${c.detail}`);
+    if (isCrashed(r.outcome)) out.push(`- HARNESS ERROR (not the app): ${r.outcome?.detail}`);
     if (r.outcome && !r.outcome.ok) {
       for (const s of r.outcome.steps) if (!s.ok && !s.soft) out.push(`  - step "${s.name}" failed${s.detail ? `: ${s.detail}` : ''}`);
       if (r.outcome.consoleErrors.length > 0) out.push(`  - console errors: ${r.outcome.consoleErrors.slice(0, 3).join(' | ')}`);
@@ -320,7 +324,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   out.push('## All runs', '');
   for (const r of results) {
     const m = r.score?.metrics;
-    const verdict = r.error ? 'ERROR' : r.score?.pass ? 'pass' : 'FAIL';
+    const verdict = r.error ? 'ERROR' : r.score?.pass ? 'pass' : isCrashed(r.outcome) ? 'FAIL (harness)' : 'FAIL';
     const workers = r.workers.map((w) => `${w.name}:${shortModel(w.model)}`).join(', ') || 'none';
     const askNote = m?.questionsViaRequest !== undefined ? ` (${m.questionsViaRequest} via request, ${m.questionsAuto ?? 0} auto-card)` : r.plain ? ' in chat' : '';
     out.push(`- ${r.scenario} / ${orchLabel(r.orchestrator, r.plain)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns, ${m.questions} question(s)${askNote}${r.plain ? '' : `, ${m.prompts} prompt(s)`}` : ''}, workers: ${workers}`);

@@ -10,9 +10,10 @@ import type { CheckStep, OutcomeCheck } from './types.js';
 
 const DEFAULT_CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
-/** One shared headless Chrome for a whole eval session. */
+/** One shared headless Chrome for a whole eval session; relaunched when it died or was closed under us. */
 export class BrowserHost {
   private browser: Browser | null = null;
+  private launching: Promise<Browser> | null = null;
 
   /** True when a Chrome executable is available (CHROME_EXE, the Windows default, or playwright's channel lookup). */
   static chromePath(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -20,16 +21,42 @@ export class BrowserHost {
     return fs.existsSync(candidate) ? candidate : null;
   }
 
-  async get(): Promise<Browser> {
-    if (this.browser) return this.browser;
+  /** Launches the browser (overridable in tests). */
+  protected async launch(): Promise<Browser> {
     const exe = BrowserHost.chromePath();
-    this.browser = exe ? await chromium.launch({ executablePath: exe, headless: true }) : await chromium.launch({ channel: 'chrome', headless: true });
-    return this.browser;
+    return exe ? chromium.launch({ executablePath: exe, headless: true }) : chromium.launch({ channel: 'chrome', headless: true });
+  }
+
+  /** An open browser: the cached one when still connected, else a fresh launch (concurrent callers share one launch). */
+  async get(): Promise<Browser> {
+    if (this.browser?.isConnected()) return this.browser;
+    this.browser = null;
+    if (!this.launching) {
+      this.launching = this.launch()
+        .then((b) => {
+          this.browser = b;
+          b.on('disconnected', () => {
+            if (this.browser === b) this.browser = null;
+          });
+          return b;
+        })
+        .finally(() => {
+          this.launching = null;
+        });
+    }
+    return this.launching;
+  }
+
+  /** Drops the current browser (closing it if still alive) so the next get() launches a new one. */
+  async restart(): Promise<void> {
+    const b = this.browser;
+    this.browser = null;
+    await b?.close().catch(() => undefined);
   }
 
   async close(): Promise<void> {
-    await this.browser?.close().catch(() => undefined);
-    this.browser = null;
+    await this.launching?.catch(() => undefined);
+    await this.restart();
   }
 }
 
@@ -104,6 +131,8 @@ export async function checkApp(host: BrowserHost, workDir: string, interact: Int
       await page.goto(pathToFileURL(path.join(workDir, 'index.html')).href, { waitUntil: 'load', timeout: 15_000 });
     });
     if (loaded) await interact(page, steps, ctx);
+    // Chrome dying under the check is a harness error, not a verdict on the app: let the caller retry on a fresh browser.
+    if (!browser.isConnected()) throw new Error('browser was closed during the check');
     await steps.run('no console errors', async () => {
       if (consoleErrors.length > 0) throw new Error(consoleErrors.slice(0, 3).join(' | '));
     });

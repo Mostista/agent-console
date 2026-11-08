@@ -1615,7 +1615,13 @@ export class AgentManager {
       return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build');
     }
     const s = this.getSettings();
-    const role = effectiveRolePrompt(rt.config, { textFirstChecks: s.textFirstChecks, teamShapes: s.teamShapes, ownership: s.ownership !== 'off' });
+    const role = effectiveRolePrompt(rt.config, {
+      textFirstChecks: s.textFirstChecks,
+      teamShapes: s.teamShapes,
+      ownership: s.ownership !== 'off',
+      reviewWorkers: s.reviewWorkers,
+      testWriter: s.testWriter,
+    });
     if (!this.opts.mcpServer) return role;
     const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
     return composePrompt(role, boss?.config.name ?? null);

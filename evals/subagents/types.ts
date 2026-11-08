@@ -136,6 +136,8 @@ export interface OutcomeCheck {
   consoleErrors: string[];
   /** Which of index.html / styles.css / app.js exist in the work folder (apps only; informational). */
   files?: { index: boolean; styles: boolean; app: boolean };
+  /** True when the check itself crashed (a harness error, not a verdict on the app); detail starts with 'outcome check crashed'. */
+  crashed?: boolean;
 }
 
 /** What the interaction criteria expect of a scenario. Only the groups present are scored. */

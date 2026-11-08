@@ -16,11 +16,20 @@ export const TEAM_SHAPES_RULE = ' Call `team { shapes: true }` to see three team
 /** Behind the `ownership` option (19 words): the orchestrator owns the shared files, then spawns builders with disjoint `owns`. */
 export const OWNERSHIP_RULE = ' Own the shared files yourself: write the skeleton and shared interface first, then spawn builders with disjoint `owns`.';
 
+/** Behind the `reviewWorkers` option (26 words): one read-only reviewer before finishing (docs/next-steps/cycle2-structures.md, shape A). */
+export const REVIEW_RULE =
+  ' After the builders report, spawn one `kind: "review"` worker (read-only; it answers PASS or FIX) and fix its findings before you finish.';
+/** Behind the `testWriter` option (22 words): the acceptance script comes first and its command is the gate (shape B). */
+export const TESTS_RULE =
+  ' Before the builders, spawn one `kind: "tests"` worker that writes the acceptance script; its Check command becomes the gate.';
+
 /** Optional playbook lines, all off by default so a caller that passes nothing gets ORCHESTRATOR_PLAYBOOK unchanged. */
 export interface PlaybookOptions {
   textFirstChecks?: boolean;
   teamShapes?: boolean;
   ownership?: boolean;
+  reviewWorkers?: boolean;
+  testWriter?: boolean;
 }
 
 export const ORCHESTRATOR_PLAYBOOK =
@@ -62,7 +71,14 @@ export const ROLE_DEFAULTS: Record<AgentRole, { model: string; sprite: string }>
 
 /** The orchestrator playbook plus the optional lines the options switch on. */
 export function orchestratorPlaybook(options: PlaybookOptions = {}): string {
-  return ORCHESTRATOR_PLAYBOOK + (options.textFirstChecks ? TEXT_FIRST_RULE : '') + (options.teamShapes ? TEAM_SHAPES_RULE : '') + (options.ownership ? OWNERSHIP_RULE : '');
+  return (
+    ORCHESTRATOR_PLAYBOOK +
+    (options.textFirstChecks ? TEXT_FIRST_RULE : '') +
+    (options.teamShapes ? TEAM_SHAPES_RULE : '') +
+    (options.ownership ? OWNERSHIP_RULE : '') +
+    (options.testWriter ? TESTS_RULE : '') +
+    (options.reviewWorkers ? REVIEW_RULE : '')
+  );
 }
 
 /**
