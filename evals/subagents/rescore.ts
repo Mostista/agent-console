@@ -8,12 +8,13 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentSummary, InboxItem, TranscriptItem } from '@console/shared';
+import type { AgentSummary, InboxItem, TimelineEvent, TranscriptItem } from '@console/shared';
 import { readWorkFiles } from './files.js';
 import { DEFAULT_MIN_WORDS, labelWords, reassessRealContent } from './interactions-apps.js';
 import { METRICS_VERSION, computeRunMetrics, type RunMetrics } from './metrics.js';
 import { historyFromEvents } from './milestones.js';
 import { aggregate, orchLabel, renderSummary, shortModel, type SummaryMeta } from './report.js';
+import { withWorkerModel } from './plan.js';
 import { scenarioById } from './registry.js';
 import { scorePlainRun } from './plain.js';
 import { scoreRun } from './score.js';
@@ -71,7 +72,8 @@ function reassessOutcome(outcome: OutcomeCheck | null, minWords: number, indexHt
 
 /** Rebuilds the RunData of one stored run from its folder. Null when the run has no stored score (it broke) or its scenario is gone. */
 export function loadRunData(batchDir: string, result: RunResult, events: { t?: string; type?: string; agent?: AgentSummary }[] = []): RunData | null {
-  const scenario = scenarioById(result.scenario);
+  const base = scenarioById(result.scenario);
+  const scenario = base && result.workerModel ? withWorkerModel(base, result.workerModel) : base;
   if (!scenario || result.error !== undefined || result.score === null) return null;
   const dir = path.join(batchDir, ...relDir(result.dir).split('/'));
   const tdir = path.join(dir, 'transcripts');
@@ -104,6 +106,7 @@ export function loadRunData(batchDir: string, result: RunResult, events: { t?: s
     files,
     peers,
     milestoneHistory,
+    timelines: readJson<Record<string, TimelineEvent[]>>(path.join(dir, 'timelines.json')) ?? undefined,
   };
 }
 

@@ -298,6 +298,28 @@ function AgentsSection() {
   );
 }
 
+// ---------- Team ----------
+
+const TEAM_TOGGLES: ReadonlyArray<{ key: 'teamActions' | 'autoRevive' | 'rosterReminders'; label: string; hint?: string }> = [
+  { key: 'teamActions', label: 'Orchestrators may retire their workers' },
+  { key: 'autoRevive', label: 'Messaging a retired worker revives it' },
+  { key: 'rosterReminders', label: 'Roster reminders', hint: 'A one-line roster after each worker report and a nudge when the whole team is idle.' },
+];
+
+function TeamSection() {
+  const settings = useStore((s) => s.settings);
+  const updateSettings = useStore((s) => s.updateSettings);
+  return (
+    <Section title="Team">
+      {TEAM_TOGGLES.map((t) => (
+        <Row key={t.key} label={t.label} hint={t.hint}>
+          <Toggle checked={settings?.[t.key] ?? true} label={t.label} disabled={settings === null} onChange={(next) => void updateSettings({ [t.key]: next })} />
+        </Row>
+      ))}
+    </Section>
+  );
+}
+
 // ---------- Permissions ----------
 
 function PermissionsSection() {
@@ -335,6 +357,7 @@ export function GlobalSettings() {
           </header>
           <NotificationsSection />
           <AgentsSection />
+          <TeamSection />
           <PermissionsSection />
         </div>
       </div>

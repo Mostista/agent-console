@@ -1,23 +1,23 @@
 import fs from 'node:fs';
 
 /**
- * The console protocol note appended to every top-level agent's system prompt (one place). Keep it at 110 words or fewer (it was 90 before
- * subagents and questions with options). Round 3 showed which sentences do work: dropping "call `finish` when ... fully done"
- * and "update as each step finishes" cost finishes and live milestone ticks, so they stay. The current wording is the round 4 winner
- * (evals/variants/r4-sonnet.txt, 3/3 progressive milestones vs 0/5 for the old note) with only the spawn sentence changed for persistent
- * workers (docs/workers-spec.md; the full-brief and follow-up hints live in the `spawn` tool's `task` description, which keeps the note at 110 words). It is sent with every request of every agent. Subagents get a different, console-free note (agent/subagent.ts).
+ * The console protocol note appended to every top-level agent's system prompt (one place). Keep it at 110 words or fewer; it is sent with
+ * every request of every agent. Version 2 (docs/efficiency-plan.md, decision 5; evals/variants/r6-board.txt) is written around the
+ * `board` (the `milestones` tool is gone), `team` (which also retires workers) and `finish` (only when every worker has reported). The
+ * asking rules are the round 4 ones (evals/variants/r4-sonnet.txt) and stay word for word. Workers get a different, console-free note
+ * (agent/subagent.ts).
  *
- * The wording of the spawn guidance lives in this ONE constant so the eval agent can try variants without a code change:
+ * The wording lives in this ONE constant so the eval agent can try variants without a code change:
  * set CONSOLE_PROTOCOL_VARIANT_FILE to a text file and the server uses that file's text instead (see activeProtocolNote).
  */
 export const PROTOCOL_NOTE =
-  'Console tools: `milestones` sets 3-5 milestones for the work itself (never asking, reviewing or finishing); `completed: n` = how many are finished, counting from the first. ' +
-  'After each step, call it with the new count before the next; never one call at the end. ' +
+  'Console tools: `board` holds your work items: add them as you find work, mark each `doing`/`done` as you go (never one update at the end), `blocked` with a one-line why. ' +
   'To ask the user, call `request` (kind question, one decision), never plain chat; options only for real choices. ' +
   'Ask rather than invent a missing name, colour or content; at most three questions, then decide. ' +
   'It never blocks: apply the reply as "[console]". ' +
   '`spawn` starts a worker: end your turn; its report arrives as "[result from <name>]". ' +
-  'Call `finish` when fully done, never with a question open.';
+  '`team` shows your workers and retires them. ' +
+  'Call `finish` when the request is fully done, every worker has reported, and no question is open.';
 
 /** Environment variable for eval runs ONLY: path of a text file whose content replaces PROTOCOL_NOTE. Read once, when an agent first launches. */
 export const PROTOCOL_VARIANT_ENV = 'CONSOLE_PROTOCOL_VARIANT_FILE';

@@ -1,6 +1,7 @@
 /** Aggregation and rendering of results: pure, tested without running anything. */
 import { findModel } from '@console/shared';
 import { BRIEF_TARGET_CHARS, type RunMetrics } from './metrics.js';
+import { armLine, type ArmInfo } from './arm.js';
 import { CATEGORIES, CRITERIA, CRITERION_CATEGORY, CRITERION_LABEL, type Category, type CriterionId, type RunResult, type UserAction } from './types.js';
 
 type Counts = Record<CriterionId, number>;
@@ -240,6 +241,8 @@ export interface SummaryMeta {
   /** A `--plain` batch. */
   plain?: boolean;
   categories?: string[];
+  /** --arm / --settings / --worker-model of the round (arm.ts). */
+  arm?: ArmInfo;
 }
 
 /** What the simulated user did, one short line per call. */
@@ -260,6 +263,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   out.push(`- orchestrators: ${meta.orchestrators.map(shortModel).join(', ')}; scenarios: ${meta.scenarios.join(', ')}; runs per cell: ${meta.runsPerCell}`);
   if (meta.categories && meta.categories.length > 0) out.push(`- categories: ${meta.categories.join(', ')}`);
   out.push(`- protocol variant: ${meta.variant ?? 'default (server wording)'}`);
+  if (meta.arm && (meta.arm.label !== null || meta.arm.settings !== null || meta.arm.workerModel !== null)) out.push(`- arm: ${armLine(meta.arm)}`);
   if (meta.plain) out.push('- PLAIN: the orchestrator is a bare claude process (no console MCP, no protocol note, no chat-question cards); the simulated user answers questions in chat. Only app-works, finish-soft (the last turn ended with the task done), tokens, time and questions are scored; every console criterion is n/a.');
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
   out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). guard-caught = runs in which a finish was refused for an open question and the run still ended clean (the guard doing its job; these are the runs finish-clean fails and ALL soft forgives). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');

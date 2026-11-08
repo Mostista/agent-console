@@ -47,12 +47,16 @@ function ConfigContent({ panel, close }: { panel: ConfigPanel; close: () => void
   );
 }
 
+const NO_AGENTS: Record<string, AgentSummary> = {};
+const NO_ORDER: string[] = [];
+
 /** Draws the open right-click menu, the dialogs it opens, and the status bubbles that have no node or tab to sit on. */
 export function MenuHost() {
   const menu = useMenu((s) => s.menu);
   const close = useMenu((s) => s.closeMenu);
-  const agents = useStore((s) => s.agents);
-  const order = useStore((s) => s.order);
+  // Only follow the agents while a menu is open (it lists them); otherwise agent updates do not touch this component.
+  const agents = useStore((s) => (menu ? s.agents : NO_AGENTS));
+  const order = useStore((s) => (menu ? s.order : NO_ORDER));
 
   let body: { entries: Entry[]; label: string } | null = null;
   if (menu) {

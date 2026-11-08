@@ -20,7 +20,8 @@ function setup(options: { manual?: boolean; maxConcurrent?: number } = {}) {
   process.env.LOG_LEVEL = 'silent';
   const rt = makeRuntime();
   runtimes.push(rt);
-  rt.manager.updateSettings({ maxConcurrentAgents: options.maxConcurrent ?? 12, ...(options.manual ? { permissionMode: 'manual' as const } : {}) });
+  // The roster line and the idle-team nudge have their own tests (team.test.ts); the tests here pin the plain wording.
+  rt.manager.updateSettings({ rosterReminders: false, maxConcurrentAgents: options.maxConcurrent ?? 12, ...(options.manual ? { permissionMode: 'manual' as const } : {}) });
   const boss = rt.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
   return { rt, svc: rt.console, boss };
 }
@@ -301,6 +302,7 @@ describe('result delivery', () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-restart-'));
     const dbFile = path.join(dataDir, 'console.db');
     const first = makeRuntime({ dbFile, dataDir });
+    first.manager.updateSettings({ rosterReminders: false }); // stored in the database, so the second runtime keeps the plain wording too
     const boss = first.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
     const done = spawn(first, boss, 'done', 'hello');
     const open = spawn(first, boss, 'open', 'hang');
@@ -556,7 +558,7 @@ describe('retiring workers (the parent calls finish)', () => {
     expect(get(rt, busy).finished!.report.outcome).toBe('echo: hello'); // its last delivered report
   });
 
-  it('leaves a worker that never reported or that failed where it is', async () => {
+  it('retires a worker that never reported or that failed too: its outcome says why (`no report`, `failed: ...`)', async () => {
     const { rt, svc, boss } = setup();
     const ok = spawn(rt, boss, 'ok', 'hello');
     const bad = spawn(rt, boss, 'bad', 'fail');
@@ -566,8 +568,11 @@ describe('retiring workers (the parent calls finish)', () => {
     await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 3);
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => isFinished(rt, ok) && isFinished(rt, boss));
-    expect(isFinished(rt, bad)).toBe(false); // errored: the user can look at it
-    expect(isFinished(rt, quiet)).toBe(false); // stopped without ever reporting
+    await until(() => isFinished(rt, bad) && isFinished(rt, quiet));
+    expect(get(rt, bad).finished!.report.outcome).toBe('failed: boom: simulated failure');
+    expect(get(rt, quiet).finished!.report.outcome).toBe('no report');
+    expect(get(rt, ok).finished!.report.outcome).toBe('echo: hello');
+    expect(get(rt, bad).finished!.report.source).toBe('agent');
   });
 
   it('a retired worker can be revived: it resumes its conversation and reports again (to a finished parent: a quiet inbox note)', async () => {
@@ -621,7 +626,8 @@ describe('finish guard', () => {
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
     await until(() => isFinished(rt, boss));
     await until(() => isFinished(rt, a)); // alpha was idle: retired
-    expect(isFinished(rt, byName(rt, 'beta').config.id)).toBe(false); // beta never reported: stays
+    await until(() => isFinished(rt, byName(rt, 'beta').config.id)); // beta never reported: retired as `no report`
+    expect(byName(rt, 'beta').finished!.report.outcome).toBe('no report');
   });
 
   it('workers never finish by the tool', () => {

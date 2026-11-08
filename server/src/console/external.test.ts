@@ -15,6 +15,7 @@ let headers: Record<string, string>;
 beforeEach(async () => {
   process.env.LOG_LEVEL = 'silent';
   rt = makeRuntime();
+  rt.manager.updateSettings({ rosterReminders: false }); // the exact result text is pinned here; the roster line is tested in team.test.ts
   app = await buildTestApp(rt);
   const res = await app.inject({ method: 'POST', url: '/api/agents', payload: { name: 'claude-code', external: true } });
   expect(res.statusCode, res.body).toBe(201);

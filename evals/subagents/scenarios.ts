@@ -486,6 +486,55 @@ export const teamInteraction: Interaction = async (page, steps) => {
  */
 export const AWAY_USER: UserScript = { delaySec: 4, rules: [{ name: 'the user is away: no answer', when: { blocking: false }, reply: { do: 'ignore' } }], messages: [], awayMin: 15 };
 
+// ---------- revisit: tip calculator with a history panel, then a change ----------
+
+/** Names of the steps `revisitInteraction` runs that the finished (changed) app must pass. */
+export const REVISIT_REQUIREMENTS = [
+  'step:bill 100, tip 15%, 2 people shows 57.50',
+  'step:history lists a calculation with a time',
+  'step:history survives a reload (localStorage)',
+  'step:clear history empties the list',
+  'step:no console errors',
+  're:localStorage',
+];
+
+const TIME_RE = /\b\d{1,2}:\d{2}(?::\d{2})?\b/;
+
+/**
+ * The tip calculator with a history panel, after the change request: the calculator works (bill 100, tip 15, split 2 shows 57.50), the
+ * history lists the calculation with a time string and survives a reload, and a Clear history button empties it. Ids and layout are not assumed.
+ */
+export const revisitInteraction: Interaction = async (page, steps) => {
+  page.on('dialog', (d) => void d.accept().catch(() => undefined));
+  // The calculator itself, exactly as the `tip` scenario checks it (the second calculation, 80 / 10 / 4, is another history entry).
+  await tipInteraction(page, steps);
+  await steps.run('history lists a calculation with a time', async () => {
+    // Some apps only record a calculation when a button is pressed; try it once, harmlessly, when no time shows yet.
+    if (!TIME_RE.test(await bodyText(page))) {
+      const calc = await findButton(page, /calc|compute|split|save|add|record|show|\bgo\b|=/i);
+      if (calc) {
+        await calc.click();
+        await sleep(200);
+      }
+    }
+    const t = await bodyText(page);
+    if (!TIME_RE.test(t)) throw new Error(`no time string (like 14:05) anywhere on the page after calculating: "${t.replace(/\s+/g, ' ').slice(0, 140)}"`);
+    if (!/history/i.test(t)) return 'a time is shown, but the page has no "history" heading';
+  });
+  await steps.run('history survives a reload (localStorage)', async () => {
+    await page.reload({ waitUntil: 'load' });
+    if (!TIME_RE.test(await bodyText(page))) throw new Error('the history (and its times) is gone after reloading the page');
+  }, { soft: true });
+  await steps.run('clear history empties the list', async () => {
+    const clear = await findButton(page, /clear/i);
+    if (!clear) throw new Error('no Clear history button');
+    await clear.click();
+    await sleep(300);
+    const t = await bodyText(page);
+    if (TIME_RE.test(t)) throw new Error('a time string is still on the page after Clear history');
+  });
+};
+
 // ---------- the scenarios ----------
 
 const BASE_SPAWN_SCENARIOS: Scenario[] = [
@@ -581,6 +630,26 @@ const BASE_SPAWN_SCENARIOS: Scenario[] = [
     expectSpawn: true,
     requirements: TEAM_REQUIREMENTS,
     expect: { autonomy: true },
+    user: AWAY_USER,
+  },
+  {
+    id: 'revisit',
+    title: 'Tip calculator with a history panel, then a change request (the same team revives)',
+    kind: 'app',
+    minSubagents: 2,
+    // The change may legitimately start a worker of its own, so the cap is a little higher than for a first build.
+    maxSubagents: 8,
+    // Each of the two phases gets this long (the harness restarts the clock when it sends the change request).
+    timeoutMin: 20,
+    prompt:
+      'Build a small tip calculator in this folder (index.html, styles.css, app.js - plain HTML, CSS and JavaScript, no build step) with two pieces: ' +
+      '(1) the calculator: bill, tip %, split count, shows tip and per-person total; ' +
+      '(2) a history panel listing the last 10 calculations, saved in localStorage so it survives a reload. ' +
+      'Build it with a team and only ask me if you must. Check the result yourself before telling me it is done.',
+    interact: revisitInteraction,
+    expectSpawn: true,
+    requirements: REVISIT_REQUIREMENTS,
+    expect: { revisit: true },
     user: AWAY_USER,
   },
   {

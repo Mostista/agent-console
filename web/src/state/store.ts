@@ -16,7 +16,7 @@ import type {
 } from '@console/shared';
 import { activityFor, isBusy } from '../lib/agentView';
 import { api, ApiRequestError, LATEST } from '../lib/api';
-import { DEFAULT_INBOX_POS, parseInboxPos, type InboxPos } from '../lib/inbox';
+import { DEFAULT_INBOX_POS, deriveInbox, parseInboxPos, pruneInbox, type InboxPos } from '../lib/inbox';
 import { useMenu } from './menuStore';
 import type { ConnectionState } from '../lib/ws';
 import {
@@ -72,6 +72,12 @@ export interface ConsoleState {
   toast: string | null;
   /** Every inbox item the server has told us about, by id. */
   inbox: Record<string, InboxItem>;
+  /** Derived from `inbox` in one place (setInbox), so components read a number or a flag instead of scanning every item on every store update. */
+  inboxList: InboxItem[];
+  pendingByAgent: Record<string, number>;
+  blockingByAgent: Record<string, boolean>;
+  /** Items that still need the user (pending, or answered but undelivered). */
+  pendingCount: number;
   /** Items the user just answered here: shown as a compact "Accepted" card for a moment before they move to History. */
   flash: Record<string, true>;
   /** Answers sent from this page that the server has not confirmed yet. The card shows them at once. */
@@ -223,7 +229,12 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     useMenu.getState().forget(id);
   };
 
-  const upsertInbox = (item: InboxItem) => set((s) => ({ inbox: { ...s.inbox, [item.id]: item } }));
+  /** The inbox patch for a new set of items: pruned to the server's snapshot size, with the derived maps recomputed once. */
+  const inboxPatch = (items: Record<string, InboxItem>) => {
+    const inbox = pruneInbox(items);
+    return { inbox, ...deriveInbox(inbox) };
+  };
+  const upsertInbox = (item: InboxItem) => set((s) => inboxPatch({ ...s.inbox, [item.id]: item }));
 
   const flushDeltas = () => {
     const queue = deltaQueue;
@@ -259,6 +270,10 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     transcripts: {},
     toast: null,
     inbox: {},
+    inboxList: [],
+    pendingByAgent: {},
+    blockingByAgent: {},
+    pendingCount: 0,
     flash: {},
     answering: {},
     inboxPos: loadInboxPos(),
@@ -268,23 +283,58 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     async boot() {
       set({ bootError: null });
       const [agents, settings, usage, inbox] = await Promise.allSettled([api.listAgents(), api.getSettings(), api.usage(), api.inboxSnapshot()]);
-      if (agents.status === 'fulfilled') {
-        for (const a of agents.value) upsertAgent(a);
-        const known = new Set(agents.value.map((a) => a.config.id));
-        // Agents deleted while we were offline (or from another window).
-        for (const id of Object.keys(get().agents)) if (!known.has(id)) removeAgent(id);
-        set((s) => {
+      // One set for the whole snapshot (one render, one derived-inbox pass), not one per agent and per inbox item.
+      let gone: string[] = [];
+      set((s) => {
+        const patch: Partial<ConsoleState> = {};
+        if (agents.status === 'fulfilled') {
+          const next = { ...s.agents };
+          const order = [...s.order];
+          const inOrder = new Set(order);
+          const known = new Set<string>();
+          for (const a of agents.value) {
+            const id = a.config.id;
+            known.add(id);
+            const existing = next[id];
+            if (existing && existing.status.updatedAt > a.status.updatedAt) continue; // newest wins, as upsertAgent
+            next[id] = a;
+            if (!inOrder.has(id)) {
+              inOrder.add(id);
+              order.push(id);
+            }
+          }
+          // Agents deleted while we were offline (or from another window).
+          gone = Object.keys(next).filter((id) => !known.has(id));
+          const transcripts = { ...s.transcripts };
+          for (const id of gone) {
+            delete next[id];
+            delete transcripts[id];
+          }
           const tabs = s.tabs.filter((id) => known.has(id) || isPageTab(id));
           const active = s.active === GRAPH_TAB || tabs.includes(s.active) ? s.active : GRAPH_TAB;
           saveTabs(tabs, active);
-          return { loaded: true, tabs, active };
-        });
-      } else {
-        set({ bootError: errText(agents.reason) });
-      }
-      if (settings.status === 'fulfilled') set({ settings: settings.value });
-      if (usage.status === 'fulfilled') set({ usage: usage.value });
-      if (inbox.status === 'fulfilled') for (const item of inbox.value) upsertInbox(item);
+          Object.assign(patch, {
+            agents: next,
+            order: order.filter((id) => known.has(id)),
+            transcripts,
+            tabs,
+            active,
+            panel: s.panel !== null && gone.includes(s.panel) ? null : s.panel,
+            loaded: true,
+          });
+        } else {
+          patch.bootError = errText(agents.reason);
+        }
+        if (settings.status === 'fulfilled') patch.settings = settings.value;
+        if (usage.status === 'fulfilled') patch.usage = usage.value;
+        if (inbox.status === 'fulfilled') {
+          const merged = { ...s.inbox };
+          for (const item of inbox.value) merged[item.id] = item;
+          Object.assign(patch, inboxPatch(merged));
+        }
+        return patch;
+      });
+      for (const id of gone) useMenu.getState().forget(id);
     },
 
     /** After a reconnect: refresh snapshots and catch up on transcript items missed while offline. */
@@ -460,7 +510,8 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
         patchTranscript(id, (cur) => {
           const merged = mergeItems(cur, page.items, { older: true });
           const first = page.items[0]?.seq ?? 1;
-          return { ...merged, loadingMore: false, hasMore: page.items.length > 0 && first > 1 };
+          // `paged`: the user went back through history, so the memory cap stops trimming the front for this agent.
+          return { ...merged, loadingMore: false, paged: true, hasMore: page.items.length > 0 && first > 1 };
         });
       } catch {
         patchTranscript(id, (cur) => ({ ...cur, loadingMore: false }));

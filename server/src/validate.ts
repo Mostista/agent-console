@@ -216,9 +216,12 @@ export function parseNotifications(value: unknown): NotificationSettings {
   };
 }
 
+/** The on/off switches of the team features (docs/efficiency-plan.md section 4). */
+const TEAM_SETTING_KEYS = ['teamActions', 'autoRevive', 'rosterReminders'] as const;
+
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff']);
+  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', ...TEAM_SETTING_KEYS]);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
   if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
@@ -235,6 +238,12 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
       throw badRequest(`weeklyCutoff must be a number between ${WEEKLY_CUTOFF_MIN} and ${WEEKLY_CUTOFF_MAX}`);
     }
     out.weeklyCutoff = Math.round(v * 100) / 100;
+  }
+  for (const key of TEAM_SETTING_KEYS) {
+    const v = b[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'boolean') throw badRequest(`${key} must be true or false`);
+    out[key] = v;
   }
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;

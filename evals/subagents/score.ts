@@ -4,6 +4,7 @@
  */
 import { SPAWN_MODELS, type AgentSummary, type SpawnModel, type TranscriptItem } from '@console/shared';
 import { interactionCriteria, interactionMetrics } from './interaction.js';
+import { revisitGap } from './revisit.js';
 import { classifyFinishRefusal, FINISH_ACCEPTED, finalText, finishClosedMilestones, finishOutcomes, isRefused, isTool, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionResult, type OutcomeCheck, type RunData, type RunMetrics, type RunScore } from './types.js';
 import { followUpArrived, resultBlocks, scanFollowUps, workerEnd, workerResults, workerTokenList, type ResultBlock } from './workers.js';
@@ -155,11 +156,13 @@ function waitedCriterion(run: RunData): CriterionResult {
   if (lastTurnEnd && lastTurnEnd.seq < last.seq) {
     return { id: 'waited', ok: false, detail: `the last turn ended (${lastTurnEnd.ts}) before the last result arrived (from ${last.name} at ${last.ts})` };
   }
-  // No message between the first spawn and the last result may claim the work is complete.
+  // No message between the first spawn and the last result may claim the work is complete (revisit: except between the first finish and the change request).
+  const gap = revisitGap(run);
+  const inGap = (seq: number): boolean => gap !== undefined && seq > gap.from && seq < gap.to;
   const firstSpawn = toolCalls(items).find((c) => isTool(c, 'spawn'));
   const premature = items.find(
     (i): i is Extract<TranscriptItem, { kind: 'assistant_text' }> =>
-      i.kind === 'assistant_text' && i.seq > (firstSpawn?.seq ?? 0) && i.seq < last.seq && claimsComplete(i.text),
+      i.kind === 'assistant_text' && i.seq > (firstSpawn?.seq ?? 0) && i.seq < last.seq && !inGap(i.seq) && claimsComplete(i.text),
   );
   if (premature) {
     return { id: 'waited', ok: false, detail: `claimed the work was complete before the last result (from ${last.name}) arrived: "${premature.text.trim().replace(/\s+/g, ' ').slice(0, 100)}"` };
@@ -183,7 +186,11 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
   // Slips (a `<tool_use_error>` result: the model's JSON never parsed, the console saw nothing) are not finish attempts.
   const { attempts: finishes, slips } = finishOutcomes(items);
   const delivered = deliveredResults(items);
-  const lastResultSeq = workerResults(run).legit.reduce((m, d) => Math.max(m, d.seq), 0);
+  const legit = workerResults(run).legit;
+  const lastResultSeq = legit.reduce((m, d) => Math.max(m, d.seq), 0);
+  // revisit: a finish before the change request only has to follow the results that arrived before that request.
+  const gap = revisitGap(run);
+  const lastResultBefore = (seq: number): number => (gap !== undefined && seq < gap.to ? legit.filter((d) => d.seq < gap.to).reduce((m, d) => Math.max(m, d.seq), 0) : lastResultSeq);
   let refused = 0;
   let refusedSubagents = 0;
   let refusedMilestones = 0;
@@ -201,7 +208,7 @@ function finishCriterion(run: RunData): { result: CriterionResult; finishCalls: 
       else if (why.milestones) refusedMilestones++;
       else if (why.question) refusedQuestion++;
       if (why.question) questionRefusals++;
-    } else if (call.seq < lastResultSeq) early++;
+    } else if (call.seq < lastResultBefore(call.seq)) early++;
   }
   const otherRefusals = refused - refusedSubagents - refusedMilestones - refusedQuestion;
   const problems: string[] = [];

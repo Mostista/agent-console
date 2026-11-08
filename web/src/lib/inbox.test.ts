@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { InboxItem } from '@console/shared';
 import {
   clampTop,
+  deriveInbox,
+  INBOX_RESOLVED_CAP,
+  pruneInbox,
   DEFAULT_INBOX_POS,
   decisionButtons,
   floatHeight,
@@ -182,5 +185,52 @@ describe('inbox placement', () => {
     for (const bad of [null, '', 'nope', '[]', '{}', JSON.stringify({ side: 'top', top: 1 }), JSON.stringify({ top: 3 })]) {
       expect(parseInboxPos(bad)).toEqual(DEFAULT_INBOX_POS);
     }
+  });
+});
+
+describe('deriveInbox', () => {
+  it('counts pending per agent, flags blocking prompts and lists newest first', () => {
+    const inbox = {
+      a: item('a', { agentId: 'x', createdAt: '2026-01-01T10:00:00.000Z' }),
+      b: item('b', { agentId: 'x', blocking: true, createdAt: '2026-01-01T11:00:00.000Z' }),
+      c: item('c', { agentId: 'y', status: 'accepted', createdAt: '2026-01-01T12:00:00.000Z', resolvedAt: '2026-01-01T12:01:00.000Z' }),
+      d: item('d', { agentId: 'y', status: 'accepted', blocking: true, deliveryFailed: true, createdAt: '2026-01-01T09:00:00.000Z' }),
+    };
+    const d = deriveInbox(inbox);
+    expect(d.inboxList.map((i) => i.id)).toEqual(['c', 'b', 'a', 'd']);
+    expect(d.pendingByAgent).toEqual({ x: 2 });
+    expect(d.blockingByAgent).toEqual({ x: true });
+    expect(d.pendingCount).toBe(3); // a, b and the undelivered d still need the user
+  });
+
+  it('is empty for an empty inbox', () => {
+    expect(deriveInbox({})).toEqual({ inboxList: [], pendingByAgent: {}, blockingByAgent: {}, pendingCount: 0 });
+  });
+});
+
+describe('pruneInbox', () => {
+  const many = (n: number) => {
+    const out: Record<string, InboxItem> = {};
+    for (let i = 0; i < n; i++) {
+      const at = new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
+      out[`h${i}`] = item(`h${i}`, { status: 'accepted', createdAt: at, resolvedAt: at });
+    }
+    return out;
+  };
+
+  it('returns the same object while handled items fit the server snapshot size', () => {
+    const inbox = many(INBOX_RESOLVED_CAP);
+    expect(pruneInbox(inbox)).toBe(inbox);
+  });
+
+  it('drops the oldest handled items beyond the cap and always keeps what needs the user', () => {
+    const inbox = { ...many(INBOX_RESOLVED_CAP + 5), p: item('p', { createdAt: '2020-01-01T00:00:00.000Z' }), f: item('f', { status: 'accepted', deliveryFailed: true, createdAt: '2020-01-01T00:00:00.000Z' }) };
+    const out = pruneInbox(inbox);
+    expect(Object.keys(out).length).toBe(INBOX_RESOLVED_CAP + 2);
+    expect(out.p).toBeDefined();
+    expect(out.f).toBeDefined();
+    expect(out.h0).toBeUndefined();
+    expect(out.h4).toBeUndefined();
+    expect(out.h5).toBeDefined();
   });
 });

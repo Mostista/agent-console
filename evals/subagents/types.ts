@@ -1,4 +1,4 @@
-import type { AgentSummary, InboxDecision, InboxItem, InboxKind, SpawnModel, TranscriptItem } from '@console/shared';
+import type { AgentSummary, InboxDecision, InboxItem, InboxKind, SpawnModel, TimelineEvent, TranscriptItem } from '@console/shared';
 import type { RunMetrics as TrackedMetrics } from './metrics.js';
 
 /**
@@ -12,9 +12,10 @@ import type { RunMetrics as TrackedMetrics } from './metrics.js';
  *   messaging      agent-to-agent `message` (reported apart: the user said messaging comes after subagents)
  *   user-steps-in  the user's mid-task chat message changes the result
  *   autonomy       the agent got the work done without the user stepping in (docs/autonomy-plan.md T5, scenario `team`)
+ *   revisit        the user comes back after `finish` with a change: the orchestrator revives and retires workers and finishes again (scenario `revisit`)
  *   app-works      criterion g: the produced app / answer works
  */
-export const CATEGORIES = ['spawn', 'requests', 'approvals', 'permissions', 'milestones', 'finish', 'messaging', 'user-steps-in', 'autonomy', 'app-works'] as const;
+export const CATEGORIES = ['spawn', 'requests', 'approvals', 'permissions', 'milestones', 'finish', 'messaging', 'user-steps-in', 'autonomy', 'revisit', 'app-works'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 /** Criterion ids are stable (summary.md and results.json use them), in category order. */
@@ -39,6 +40,8 @@ export const CRITERIA = [
   'stepin-delivered', 'stepin-applied', 'stepin-acknowledged',
   // autonomy
   'autonomous',
+  // revisit (docs/efficiency-plan.md decision 8): scenarios with `expect.revisit`
+  'revived', 'retired', 'finish-twice', 'app-after-change',
   // app works (g)
   'app',
 ] as const;
@@ -55,6 +58,7 @@ export const CRITERION_CATEGORY: Record<CriterionId, Category> = {
   'msg-delivered': 'messaging', 'msg-replied': 'messaging', 'msg-bounded': 'messaging',
   'stepin-delivered': 'user-steps-in', 'stepin-applied': 'user-steps-in', 'stepin-acknowledged': 'user-steps-in',
   autonomous: 'autonomy',
+  revived: 'revisit', retired: 'revisit', 'finish-twice': 'revisit', 'app-after-change': 'revisit',
   app: 'app-works',
 };
 
@@ -101,6 +105,10 @@ export const CRITERION_LABEL: Record<CriterionId, string> = {
   'stepin-applied': 'stepin-applied',
   'stepin-acknowledged': 'stepin-acknowledged',
   autonomous: 'autonomous',
+  revived: 'revived',
+  retired: 'retired',
+  'finish-twice': 'finish-twice',
+  'app-after-change': 'app-after-change',
 };
 
 export interface CriterionResult {
@@ -171,6 +179,11 @@ interface InteractionExpect {
    * never had to step in (metrics group G: no request answered or left open, no chat message after the brief).
    */
   autonomy?: boolean;
+  /**
+   * revisit.* (docs/efficiency-plan.md decision 8): after the first accepted `finish` the harness revives the orchestrator and sends a change request;
+   * `revived`, `retired`, `finish-twice` and `app-after-change` are scored.
+   */
+  revisit?: boolean;
 }
 
 /** The part of a scenario the scoring needs (kept apart from the browser checks so scoring stays pure). */
@@ -281,6 +294,8 @@ export interface RunData {
   peers?: AgentSummary[];
   /** The orchestrator's milestone state over time, from the server. Missing: scoring replays the agent's own tool calls instead. */
   milestoneHistory?: MilestoneSnapshot[];
+  /** Each subagent's timeline (journal) events at the end of the run, by agent id: the `revived` / `finished` evidence. Missing in older runs. */
+  timelines?: Record<string, TimelineEvent[]>;
 }
 
 export interface RunMetrics {
@@ -332,6 +347,8 @@ export interface RunResult {
   orchestrator: string;
   /** True for a `--plain` run: the orchestrator was a bare `claude` process (no console MCP, no protocol note, no chat-question cards). */
   plain?: boolean;
+  /** Set when --worker-model was given and applied to this run's scenario. */
+  workerModel?: SpawnModel;
   /** 1-based repetition number. */
   run: number;
   /** Folder under the run root, relative to it. */
@@ -350,6 +367,8 @@ export interface RunResult {
   workers: { name: string; model: string; state: string; finished: boolean }[];
   /** What the simulated user did (also in user-log.json). */
   userLog?: UserAction[];
+  /** Scenario `revisit`: when the user revived the finished orchestrator and sent the change request (seconds into the run), or why that failed. */
+  revisit?: { atSec: number; error?: string };
   /** Set by `--rescore`: how the verdicts changed against the stored score. */
   rescored?: { previousPass: boolean | null; flips: { criterion: CriterionId; was: boolean | null; now: boolean | null; detail: string }[] };
 }

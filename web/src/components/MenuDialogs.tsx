@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { CwdCheckResponse, TalkTarget } from '@console/shared';
 import { deleteAgents, finishAgents, runBatch, startFreshSession } from '../lib/agentActions';
 import { api, ApiRequestError } from '../lib/api';
@@ -108,8 +109,7 @@ function ConfirmDialog({
 }
 
 function DeleteDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) {
-  const agents = useStore((s) => s.agents);
-  const names = ids.map((id) => agents[id]?.config.name).filter((n): n is string => n !== undefined);
+  const names = useStore(useShallow((s) => ids.map((id) => s.agents[id]?.config.name).filter((n): n is string => n !== undefined)));
   const one = names.length === 1;
   return (
     <ConfirmDialog
@@ -157,8 +157,7 @@ function FreshDialog({ agentId, onClose }: { agentId: string; onClose: () => voi
 
 /** "Mark as finished" for a working agent: it has to be stopped first. */
 function FinishDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) {
-  const agents = useStore((s) => s.agents);
-  const picked = ids.map((id) => agents[id]).filter((a) => a !== undefined);
+  const picked = useStore(useShallow((s) => ids.map((id) => s.agents[id]).filter((a) => a !== undefined)));
   const working = picked.filter(finishNeedsConfirm);
   const one = picked.length === 1;
   return (
@@ -192,9 +191,14 @@ function FinishDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) 
 
 // ---------------------------------------------------------------------------------------------------------------
 
+/** The sprite of one agent, read on its own so the list does not follow every agent update. */
+function TargetSprite({ id }: { id: string }) {
+  const sprite = useStore((s) => s.agents[id]?.config.sprite ?? 'knight');
+  return <Sprite sprite={sprite} size={16} />;
+}
+
 function TalkDialog({ agentId, onClose }: { agentId: string; onClose: () => void }) {
   const name = useStore((s) => s.agents[agentId]?.config.name ?? 'agent');
-  const sprites = useStore((s) => s.agents);
   const [targets, setTargets] = useState<TalkTarget[] | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [topic, setTopic] = useState('');
@@ -265,7 +269,7 @@ function TalkDialog({ agentId, onClose }: { agentId: string; onClose: () => void
                 className={`pick${t.id === picked ? ' on' : ''}${t.allowed ? '' : ' no'}`}
                 onClick={() => setPicked(t.id)}
               >
-                <Sprite sprite={sprites[t.id]?.config.sprite ?? 'knight'} size={16} />
+                <TargetSprite id={t.id} />
                 <span className="pick-n">{t.name}</span>
                 {!t.allowed && <span className="pick-tag">not allowed</span>}
                 <span className="o-check">{t.id === picked && <Icon name="check" />}</span>
@@ -337,13 +341,12 @@ function MessageDialog({ title, note, placeholder, send, onClose }: { title: str
 }
 
 function TeamDialog({ agentId, onClose }: { agentId: string; onClose: () => void }) {
-  const agents = useStore((s) => s.agents);
-  const name = agents[agentId]?.config.name ?? 'the orchestrator';
-  const team = Object.values(agents).filter((a) => a.config.reportsTo === agentId);
+  const name = useStore((s) => s.agents[agentId]?.config.name ?? 'the orchestrator');
+  const teamNames = useStore(useShallow((s) => Object.values(s.agents).filter((a) => a.config.reportsTo === agentId).map((a) => a.config.name)));
   return (
     <MessageDialog
       title={`${name}: message its team`}
-      note={team.length > 0 ? `${name} sends it to ${team.map((a) => a.config.name).join(', ')}.` : 'Nobody reports to this orchestrator yet.'}
+      note={teamNames.length > 0 ? `${name} sends it to ${teamNames.join(', ')}.` : 'Nobody reports to this orchestrator yet.'}
       placeholder="What should the team hear?"
       onClose={onClose}
       send={async (text) => {
@@ -424,9 +427,8 @@ function FolderField({ value, onChange, check, checking }: { value: string; onCh
 }
 
 function CwdDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) {
-  const agents = useStore((s) => s.agents);
   const globalDir = useStore((s) => s.settings?.workspaceDir ?? '');
-  const picked = ids.map((id) => agents[id]).filter((a) => a !== undefined);
+  const picked = useStore(useShallow((s) => ids.map((id) => s.agents[id]).filter((a) => a !== undefined)));
   const shared = commonValue(picked.map((a) => a.config.cwd));
   const anyCustom = picked.some((a) => a.config.cwd !== null);
   const [value, setValue] = useState(shared ?? globalDir);
@@ -478,10 +480,9 @@ function CwdDialog({ ids, onClose }: { ids: string[]; onClose: () => void }) {
 }
 
 function CwdAllDialog({ onClose }: { onClose: () => void }) {
-  const agents = useStore((s) => s.agents);
   const globalDir = useStore((s) => s.settings?.workspaceDir ?? '');
-  const custom = Object.values(agents).filter((a) => a.config.cwd !== null).length;
-  const count = Object.keys(agents).length;
+  const custom = useStore((s) => Object.values(s.agents).filter((a) => a.config.cwd !== null).length);
+  const count = useStore((s) => Object.keys(s.agents).length);
   const [value, setValue] = useState(globalDir);
   const { check, checking } = useFolderCheck(value);
   const [confirming, setConfirming] = useState(false);

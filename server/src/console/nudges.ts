@@ -1,4 +1,5 @@
 import { neutralizeAgentText, type InboxItem } from '@console/shared';
+import type { TeamEntry } from '../agent/subagent.js';
 import type { GuardReason } from './guard.js';
 
 /**
@@ -98,6 +99,18 @@ export function staleRequestNudges(items: readonly InboxItem[], now: number): Nu
     });
   }
   return out;
+}
+
+/** The line an orchestrator gets when its turn ends with the whole team idle and nothing open (docs/efficiency-plan.md, decision 4). */
+export const IDLE_TEAM_TEXT = '[console] all workers have reported and nothing is open: retire the workers you no longer need and finish, or give them more work.';
+
+/**
+ * The idle-team nudge for an orchestrator whose turn just ended: it has workers, none of them is working, and `openItems` (board items
+ * todo, doing or blocked) is zero. Null otherwise. The caller adds the guards that need the store (questions, finished, pending finish).
+ */
+export function idleTeamNudge(agentId: string, team: readonly TeamEntry[], openItems: number): Nudge | null {
+  if (team.length === 0 || openItems > 0 || team.some((e) => e.state === 'working')) return null;
+  return { key: `idleteam|${agentId}`, to: agentId, text: IDLE_TEAM_TEXT };
 }
 
 /** "14:32": a time of day in the server's local time, for "try again after 14:32". */

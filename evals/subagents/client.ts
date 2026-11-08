@@ -19,6 +19,7 @@ import {
   type SendMessageResponse,
   type ServerMessage,
   type SessionResponse,
+  type TimelineEvent,
   type TranscriptItem,
   type TranscriptResponse,
 } from '@console/shared';
@@ -114,6 +115,16 @@ export class ConsoleClient {
   /** Items of these agents, oldest first. */
   inboxOf(agentIds: ReadonlySet<string>): InboxItem[] {
     return [...this.inbox.values()].filter((i) => agentIds.has(i.agentId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /** The user's Revive button (POST /api/agents/:id/revive, routes/graph.ts): back from the shelf, same session. */
+  revive(id: string): Promise<{ agent: AgentSummary }> {
+    return this.api('POST', `/api/agents/${id}/revive`, {});
+  }
+
+  /** The agent's journal (GET /api/agents/:id/timeline, newest 500 at most). */
+  async timeline(id: string): Promise<TimelineEvent[]> {
+    return (await this.api<{ events: TimelineEvent[] }>('GET', `/api/agents/${id}/timeline?limit=500`)).events;
   }
 
   stop(id: string): Promise<unknown> {

@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { AgentSummary } from '@console/shared';
 import { isBusy } from '../lib/agentView';
-import { needsUser } from '../lib/inbox';
 import { isFinished } from '../lib/shelfLogic';
 import { useMenu } from '../state/menuStore';
 import { useShelf } from '../state/shelfStore';
@@ -14,27 +12,46 @@ import { Icon } from './Icon';
 import { InboxColumn } from './InboxColumn';
 import { Sprite } from './Sprite';
 
-/** `agents` are the ones on the graph; `done` counts the finished ones on the shelf (not part of the agent total). */
-function Summary({ agents, done }: { agents: AgentSummary[]; done: number }) {
-  const requests = useStore((s) => Object.values(s.inbox).filter(needsUser).length);
-  const working = agents.filter((a) => isBusy(a.status.state)).length;
-  const failed = agents.filter((a) => a.status.state === 'error').length;
-  const idle = agents.length - working - failed;
+/** Counts the agents on the graph (not the finished ones on the shelf) as three numbers, so only a change of a count re-renders the stats. */
+function useGraphCounts(): { total: number; working: number; failed: number } {
+  const [total, working, failed] = useStore(
+    useShallow((st) => {
+      let t = 0;
+      let w = 0;
+      let f = 0;
+      for (const id of st.order) {
+        const a = st.agents[id];
+        if (a === undefined || isFinished(a)) continue;
+        t++;
+        if (isBusy(a.status.state)) w++;
+        else if (a.status.state === 'error') f++;
+      }
+      return [t, w, f] as const;
+    }),
+  );
+  return { total, working, failed };
+}
+
+/** `done` counts the finished agents on the shelf (not part of the agent total). */
+function Summary({ done }: { done: number }) {
+  const requests = useStore((s) => s.pendingCount);
+  const { total, working, failed } = useGraphCounts();
+  const idle = total - working - failed;
   const picked = useMenu((s) => s.selected.length);
   const showInbox = useStore((s) => s.showInbox);
   // The total branches like a tree into one row per state; the error row only appears when an agent failed, the done row once something finished.
   const rows = 2 + (failed > 0 ? 1 : 0) + (done > 0 ? 1 : 0);
   const h = rows * 13 + (rows - 1) * 6;
   const ys = Array.from({ length: rows }, (_, i) => 6.5 + i * 19);
-  const summary = `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}: ${working} working, ${idle} idle${failed > 0 ? `, ${failed} ${failed === 1 ? 'error' : 'errors'}` : ''}${done > 0 ? `, ${done} done` : ''}`;
+  const summary = `${total} ${total === 1 ? 'agent' : 'agents'}: ${working} working, ${idle} idle${failed > 0 ? `, ${failed} ${failed === 1 ? 'error' : 'errors'}` : ''}${done > 0 ? `, ${done} done` : ''}`;
   return (
     <span className="c-stats">
       <span className="c-total">
-        <b>{agents.length}</b> {agents.length === 1 ? 'agent' : 'agents'}
+        <b>{total}</b> {total === 1 ? 'agent' : 'agents'}
       </span>
       {/* Where the top bar is too narrow for the tree, this one token stands in for it (see inbox.css): the total, then the working count. */}
       <span className="c-compact" title={summary}>
-        <b>{agents.length}</b>
+        <b>{total}</b>
         <span className="c-cw">
           {' · '}
           <b>{working}</b> working
@@ -109,7 +126,6 @@ function EmptyState({ finished }: { finished: number }) {
 
 function SlideOver() {
   const panelId = useStore((s) => s.panel);
-  const agents = useStore((s) => s.agents);
   const setPanel = useStore((s) => s.setPanel);
   const openTab = useStore((s) => s.openTab);
   // Keep the last agent mounted while the panel slides out.
@@ -117,7 +133,7 @@ function SlideOver() {
   useEffect(() => {
     if (panelId) setShown(panelId);
   }, [panelId]);
-  const agent = shown ? agents[shown] : undefined;
+  const agent = useStore((s) => (shown ? s.agents[shown] : undefined));
   const open = panelId !== null && agent !== undefined;
   return (
     <aside className={`panel${open ? ' open' : ''}`} aria-label="Agent details" aria-hidden={!open}>
@@ -127,26 +143,23 @@ function SlideOver() {
 }
 
 export function GraphView() {
-  const agents = useStore((s) => s.agents);
-  const order = useStore((s) => s.order);
   const loaded = useStore((s) => s.loaded);
   const bootError = useStore((s) => s.bootError);
   const boot = useStore((s) => s.boot);
-  const panel = useStore((s) => s.panel);
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
 
   // Stable while only agent contents change, so the graph does not rebuild its nodes on every live delta.
   // Finished agents are on the Completed shelf, not on the graph.
   const ids = useStore(useShallow((st) => st.order.filter((id) => st.agents[id] !== undefined && !isFinished(st.agents[id]))));
-  const list = order.map((id) => agents[id]).filter((a): a is AgentSummary => a !== undefined && !isFinished(a));
   const doneCount = useStore((st) => st.order.filter((id) => isFinished(st.agents[id])).length);
-  const hasPanel = panel !== null && agents[panel] !== undefined;
+  const hasPanel = useStore((st) => st.panel !== null && st.agents[st.panel] !== undefined);
   // An agent that finished while selected is no longer on the graph: drop it from the selection.
   useEffect(() => {
     const selected = useMenu.getState().selected;
+    const agents = useStore.getState().agents;
     const live = selected.filter((id) => !isFinished(agents[id]));
     if (live.length !== selected.length) useMenu.getState().setSelected(live);
-  }, [agents]);
+  }, [ids, doneCount]);
   const inboxPos = useStore((s) => s.inboxPos);
   const inboxCollapsed = useStore((s) => s.inboxCollapsed);
   // A docked, expanded inbox keeps its column (the graph does not slide under it); a floating or collapsed one overlays the canvas.
@@ -165,7 +178,7 @@ export function GraphView() {
     );
   } else if (!loaded) {
     center = <div className="empty dim">Loading agents…</div>;
-  } else if (list.length === 0) {
+  } else if (ids.length === 0) {
     center = <EmptyState finished={doneCount} />;
   } else {
     center = <GraphCanvas ids={ids} />;
@@ -173,13 +186,13 @@ export function GraphView() {
 
   return (
     <main className={`main with-inbox${dock}${hasPanel ? ' has-panel' : ''}`}>
-      <section className={`canvas${loaded && list.length > 0 ? ' has-flow' : ''}`} aria-label="Agent graph">
+      <section className={`canvas${loaded && ids.length > 0 ? ' has-flow' : ''}`} aria-label="Agent graph">
         <div className="c-top">
           <button type="button" className="btn lg c-new" aria-label="New agent" title="New agent" onClick={() => setNewAgentOpen(true)}>
             <Icon name="plus" />
             <span className="c-new-l">New agent</span>
           </button>
-          {loaded && (list.length > 0 || doneCount > 0) && <Summary agents={list} done={doneCount} />}
+          {loaded && (ids.length > 0 || doneCount > 0) && <Summary done={doneCount} />}
         </div>
         <div className="c-stage">
           <div className="c-view">{center}</div>

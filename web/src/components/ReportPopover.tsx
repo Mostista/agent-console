@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentSummary, FinishedInfo } from '@console/shared';
 import { menuActions, reviveAgent } from '../lib/agentActions';
@@ -35,8 +36,8 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
   const reviving = useShelf((s) => id in s.busy);
   const ref = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<Place | null>(null);
-  const agents = useStore((s) => s.agents);
-  const parent = agent.config.spawnedBy ? agents[agent.config.spawnedBy] : undefined;
+  const others = useStore(useShallow((s) => workedWith.map((w) => s.agents[w.agentId])));
+  const parent = useStore((s) => (agent.config.spawnedBy ? s.agents[agent.config.spawnedBy] : undefined));
 
   // Position above the clicked item (and the zoom controls), inside the shelf's width, and no taller than the room left above.
   useLayoutEffect(() => {
@@ -139,8 +140,8 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
           <p className="rp-none">Worked alone</p>
         ) : (
           <div className="rp-chips">
-            {workedWith.map((w) => {
-              const other = agents[w.agentId];
+            {workedWith.map((w, i) => {
+              const other = others[i];
               const label = other?.config.name ?? w.name;
               return other ? (
                 <button

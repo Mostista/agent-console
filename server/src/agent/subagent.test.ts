@@ -130,20 +130,22 @@ describe('the protocol note', () => {
     expect(PROTOCOL_NOTE).toContain('`spawn` starts a worker: end your turn; its report arrives as "[result from <name>]".');
   });
 
-  it('tells agents to ask with `request` (one decision, options only for real choices, never in chat), to ask rather than invent, to stop at three questions, and to finish when done but never with a question open', () => {
-    expect(PROTOCOL_NOTE).toMatch(/`milestones` sets 3-5 milestones for the work itself \(never asking, reviewing or finishing\)/);
-    expect(PROTOCOL_NOTE).toMatch(/`completed: n` = how many are finished, counting from the first/);
-    expect(PROTOCOL_NOTE).toMatch(/After each step, call it with the new count before the next; never one call at the end/);
-    expect(PROTOCOL_NOTE).toMatch(/call `request` \(kind question, one decision\), never plain chat/);
-    expect(PROTOCOL_NOTE).toMatch(/options only for real choices/);
-    expect(PROTOCOL_NOTE).not.toMatch(/2-5/);
-    expect(PROTOCOL_NOTE).toMatch(/Ask rather than invent a missing name, colour or content/);
-    expect(PROTOCOL_NOTE).toMatch(/at most three questions, then decide/);
-    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when fully done, never with a question open/);
+  it('is built around the board: add items, mark doing/done as you go, blocked with a why; team shows and retires; finish only when every worker has reported and no question is open', () => {
+    expect(PROTOCOL_NOTE).toContain('`board` holds your work items: add them as you find work, mark each `doing`/`done` as you go (never one update at the end), `blocked` with a one-line why.');
+    expect(PROTOCOL_NOTE).toContain('`team` shows your workers and retires them.');
+    expect(PROTOCOL_NOTE.endsWith('Call `finish` when the request is fully done, every worker has reported, and no question is open.')).toBe(true);
+    expect(PROTOCOL_NOTE).not.toMatch(/milestones|completed: n/);
+    expect(PROTOCOL_NOTE).not.toMatch(/\n/);
   });
 
-  it('is exactly the round 4 winner evals/variants/r4-sonnet.txt', () => {
-    const file = path.resolve(import.meta.dirname, '../../../evals/variants/r4-sonnet.txt');
+  it('keeps the asking rules: ask with `request` (one decision, options only for real choices, never in chat), ask rather than invent, stop at three questions', () => {
+    expect(PROTOCOL_NOTE).toContain('call `request` (kind question, one decision), never plain chat; options only for real choices.');
+    expect(PROTOCOL_NOTE).toContain('Ask rather than invent a missing name, colour or content; at most three questions, then decide.');
+    expect(PROTOCOL_NOTE).toContain('It never blocks: apply the reply as "[console]".');
+  });
+
+  it('is exactly evals/variants/r6-board.txt', () => {
+    const file = path.resolve(import.meta.dirname, '../../../evals/variants/r6-board.txt');
     expect(PROTOCOL_NOTE).toBe(fs.readFileSync(file, 'utf8').trim());
   });
 

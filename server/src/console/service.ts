@@ -19,7 +19,7 @@ import {
   DEFAULT_SPAWN_MODEL,
   SPAWN_MODELS,
 } from '@console/shared';
-import { formatTeam, neutralizeResultText, type TeamEntry } from '../agent/subagent.js';
+import { formatRoster, formatTeam, neutralizeResultText, type TeamEntry } from '../agent/subagent.js';
 import { detectChatQuestion } from './chat-question.js';
 import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } from './question.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -33,6 +33,7 @@ import {
   RetryQueue,
   deliveredNowNote,
   formatClock,
+  idleTeamNudge,
   noReportNudge,
   refusalNote,
   refusalReply,
@@ -70,12 +71,26 @@ export interface ConsoleAgents {
   workersInTurn?(): WorkerTurn[];
   /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
   retireWorkers?(parentId: string): Promise<string[]>;
+  /** The parent retires one of its own workers (the `team` tool's `retire`); resolves once it is on the shelf, rejects with a short ApiError. */
+  retireWorker?(parentId: string, childId: string): Promise<void>;
+  /** Back from the shelf, journaled as revived by `by` (a parent's `message` to its retired worker). Throws when it has not finished. */
+  reviveAgent?(id: string, by: string): unknown;
+  /** The team switches of the global settings (docs/efficiency-plan.md section 4); all on when absent. */
+  teamSettings?(): TeamSettings;
   /** While the weekly cutoff is on (docs/autonomy-plan.md T2): the one line `message` and `spawn` answer with. Null otherwise. */
   cutoffRefusal?(): string | null;
   /** External agents (docs/external-agent.md): fetch the queued messages (long-poll), and write a chat message. Both throw a 409 for an agent that is not external. */
   externalPending?(id: string, waitMs: number, aborted?: () => boolean): Promise<ExternalQueueItem[]>;
   externalSay?(id: string, text: string): void;
 }
+
+/** The settings that switch the team features on and off (all default on). */
+export interface TeamSettings {
+  teamActions: boolean;
+  autoRevive: boolean;
+  rosterReminders: boolean;
+}
+const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, rosterReminders: true };
 
 export interface ConsoleServiceOptions {
   store: Store;
@@ -350,14 +365,34 @@ export class ConsoleService {
     if (typeof recipient === 'string') return recipient;
     const denied = messageDenial(sender, recipient, this.agents.messagePolicy?.() ?? 'anyone', list);
     if (denied) return denied;
-    if (this.isFinished(recipient.id)) return `error: ${recipient.name} has finished`;
+    // A parent's message to its own retired worker revives it (setting autoRevive); anyone else's message to a finished agent is refused.
+    const finished = this.isFinished(recipient.id);
+    const revive = finished && recipient.spawnedBy === sender.id && this.teamSettings().autoRevive && this.agents.reviveAgent !== undefined;
+    if (finished && !revive) return `error: ${recipient.name} has finished`;
     const body = clip(text, MAX_MESSAGE);
     // The weekly cutoff refuses before the loop guard counts anything: nothing is delivered, so nothing is spent.
     const cutOff = this.agents.cutoffRefusal?.();
     if (cutOff) return cutOff;
     const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
     if (!verdict.ok) return this.refuse(sender, recipient, body, verdict);
-    return this.send(sender, recipient, body);
+    if (revive) {
+      try {
+        this.agents.reviveAgent!(recipient.id, sender.name);
+      } catch (err) {
+        return `error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    const result = this.send(sender, recipient, body);
+    return revive && result === 'ok' ? `ok (revived ${recipient.name})` : result;
+  }
+
+  private teamSettings(): TeamSettings {
+    return this.agents.teamSettings?.() ?? TEAM_SETTINGS_ON;
+  }
+
+  /** The roster line for the parent, or '' when the reminders are off or it has no workers. */
+  private rosterLine(parentId: string): string {
+    return this.teamSettings().rosterReminders ? formatRoster(this.agents.teamOf?.(parentId) ?? []) : '';
   }
 
   /** Hands an agent's message to the recipient and logs it. Returns what the sender sees: 'ok' or a short error. */
@@ -413,6 +448,17 @@ export class ConsoleService {
     const worker = this.routingAgents().find((a) => a.id === workerId);
     if (!worker) return;
     this.nudge(noReportNudge({ id: worker.id, name: worker.name, parentId }));
+  }
+
+  /**
+   * The parent's turn ended with every worker idle, reported or retired, nothing open on its board and no question waiting: it is
+   * told once per 10 minutes to retire the workers it no longer needs and finish (setting rosterReminders).
+   */
+  private nudgeIdleTeam(agentId: string, board: Board | null): void {
+    if (!this.teamSettings().rosterReminders) return;
+    if (this.openRequests(agentId).length > 0 || (this.agents.runningSubagents?.(agentId) ?? []).length > 0) return;
+    const n = idleTeamNudge(agentId, this.agents.teamOf?.(agentId) ?? [], openItems(board).length);
+    if (n) this.nudge(n);
   }
 
   /** Writes the `[console]` line unless the same cause was mentioned in the last 10 minutes or the agent is gone or finished. */
@@ -476,17 +522,56 @@ export class ConsoleService {
     try {
       const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel });
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
-      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}`;
+      const roster = this.rosterLine(agentId);
+      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${roster === '' ? '' : `\n${roster}`}`;
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
 
   /** The `team` tool: one line per worker, so an orchestrator can decide to wait or move on without being woken by pushes. */
-  team(agentId: string): string {
+  team(agentId: string): string;
+  /** With `retire` the reply is a promise: the workers are on the shelf when it resolves. */
+  team(agentId: string, input: { retire?: unknown }): string | Promise<string>;
+  team(agentId: string, input: { retire?: unknown } = {}): string | Promise<string> {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
-    return formatTeam(this.agents.teamOf?.(agentId) ?? []);
+    const retire = input.retire;
+    if (retire === undefined || retire === null || (Array.isArray(retire) && retire.length === 0)) return formatTeam(this.agents.teamOf?.(agentId) ?? []);
+    if (!this.teamSettings().teamActions) return 'error: team actions are off in settings';
+    if (!Array.isArray(retire) || retire.some((n) => typeof n !== 'string')) return 'error: retire must be a list of worker names';
+    return this.retireByName(agentId, retire as string[]);
+  }
+
+  /**
+   * `team { retire }`: each named worker of the caller is retired (its last report becomes its outcome). One line per problem:
+   * a worker mid-turn is refused ("wait for its report or send it a message"), a retired one is already retired, an unknown name is unknown.
+   */
+  private async retireByName(agentId: string, names: string[]): Promise<string> {
+    const workers = this.routingAgents().filter((a) => a.spawnedBy === agentId);
+    const state = new Map((this.agents.teamOf?.(agentId) ?? []).map((e) => [e.name, e.state]));
+    const retired: string[] = [];
+    const problems: string[] = [];
+    const jobs: Promise<void>[] = [];
+    for (const raw of new Set(names.map((n) => n.trim()).filter((n) => n !== ''))) {
+      const worker = workers.find((w) => w.name.toLowerCase() === raw.toLowerCase());
+      if (!worker) problems.push(`error: no worker named ${raw}`);
+      else if (state.get(worker.name) === 'retired') problems.push(`${worker.name} already retired`);
+      else if (state.get(worker.name) === 'working') problems.push(`error: ${worker.name} is still working: wait for its report or send it a message`);
+      else if (!this.agents.retireWorker) problems.push('error: workers cannot be retired here');
+      else {
+        jobs.push(
+          this.agents.retireWorker(agentId, worker.id).then(
+            () => void retired.push(worker.name),
+            (err: unknown) => void problems.push(`error: ${err instanceof Error ? err.message : String(err)}`),
+          ),
+        );
+      }
+    }
+    await Promise.all(jobs);
+    if (retired.length === 0) return problems.join('\n') || 'error: name the workers to retire';
+    const roster = this.rosterLine(agentId);
+    return [`retired ${retired.join(', ')}`, ...problems, ...(roster === '' ? [] : [roster]), formatTeam(this.agents.teamOf?.(agentId) ?? [])].join('\n');
   }
 
   // ---- external agents ----
@@ -546,7 +631,11 @@ export class ConsoleService {
     // Questions the user never answered: once every one of them is older than STALE_QUESTION_MS they no longer hold the finish up; they are
     // skipped below and listed in the report as the agent's own decisions (a CLI agent in the same spot would sit idle for hours).
     const stale = this.staleQuestions(agentId);
-    if (this.openWork(agentId, true, stale.length > 0) !== null) return `error: you cannot finish yet: ${this.openWork(agentId, false, stale.length > 0)}`; // full wording, milestones left untouched
+    if (this.openWork(agentId, true, stale.length > 0) !== null) {
+      // Full wording, milestones left untouched. Running workers get the roster line, so the refusal shows who is still out.
+      const roster = (this.agents.runningSubagents?.(agentId) ?? []).length > 0 ? this.rosterLine(agentId) : '';
+      return `error: you cannot finish yet: ${this.openWork(agentId, false, stale.length > 0)}${roster === '' ? '' : `\n${roster}`}`;
+    }
     const decided = stale.map((q) => `Decided myself: ${clip(q.title.replace(/\s+/g, ' ').trim(), MAX_DECISION - 30)} (no answer)`);
     decisions = [...decisions, ...decided].slice(0, MAX_DECISIONS);
     try {
@@ -788,6 +877,7 @@ export class ConsoleService {
   onAgentIdle(agentId: string, text: string): InboxItem | null {
     const agent = this.agentList().find((a) => a.config.id === agentId);
     if (!agent || agent.finished != null || agent.config.spawnedBy != null) return null;
+    this.nudgeIdleTeam(agentId, agent.status.board);
     if (this.openRequests(agentId).length > 0) return null;
     const q = detectChatQuestion(text);
     if (!q) return null;

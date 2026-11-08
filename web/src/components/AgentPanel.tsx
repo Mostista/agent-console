@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { AgentSummary } from '@console/shared';
 import { isBusy, present, reportsLabel } from '../lib/agentView';
-import { hasBlockingPending } from '../lib/inbox';
 import { formatTokens, shortModel } from '../lib/format';
 import {
   PANEL_W_DEFAULT,
@@ -197,11 +196,11 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
     }, 60);
   }, [intent, agent.config.id]);
   const activity = useStore((s) => s.activity[agent.config.id]);
-  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), agent.config.id));
+  const waiting = useStore((s) => s.blockingByAgent[agent.config.id] === true);
   const p = present(agent, activity, waiting);
   const busy = isBusy(agent.status.state);
   const reports = reportsLabel(agent);
-  const pending = useStore((s) => Object.values(s.inbox).filter((i) => i.agentId === agent.config.id && i.status === 'pending').length);
+  const pending = useStore((s) => s.pendingByAgent[agent.config.id] ?? 0);
   const bossName = useStore((s) => (agent.config.reportsTo ? s.agents[agent.config.reportsTo]?.config.name : undefined));
 
   return (

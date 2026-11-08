@@ -7,7 +7,9 @@ import {
   SILENT_WORKER_MS,
   STALE_REQUEST_MS,
   deliveredNowNote,
+  IDLE_TEAM_TEXT,
   formatClock,
+  idleTeamNudge,
   noReportNudge,
   refusalNote,
   refusalReply,
@@ -173,5 +175,20 @@ describe('RetryQueue: one waiting message per sender and recipient', () => {
     expect(q.takeDue(T0 + 5 * MIN, (m) => m.reason === 'loop').map((m) => m.text)).toEqual(['loop']); // the user wrote to the pair
     expect(q.takeDue(T0 + 60 * MIN).map((m) => m.text)).toEqual(['back']);
     expect(q.size).toBe(0);
+  });
+});
+
+describe('idleTeamNudge', () => {
+  const entry = (name: string, state: 'working' | 'reported' | 'retired' | 'failed') => ({ name, state, reports: 1, tokens: 1000, seconds: state === 'working' ? 5 : null });
+
+  it('asks the parent to retire and finish when no worker is working and nothing is open', () => {
+    expect(idleTeamNudge('boss', [entry('a', 'reported'), entry('b', 'retired'), entry('c', 'failed')], 0)).toEqual({ key: 'idleteam|boss', to: 'boss', text: IDLE_TEAM_TEXT });
+    expect(IDLE_TEAM_TEXT).toBe('[console] all workers have reported and nothing is open: retire the workers you no longer need and finish, or give them more work.');
+  });
+
+  it('stays quiet with no workers, a worker still working, or an open board item', () => {
+    expect(idleTeamNudge('boss', [], 0)).toBeNull();
+    expect(idleTeamNudge('boss', [entry('a', 'reported'), entry('b', 'working')], 0)).toBeNull();
+    expect(idleTeamNudge('boss', [entry('a', 'reported')], 1)).toBeNull();
   });
 });

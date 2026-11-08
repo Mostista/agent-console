@@ -19,7 +19,6 @@ import { useShallow } from 'zustand/react/shallow';
 import { isBusy, present, reportsLabel } from '../lib/agentView';
 import { formatTokens, shortModel } from '../lib/format';
 import { resetPositions, savePosition } from '../lib/graphApi';
-import { hasBlockingPending } from '../lib/inbox';
 import { useLayoutPrefs } from '../lib/layoutPrefs';
 import {
   NODE_H,
@@ -91,8 +90,8 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   const activity = useStore((s) => s.activity[id]);
   const selected = useStore((s) => s.panel === id);
   const setPanel = useStore((s) => s.setPanel);
-  const requests = useStore((s) => Object.values(s.inbox).filter((i) => i.agentId === id && i.status === 'pending').length);
-  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
+  const requests = useStore((s) => s.pendingByAgent[id] ?? 0);
+  const waiting = useStore((s) => s.blockingByAgent[id] === true);
   const picked = useMenu((s) => s.selected.includes(id));
   const toggle = useGraph((s) => s.toggleCollapsed);
   const renaming = useMenu((s) => s.renaming === id);

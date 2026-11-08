@@ -307,8 +307,8 @@ describe('/api/console/finish and the protocol', () => {
     expect(bad.statusCode).toBe(401);
   });
 
-  it('the protocol note mentions finish: when fully done, never with a question open', () => {
+  it('the protocol note mentions finish: when fully done, every worker has reported, and no question is open', () => {
     expect(PROTOCOL_NOTE).toContain('`finish`');
-    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when fully done, never with a question open\.$/);
+    expect(PROTOCOL_NOTE).toMatch(/Call `finish` when the request is fully done, every worker has reported, and no question is open\.$/);
   });
 });

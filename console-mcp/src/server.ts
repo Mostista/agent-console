@@ -47,14 +47,6 @@ export const WORKER_BOARD_TOOL: Tool = {
 export const TOOLS: Tool[] = [
   BOARD_TOOL,
   {
-    name: 'milestones',
-    description: 'Old name for board: set 3-7 titles (replaces it), completed: n finished counting from the first, done: [i] out of order.',
-    inputSchema: {
-      type: 'object',
-      properties: { set: { type: 'array', items: str }, completed: { type: 'integer' }, done: { type: 'array', items: { type: 'integer' } } },
-    },
-  },
-  {
     name: 'request',
     description: 'Ask the user (or your orchestrator); never blocks. One decision each; options (kind question only) for real choices.',
     inputSchema: {
@@ -85,7 +77,11 @@ export const TOOLS: Tool[] = [
       required: ['name', 'task'],
     },
   },
-  { name: 'team', description: 'Your workers: state, tokens, time.', inputSchema: { type: 'object', properties: {} } },
+  {
+    name: 'team',
+    description: 'Your workers: state, tokens, time. retire: names whose piece is done (their last report becomes their outcome). Message a retired worker to revive it.',
+    inputSchema: { type: 'object', properties: { retire: { type: 'array', items: str } } },
+  },
   {
     name: 'handoff_note',
     description: 'Save your handoff note when asked.',
@@ -176,7 +172,6 @@ export function createServer(options: ConsoleMcpOptions): Server {
         case 'request':
           // The same endpoint for both: the server routes a worker's request to its parent and limits its kinds.
           return text((await call<{ text: string }>('POST', '/api/console/request', args)).text);
-        case 'milestones':
         case 'message':
         case 'spawn':
         case 'team':

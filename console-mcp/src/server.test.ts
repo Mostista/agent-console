@@ -50,11 +50,11 @@ async function connect(baseUrl: string, extra: Partial<ConsoleMcpOptions> = {}) 
 const textOf = (r: unknown): string => ((r as { content: Array<{ text: string }> }).content[0] as { text: string }).text;
 
 describe('console-mcp tools', () => {
-  it('lists the eight agent tools (board first, milestones as its alias), plus approve only when asked', async () => {
+  it('lists the seven agent tools (board first; the milestones alias is gone), plus approve only when asked', async () => {
     const plain = await connect('http://127.0.0.1:1');
-    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['board', 'milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish']);
+    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish']);
     const withApprove = await connect('http://127.0.0.1:1', { includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['board', 'milestones', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish', 'approve']);
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish', 'approve']);
   });
 
   it('a subagent sees only the worker request and board tools (plus approve when asked) and cannot call the others', async () => {
@@ -140,38 +140,40 @@ describe('console-mcp tools', () => {
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/spawn', body: { name: 'a', task: 'do it', model: 'sonnet' } });
   });
 
-  it('milestones (the alias) keeps set, completed and done: [i], and still posts to its own endpoint', async () => {
-    const m = TOOLS.find((t) => t.name === 'milestones')!;
-    expect(Object.keys(m.inputSchema.properties as object)).toEqual(['set', 'completed', 'done']);
-    expect((m.inputSchema.properties as Record<string, unknown>).done).toEqual({ type: 'array', items: { type: 'integer' } });
-    expect(m.description).toMatch(/^Old name for board: set 3-7 titles .* done: \[i\] out of order\.$/);
-    const c = await fakeConsole(() => ({ json: { text: 'ok 1/3, open: a; b' } }));
+  it('the milestones tool is gone from the listing and from the server (the old route stays on the console server)', async () => {
+    expect(TOOLS.find((t) => t.name === 'milestones')).toBeUndefined();
+    const c = await fakeConsole(() => ({ json: { text: 'ok' } }));
     closers.push(c.close);
     const client = await connect(c.url);
-    expect(textOf(await client.callTool({ name: 'milestones', arguments: { done: [2] } }))).toBe('ok 1/3, open: a; b');
-    expect(c.seen[0]).toMatchObject({ url: '/api/console/milestones', body: { done: [2] } });
+    const res = await client.callTool({ name: 'milestones', arguments: { done: [2] } });
+    expect(res.isError).toBe(true);
+    expect(c.seen).toEqual([]);
   });
 
-  it('team has no parameters and a tiny schema, and posts to its endpoint', async () => {
+  it('team takes an optional retire list of names, a small schema, and posts it to its endpoint', async () => {
     const team = TOOLS.find((t) => t.name === 'team')!;
-    expect(team.inputSchema).toEqual({ type: 'object', properties: {} });
-    expect(JSON.stringify(team).length).toBeLessThan(150);
+    expect(team.inputSchema).toEqual({ type: 'object', properties: { retire: { type: 'array', items: { type: 'string' } } } });
+    expect(team.inputSchema).not.toHaveProperty('required');
+    expect(team.description).toBe('Your workers: state, tokens, time. retire: names whose piece is done (their last report becomes their outcome). Message a retired worker to revive it.');
+    expect(JSON.stringify(team).length).toBeLessThan(400);
     const c = await fakeConsole(() => ({ json: { text: 'scout: working, 0 reports, 1.2k tokens, 9s' } }));
     closers.push(c.close);
     const client = await connect(c.url);
     expect(textOf(await client.callTool({ name: 'team', arguments: {} }))).toBe('scout: working, 0 reports, 1.2k tokens, 9s');
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/team' });
+    await client.callTool({ name: 'team', arguments: { retire: ['scout', 'ui'] } });
+    expect(c.seen[1]).toMatchObject({ method: 'POST', url: '/api/console/team', body: { retire: ['scout', 'ui'] } });
   });
 
   it('keeps the tool listing small: one-line descriptions, flat schemas', () => {
     for (const t of [...TOOLS, APPROVE_TOOL]) {
       expect(t.description).not.toContain('\n');
-      expect(t.description!.length).toBeLessThan(150); // was 120 before the milestones clause for out-of-order items
+      expect(t.description!.length).toBeLessThan(160); // was 150, 120 before the milestones clause; `team` with retire is 152
       for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
     }
-    // Rough budget guard (about 4 characters per token): the eight agent tools stay under 630 tokens of JSON (was 515 for seven, 425 for six, 330 for five, before `spawn`).
-    // `board` adds about 480 characters for one release while `milestones` stays as its alias (T8, docs/looping-plan.md); T12 drops the alias.
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(2500); // was 2050 before `board`; 1850 before `team` and milestones `done`; 1700 before the spawn brief hint
+    // Rough budget guard (about 4 characters per token): the seven agent tools stay under 600 tokens of JSON (was 515 for seven, 425 for six, 330 for five, before `spawn`).
+    // `board` replaced the `milestones` alias (docs/efficiency-plan.md, decision 5); `team` gained `retire`.
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(2400); // was 2500 with the alias; 2050 before `board`; 1700 before the spawn brief hint
     // `finish` is the cheapest tool there is: it is in every agent's context on every request.
     const finish = TOOLS.find((t) => t.name === 'finish')!;
     // (was 230; the outcome's "1-2 short sentences" hint adds about 37 characters, round 5: 3 Sonnet runs sent unparseable JSON for a long outcome.)
@@ -183,9 +185,9 @@ describe('console-mcp tools', () => {
     const c = await fakeConsole(() => ({ json: { text: 'ok 2/5' } }));
     closers.push(c.close);
     const client = await connect(c.url);
-    const res = await client.callTool({ name: 'milestones', arguments: { completed: 2 } });
+    const res = await client.callTool({ name: 'board', arguments: { add: ['a'] } });
     expect(textOf(res)).toBe('ok 2/5');
-    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/milestones', body: { completed: 2 } });
+    expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/board', body: { add: ['a'] } });
     expect(c.seen[0]!.headers['x-agent-id']).toBe('agent-1');
     expect(c.seen[0]!.headers['x-agent-token']).toBe('tok-1');
 

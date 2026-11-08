@@ -112,6 +112,34 @@ export interface TeamEntry {
   tokens: number;
   /** Seconds since the task or follow-up the worker is on was sent; null when it is not working. */
   seconds: number | null;
+  /** Seconds since its last report was delivered; null when unknown (never reported, or the server restarted since). */
+  sinceReport?: number | null;
+}
+
+/** The most workers the roster line names; the rest are counted as "(+N)". */
+export const ROSTER_MAX = 6;
+/** Closing words of the roster line when at least one worker is idle after a report. */
+export const ROSTER_IDLE_HINT = 'Idle workers: follow-up, retire, or leave.';
+
+const minutes = (seconds: number): string => (seconds < 60 ? '<1m' : `${Math.floor(seconds / 60)}m`);
+
+function rosterPart(e: TeamEntry): string {
+  if (e.state === 'working') return `${e.name} working${e.seconds === null ? '' : ` ${minutes(e.seconds)}`}`;
+  if (e.state === 'reported') return `${e.name} reported${e.sinceReport == null ? '' : `, idle ${minutes(e.sinceReport)}`}`;
+  return `${e.name} ${e.state}`;
+}
+
+/**
+ * The one-line roster an orchestrator sees after each worker report, spawn reply and finish refusal
+ * (docs/efficiency-plan.md, decision 4): "team: logic reported, idle 2m · ui working 3m · readme retired". At most ROSTER_MAX workers
+ * (live ones first), then "(+N)". The idle hint follows only when a worker is reported and idle. Empty string for no workers.
+ */
+export function formatRoster(entries: readonly TeamEntry[]): string {
+  if (entries.length === 0) return '';
+  const ordered = [...entries.filter((e) => e.state !== 'retired'), ...entries.filter((e) => e.state === 'retired')];
+  const more = ordered.length > ROSTER_MAX ? ` (+${ordered.length - ROSTER_MAX})` : '';
+  const hint = entries.some((e) => e.state === 'reported') ? ` ${ROSTER_IDLE_HINT}` : '';
+  return `team: ${ordered.slice(0, ROSTER_MAX).map(rosterPart).join(' · ')}${more}${hint}`;
 }
 
 /** The `team` tool's reply: one line per worker ("scout: working, 0 reports, 12.5k tokens, 41s"), or a short note when there are none. */

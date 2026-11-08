@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 import type { InboxItem } from '@console/shared';
 import {
   answerQuote,
@@ -9,7 +8,6 @@ import {
   relativeTime,
   settleTop,
   snapSide,
-  sortNewestFirst,
   statusTag,
   type InboxPos,
   type InboxSide,
@@ -175,7 +173,7 @@ interface DragStart {
  * Dropped at the top edge it docks again. It floats above the agent panel (which publishes its width as --panel-w), so it stays usable while chatting.
  */
 export function InboxColumn() {
-  const items = useStore(useShallow((s) => Object.values(s.inbox)));
+  const items = useStore((s) => s.inboxList); // newest first, derived once per change
   const flash = useStore((s) => s.flash);
   const pos = useStore((s) => s.inboxPos);
   const collapsed = useStore((s) => s.inboxCollapsed);
@@ -224,8 +222,8 @@ export function InboxColumn() {
     [],
   );
 
-  const shown = useMemo(() => sortNewestFirst(items).filter((i) => needsUser(i) || flash[i.id]), [items, flash]);
-  const pending = items.filter(needsUser).length;
+  const shown = useMemo(() => items.filter((i) => needsUser(i) || flash[i.id]), [items, flash]);
+  const pending = useStore((s) => s.pendingCount);
   const history = useMemo(() => handledItems(items).filter((i) => !flash[i.id]), [items, flash]);
 
   // "Requests" in the stats line: scroll to the top of the pending list and flash the inbox briefly.

@@ -27,7 +27,7 @@ function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): Age
 const toolCall = (seq: number): TranscriptItem => ({ kind: 'tool_call', seq, ts: '2026-10-30T10:00:00.000Z', toolUseId: 't1', name: 'Bash', input: {}, startedAt: '2026-10-30T10:00:00.000Z' });
 
 beforeEach(() => {
-  useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true, inbox: {}, flash: {}, answering: {} });
+  useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true, inbox: {}, inboxList: [], pendingByAgent: {}, blockingByAgent: {}, pendingCount: 0, flash: {}, answering: {} });
 });
 
 describe('store: agent updates', () => {
@@ -393,5 +393,64 @@ describe('store: inbox', () => {
     expect(entries.map((e) => e.type)).toEqual(['user', 'note', 'note']);
     expect(entries[1]).toMatchObject({ from: 'scraper', body: 'all 12 fixtures done' });
     expect(entries[2]).toMatchObject({ from: null, body: 'Your request "Use Postgres" was ACCEPTED. Comment: pin v16' });
+  });
+});
+
+describe('store: derived inbox maps', () => {
+  const inboxItem = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
+    id, agentId: 'a', kind: 'approval', title: id, detail: null, tool: null, status: 'pending', comment: null,
+    createdAt: '2026-10-30T10:00:00.000Z', resolvedAt: null, blocking: false, agentSays: null, longInput: false, deliveryFailed: false, ...over,
+  });
+
+  it('recomputes pending counts, the blocking flag and the sorted list on every inbox update', () => {
+    const { handleMessage } = useStore.getState();
+    handleMessage({ type: 'inbox.updated', item: inboxItem('x', { blocking: true }) });
+    handleMessage({ type: 'inbox.updated', item: inboxItem('y', { createdAt: '2026-10-30T11:00:00.000Z' }) });
+    let s = useStore.getState();
+    expect(s.pendingByAgent).toEqual({ a: 2 });
+    expect(s.blockingByAgent).toEqual({ a: true });
+    expect(s.pendingCount).toBe(2);
+    expect(s.inboxList.map((i) => i.id)).toEqual(['y', 'x']);
+    handleMessage({ type: 'inbox.updated', item: inboxItem('x', { blocking: true, status: 'accepted', resolvedAt: '2026-10-30T12:00:00.000Z' }) });
+    s = useStore.getState();
+    expect(s.pendingByAgent).toEqual({ a: 1 });
+    expect(s.blockingByAgent).toEqual({});
+    expect(s.pendingCount).toBe(1);
+  });
+
+  it('keeps only the newest 50 handled items', () => {
+    const { handleMessage } = useStore.getState();
+    for (let i = 0; i < 60; i++) {
+      const at = new Date(Date.UTC(2026, 9, 30, 10, i)).toISOString();
+      handleMessage({ type: 'inbox.updated', item: inboxItem(`h${i}`, { status: 'accepted', createdAt: at, resolvedAt: at }) });
+    }
+    const s = useStore.getState();
+    expect(Object.keys(s.inbox).length).toBe(50);
+    expect(s.inbox.h59).toBeDefined();
+    expect(s.inbox.h9).toBeUndefined();
+    expect(s.inboxList.length).toBe(50);
+  });
+});
+
+describe('store: boot applies the snapshot in one update', () => {
+  it('sets agents, inbox, settings and usage with few store notifications, and removes agents that are gone', async () => {
+    const pending: InboxItem = {
+      id: 'q', agentId: 'a', kind: 'approval', title: 'q', detail: null, tool: null, status: 'pending', comment: null,
+      createdAt: '2026-10-30T10:00:00.000Z', resolvedAt: null, blocking: true, agentSays: null, longInput: false, deliveryFailed: false,
+    };
+    vi.stubGlobal('fetch', serverMock((url) => new Response(JSON.stringify(url.startsWith('/api/agents') ? [agent('a'), agent('b')] : url.startsWith('/api/inbox') ? [pending] : url.startsWith('/api/usage') ? null : { permissionMode: 'manual', workspaceDir: 'C:/w', maxConcurrentAgents: 4 }), { status: 200 })));
+    resetSessionSecret();
+    useStore.setState({ loaded: false, agents: { gone: agent('gone') }, order: ['gone'], tabs: ['gone'], active: 'gone', panel: 'gone' });
+    let calls = 0;
+    const unsub = useStore.subscribe(() => calls++);
+    await useStore.getState().boot();
+    unsub();
+    const s = useStore.getState();
+    expect(calls).toBe(2); // the bootError reset, then the whole snapshot
+    expect(s.order).toEqual(['a', 'b']);
+    expect(Object.keys(s.agents).sort()).toEqual(['a', 'b']);
+    expect(s).toMatchObject({ loaded: true, tabs: [], active: GRAPH_TAB, panel: null, pendingCount: 1 });
+    expect(s.blockingByAgent).toEqual({ a: true });
+    expect(s.settings).toMatchObject({ workspaceDir: 'C:/w' });
   });
 });

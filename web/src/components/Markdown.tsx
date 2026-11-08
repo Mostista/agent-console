@@ -3,6 +3,7 @@ import { copyText } from '../lib/clipboard';
 import { useHighlightVersion } from '../lib/highlight';
 import { renderMarkdown } from '../lib/markdown';
 import { scrollEdges } from '../lib/scrollHints';
+import { streamRenderMs, useThrottledValue } from '../lib/throttle';
 import { fileUrl, openPathWithToast, useSecret } from '../lib/openPath';
 import { useChat } from './chat/ChatContext';
 import { ImageRow } from './chat/Images';
@@ -21,8 +22,10 @@ const COPIED_MS = 1500;
 export const Markdown = memo(function Markdown({ text, streaming = false, previews = false }: MarkdownProps) {
   const { cwd, openImage } = useChat();
   const hl = useHighlightVersion();
+  // A growing message is parsed and highlighted about 5 times a second, not on every frame (the cost grows with the text so far).
+  const shown = useThrottledValue(text, streaming, streamRenderMs(text.length));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `hl` only signals that the highlighter finished loading
-  const rendered = useMemo(() => renderMarkdown(text, cwd), [text, cwd, hl]);
+  const rendered = useMemo(() => renderMarkdown(shown, cwd), [shown, cwd, hl]);
   const secret = useSecret();
   const box = useRef<HTMLDivElement>(null);
 

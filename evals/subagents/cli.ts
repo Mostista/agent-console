@@ -19,6 +19,7 @@ import { runOne, type EvalContext } from './run.js';
 import { writeScoreboard } from './scoreboard.js';
 import { SCENARIOS, scenarioCategories } from './registry.js';
 import { REPO_ROOT, startServer, type ServerHandle } from './server.js';
+import { applyArmSettings, armOf, type ArmInfo } from './arm.js';
 import { renderTokensSummary, tokensAndWrite, type BatchRun } from './tokens-folder.js';
 import type { RunResult } from './types.js';
 
@@ -109,6 +110,7 @@ async function main(): Promise<void> {
 
   log(`run folder ${runRoot}`);
   log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}${args.plain ? '; PLAIN (bare claude, no console)' : ''}`);
+  if (args.arm || args.settings || args.workerModel) log(`arm ${args.arm ?? '(no label)'}${args.workerModel ? `; workers ${args.workerModel}` : ''}`);
   log(`isolated server on 127.0.0.1:${args.serverPort} (web port ${args.webPort} for the session secret only)`);
 
   const server: ServerHandle = await startServer({
@@ -123,6 +125,8 @@ async function main(): Promise<void> {
   const browser = new BrowserHost();
   const results: RunResult[] = [];
 
+  /** What distinguishes this round from another: stored in results.json as `arm` (the scoreboard compares rounds by it). */
+  const arm: ArmInfo = armOf(args);
   const writeResults = (ended: Date): void => {
     const meta = {
       startedAt: startedAt.toISOString(),
@@ -134,8 +138,9 @@ async function main(): Promise<void> {
       runsPerCell: args.runs,
       fake: args.fake,
       plain: args.plain,
+      arm,
     };
-    fs.writeFileSync(path.join(runRoot, 'results.json'), JSON.stringify({ meta, groups: aggregate(results), runs: results }, null, 2));
+    fs.writeFileSync(path.join(runRoot, 'results.json'), JSON.stringify({ meta, arm, groups: aggregate(results), runs: results }, null, 2));
     fs.writeFileSync(path.join(runRoot, 'summary.md'), renderSummary(results, meta));
   };
 
@@ -152,6 +157,11 @@ async function main(): Promise<void> {
 
   try {
     await server.client.connect(path.join(runRoot, 'ws-events.jsonl'));
+    if (args.settings) {
+      log(`arm settings: ${JSON.stringify(args.settings)}`);
+      const notes = await applyArmSettings(server.client, args.settings);
+      for (const n of notes) log(n);
+    }
     const ctx: EvalContext = {
       client: server.client,
       browser,
@@ -176,12 +186,22 @@ async function main(): Promise<void> {
     await shutdown();
   }
 
+  // The same accounting as --tokens, so tokens.json / tokens.md exist and the scoreboard's group A is filled.
+  if (results.length > 0) {
+    try {
+      const { batch, mdFile } = tokensAndWrite(runRoot);
+      log(`token accounting: ${batch.runs.length} run(s) -> ${mdFile}`);
+    } catch (err) {
+      console.error(`[tokens] automatic accounting failed (run --tokens ${runRoot} later): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   console.log('\n' + renderTable(aggregate(results)));
   console.log(`\nresults: ${path.join(runRoot, 'results.json')}\nsummary: ${path.join(runRoot, 'summary.md')}`);
 }
 
 main().catch((err) => {
   console.error(err instanceof Error ? err.message : err);
-  if (err instanceof Error && /unknown|must be|Unknown/.test(err.message)) console.error('\n' + USAGE);
+  if (err instanceof Error && !err.message.startsWith('the server rejected') && /unknown|must be|Unknown/.test(err.message)) console.error('\n' + USAGE);
   process.exit(1);
 });

@@ -23,7 +23,7 @@ function panelFromHash(): string | null {
 function useAppWiring() {
   const panel = useStore((s) => s.panel);
   const loaded = useStore((s) => s.loaded);
-  const agents = useStore((s) => s.agents);
+  const panelMissing = useStore((s) => s.loaded && s.panel !== null && s.agents[s.panel] === undefined);
   const synced = useRef(false);
 
   useEffect(() => {
@@ -58,8 +58,8 @@ function useAppWiring() {
 
   // a #agent=<id> that names no agent closes the panel once agents are known
   useEffect(() => {
-    if (loaded && panel && !agents[panel]) useStore.getState().setPanel(null);
-  }, [loaded, panel, agents]);
+    if (panelMissing) useStore.getState().setPanel(null);
+  }, [panelMissing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

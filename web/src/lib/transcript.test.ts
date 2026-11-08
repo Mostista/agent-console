@@ -6,6 +6,8 @@ import {
   buildTimeline,
   agentText,
   clipOutput,
+  createTimelineMemo,
+  MAX_ITEMS,
   imageFromBlock,
   imagesOf,
   emptyTranscript,
@@ -378,10 +380,11 @@ describe('subagent results', () => {
 describe('spawnInfo', () => {
   const res = (preview: string, ok = true) => ({ kind: 'tool_result', seq: 1, ts: ts(), toolUseId: 't', ok, preview, fullLength: preview.length, durationMs: 5 }) as Extract<TranscriptItem, { kind: 'tool_result' }>;
 
-  it('takes name, first task line and model; the model defaults to haiku', () => {
+  it('takes name, first task line and model; the model defaults to sonnet, the server default', () => {
     expect(spawnInfo({ name: 'scout', task: '\n  Read the logs\nthen summarise', model: 'sonnet' }, null)).toEqual({ name: 'scout', taskLine: 'Read the logs', model: 'sonnet', refused: null });
-    expect(spawnInfo({ name: 'scout', task: 'x' }, null)?.model).toBe('haiku');
-    expect(spawnInfo({ name: 'scout', task: 'x', model: 'opus' }, null)?.model).toBe('haiku');
+    expect(spawnInfo({ name: 'scout', task: 'x' }, null)?.model).toBe('sonnet');
+    expect(spawnInfo({ name: 'scout', task: 'x', model: 'haiku' }, null)?.model).toBe('haiku');
+    expect(spawnInfo({ name: 'scout', task: 'x', model: 'opus' }, null)?.model).toBe('sonnet');
   });
 
   it('uses the name the server really gave (suffix for a duplicate)', () => {
@@ -410,5 +413,126 @@ describe('agentText (the copy button)', () => {
     const s = mergeItems(fresh(), [thinking('m1', 0, 'hmm'), text('m1', 1, 'First part.'), call('t1'), result('t1'), text('m2', 0, 'Second part.')]);
     const a = buildTimeline(s)[0]!;
     expect(a.type === 'agent' && agentText(a.blocks)).toBe('First part.\n\nSecond part.');
+  });
+});
+
+describe('mergeItems: appends, order and the memory cap', () => {
+  it('appends in-order batches without touching earlier items, and ignores repeats', () => {
+    let s = fresh();
+    s = mergeItems(s, [user('a'), text('m1', 0, 'x')]);
+    const first = s.items;
+    s = mergeItems(s, [call('t1'), call('t2')]);
+    expect(s.items.map((i) => i.seq)).toEqual([1, 2, 3, 4]);
+    expect(s.items.slice(0, 2)).toEqual(first);
+    const same = mergeItems(s, [s.items[3]!]);
+    expect(same).toBe(s);
+  });
+
+  it('inserts out-of-order and overlapping batches by seq, deduped, and dedupes inside one batch', () => {
+    let s = fresh();
+    s = mergeItems(s, [user('a', 0, 10), user('b', 0, 30)]);
+    s = mergeItems(s, [user('c', 0, 20), user('d', 0, 30), user('e', 0, 20), user('f', 0, 40)]);
+    expect(s.items.map((i) => i.seq)).toEqual([10, 20, 30, 40]);
+  });
+
+  it('keeps at most MAX_ITEMS live items, drops the oldest, and says older ones exist', () => {
+    let s = fresh();
+    s = { ...s, load: 'ready' };
+    for (let n = 0; n < MAX_ITEMS + 150; n++) s = mergeItems(s, [user(`m${n}`)]);
+    expect(s.items.length).toBeLessThanOrEqual(MAX_ITEMS);
+    expect(s.items.length).toBeGreaterThan(400);
+    expect(s.items[s.items.length - 1]!.seq).toBe(MAX_ITEMS + 150);
+    expect(s.hasMore).toBe(true);
+  });
+
+  it('stops trimming once the user paged back, and never trims an older page it was asked for', () => {
+    let s = { ...fresh(), paged: true };
+    for (let n = 0; n < MAX_ITEMS + 50; n++) s = mergeItems(s, [user(`m${n}`)]);
+    expect(s.items.length).toBe(MAX_ITEMS + 50);
+    let t = fresh();
+    t = mergeItems(t, Array.from({ length: MAX_ITEMS }, (_, n) => user(`m${n}`, 0, 1000 + n)));
+    t = mergeItems(t, Array.from({ length: 100 }, (_, n) => user(`o${n}`, 0, 900 + n)), { older: true });
+    expect(t.items.length).toBe(MAX_ITEMS + 100);
+    expect(t.items[0]!.seq).toBe(900);
+  });
+});
+
+describe('applyDeltas', () => {
+  const delta = (messageId: string, blockIndex: number, body: string, kind: 'text' | 'thinking' = 'text') => ({ messageId, blockIndex, kind, text: body });
+
+  it('returns the same state when every delta is late, and does not mutate the old streams', () => {
+    let s = fresh();
+    s = mergeItems(s, [text('m1', 0, 'done')]);
+    expect(applyDeltas(s, [delta('m1', 0, 'late')])).toBe(s);
+    const a = applyDeltas(s, [delta('m2', 0, 'he'), delta('m2', 0, 'llo')]);
+    const b = applyDeltas(a, [delta('m2', 0, '!')]);
+    expect(Object.values(a.streams)[0]!.text).toBe('hello');
+    expect(Object.values(b.streams)[0]!.text).toBe('hello!');
+  });
+
+  it('still sees finals that arrived after earlier frames (the finals set follows the items)', () => {
+    let s = fresh();
+    s = applyDeltas(s, [delta('m1', 0, 'abc')]);
+    s = mergeItems(s, [text('m1', 0, 'abc')]);
+    expect(Object.keys(s.streams)).toEqual([]);
+    expect(applyDeltas(s, [delta('m1', 0, 'again')])).toBe(s);
+  });
+});
+
+describe('buildTimeline with a memo (incremental)', () => {
+  /** Whatever the memo does, the result must equal a from-scratch build. */
+  const same = (state: TranscriptState, memo = createTimelineMemo()) => {
+    const inc = buildTimeline(state, memo);
+    expect(inc).toEqual(buildTimeline(state));
+    return inc;
+  };
+
+  it('matches a full rebuild across appends, a late tool result, streaming and pending messages', () => {
+    let s = fresh();
+    const memo = createTimelineMemo();
+    s = mergeItems(s, [user('go'), text('m1', 0, 'on it'), call('t1'), call('t2')]);
+    same(s, memo);
+    s = applyDeltas(s, [{ messageId: 'm2', blockIndex: 0, kind: 'text', text: 'wor' }]);
+    same(s, memo);
+    s = mergeItems(s, [result('t2', 'two')]);
+    same(s, memo);
+    s = mergeItems(s, [result('t1', 'one'), text('m2', 0, 'working'), turnEnd()]);
+    const tl = same(s, memo);
+    expect(tl.map((e) => e.type)).toEqual(['user', 'agent', 'divider']);
+    s = mergeItems(s, [user('again'), call('t3'), result('t3', 'three'), text('m3', 0, 'ok'), turnEnd()]);
+    s = addPending(s, pendingMsg('more'));
+    const tl2 = same(s, memo);
+    expect(tl2[tl2.length - 1]).toMatchObject({ type: 'user', text: 'more' });
+  });
+
+  it('keeps finished entries and blocks identical between calls, and replaces only what a late result changed', () => {
+    let s = fresh();
+    const memo = createTimelineMemo();
+    s = mergeItems(s, [user('go'), call('t1'), turnEnd(), user('next'), text('m1', 0, 'hi')]);
+    const a = buildTimeline(s, memo);
+    s = applyDeltas(s, [{ messageId: 'm2', blockIndex: 0, kind: 'text', text: 'x' }]);
+    const b = buildTimeline(s, memo);
+    expect(b[0]).toBe(a[0]);
+    expect(b[1]).toBe(a[1]); // the closed turn with its running tool call
+    const blocksOf = (e: (typeof a)[number] | undefined) => (e?.type === 'agent' ? e.blocks : []);
+    expect(blocksOf(b[4])[0]).toBe(blocksOf(a[4])[0]); // the live tail reuses the finished block
+    s = mergeItems(s, [result('t1', 'late')]);
+    const c = buildTimeline(s, memo);
+    expect(c[0]).toBe(a[0]);
+    expect(c[1]).not.toBe(a[1]); // the call of an earlier turn got its result
+    expect(c[1]).toMatchObject({ blocks: [{ type: 'tool', result: { preview: 'late' } }] });
+    expect(c).toEqual(buildTimeline(s));
+  });
+
+  it('resets itself when older items are prepended or the front is trimmed', () => {
+    let s = fresh();
+    const memo = createTimelineMemo();
+    s = mergeItems(s, [user('b', 0, 20), text('m1', 0, 'x', 21)]);
+    same(s, memo);
+    s = mergeItems(s, [user('a', 0, 10), text('m0', 0, 'y', 11)], { older: true });
+    const tl = same(s, memo);
+    expect(tl.map((e) => e.type)).toEqual(['user', 'agent', 'user', 'agent']);
+    s = { ...s, items: s.items.slice(2) };
+    same(s, memo);
   });
 });

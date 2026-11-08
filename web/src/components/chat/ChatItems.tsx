@@ -403,6 +403,7 @@ interface AgentMessageProps {
 }
 
 function sameBlock(a: Block, b: Block): boolean {
+  if (a === b) return true; // finished blocks keep their identity across timeline rebuilds
   if (a.type !== b.type || a.key !== b.key) return false;
   switch (a.type) {
     case 'text':
@@ -415,7 +416,11 @@ function sameBlock(a: Block, b: Block): boolean {
   }
 }
 
-/** The timeline is rebuilt on every update, so compare blocks by content to avoid re-rendering finished turns. */
+/**
+ * The timeline is rebuilt on every update, but finished entries and blocks keep their object identity (buildTimeline's memo), so the
+ * common case is one reference check. Only the live tail differs: it is compared block by block, again by identity first.
+ * (Items are immutable and unique by seq, so their object identity is their version.)
+ */
 function sameMessage(a: AgentMessageProps, b: AgentMessageProps): boolean {
   return (
     a.agentId === b.agentId &&
@@ -423,9 +428,8 @@ function sameMessage(a: AgentMessageProps, b: AgentMessageProps): boolean {
     a.sprite === b.sprite &&
     a.live === b.live &&
     a.caret === b.caret &&
-    a.entry.ts === b.entry.ts &&
-    a.entry.blocks.length === b.entry.blocks.length &&
-    a.entry.blocks.every((blk, i) => sameBlock(blk, b.entry.blocks[i]!))
+    (a.entry === b.entry ||
+      (a.entry.ts === b.entry.ts && a.entry.blocks.length === b.entry.blocks.length && a.entry.blocks.every((blk, i) => sameBlock(blk, b.entry.blocks[i]!))))
   );
 }
 

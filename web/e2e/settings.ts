@@ -44,7 +44,7 @@ interface Mock {
 
 function newMock(): Mock {
   return {
-    settings: { permissionMode: 'manual', messagePolicy: 'anyone', workspaceDir: 'C:\\Users\\me\\agent-workspace\\a-rather-long-folder-name\\for-the-team', maxConcurrentAgents: 4, weeklyCutoff: 0.96 },
+    settings: { permissionMode: 'manual', messagePolicy: 'anyone', workspaceDir: 'C:\\Users\\me\\agent-workspace\\a-rather-long-folder-name\\for-the-team', maxConcurrentAgents: 4, weeklyCutoff: 0.96, teamActions: true, autoRevive: true, rosterReminders: true },
     agents: [agent('a1', 'Ada', 'wizard'), agent('a2', 'Bo', 'knight', {}, 'a1'), agent('a3', 'Cy', 'sage', {}, 'a1')],
     inbox: [],
     timeline: {},

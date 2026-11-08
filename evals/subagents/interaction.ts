@@ -10,6 +10,7 @@ import { interventionsOf, nudgesOf, refusedMessagesOf, requestRecords, unnecessa
 import { finalMilestones, milestoneHistory, stateAt } from './milestones.js';
 import { classifyFinishRefusal, closedMilestonesOf, FINISH_ACCEPTED, finalText, finishOutcomes, isRefused, isStaleDecided, isTool, norm, resultOf, slipNote, toolCalls } from './tx.js';
 import { CRITERIA, type CriterionId, type CriterionResult, type MilestoneSnapshot, type RunData, type UserAction } from './types.js';
+import { revisitCriteria } from './revisit.js';
 import { isDeadEndOption } from './user.js';
 
 const ok = (id: CriterionId, detail: string): CriterionResult => ({ id, ok: true, detail });
@@ -1073,6 +1074,7 @@ export function interactionCriteria(run: RunData): CriterionResult[] {
   if (e?.messaging) out.push(...messagingCriteria(run, e.messaging.codeWord));
   if (e?.stepIn) out.push(...stepInCriteria(run, e.stepIn.appliedStep, e.stepIn.ackRe));
   if (e?.autonomy) out.push(autonomousCriterion(run));
+  if (e?.revisit) out.push(...revisitCriteria(run));
   return out.sort((a, b) => CRITERIA.indexOf(a.id) - CRITERIA.indexOf(b.id));
 }
 

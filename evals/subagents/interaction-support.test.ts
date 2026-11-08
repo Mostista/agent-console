@@ -120,6 +120,7 @@ describe('categories', () => {
     expect(scenarioCategories(scenarioById('counter-rounded') as never)).toEqual(['finish', 'user-steps-in', 'app-works']);
     expect(scenarioCategories(scenarioById('todo-steps') as never)).toEqual(['milestones', 'finish', 'app-works']);
     expect(scenarioCategories(scenarioById('team') as never)).toEqual(['spawn', 'finish', 'autonomy', 'app-works']);
+    expect(scenarioCategories(scenarioById('revisit') as never)).toEqual(['spawn', 'finish', 'revisit', 'app-works']);
   });
   it('every category has a scenario', () => {
     for (const c of CATEGORIES) expect(scenariosInCategories([c]).length).toBeGreaterThan(0);
@@ -129,8 +130,9 @@ describe('categories', () => {
     expect(parseEvalArgs(['--categories', 'approvals,permissions'], {}).scenarios).toEqual(['veto', 'overwrite-ok', 'perm-default']);
     expect(parseEvalArgs(['--categories', 'messaging'], {}).scenarios).toEqual(['msg-peer']);
     expect(parseEvalArgs(['--categories', 'requests', '--scenarios', 'bakery,veto'], {}).scenarios).toEqual(['bakery']);
-    expect(parseEvalArgs(['--categories', 'spawn'], {}).scenarios).toEqual(['todo', 'followup', 'tip', 'pomodoro', 'palette', 'team', 'control', 'perm-plan']);
+    expect(parseEvalArgs(['--categories', 'spawn'], {}).scenarios).toEqual(['todo', 'followup', 'tip', 'pomodoro', 'palette', 'team', 'revisit', 'control', 'perm-plan']);
     expect(parseEvalArgs(['--categories', 'autonomy'], {}).scenarios).toEqual(['team']);
+    expect(parseEvalArgs(['--categories', 'revisit'], {}).scenarios).toEqual(['revisit']);
     expect(parseEvalArgs(['--categories', 'requests'], {}).categories).toEqual(['requests']);
     expect(() => parseEvalArgs(['--categories', 'nope'], {})).toThrow(/unknown category/);
     expect(() => parseEvalArgs(['--categories', 'milestones', '--scenarios', 'dice'], {})).toThrow(/no scenario matches/);

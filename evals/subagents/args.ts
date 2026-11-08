@@ -1,6 +1,7 @@
 /** Command-line parsing for `npm run eval:subagents`. Pure, so it is tested. */
+import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { MODELS, type EffortLevel } from '@console/shared';
+import { MODELS, type EffortLevel, type SpawnModel } from '@console/shared';
 import { SCENARIOS, scenarioById, scenariosInCategories } from './registry.js';
 import { CATEGORIES, type Category } from './types.js';
 
@@ -47,6 +48,12 @@ export interface EvalArgs {
   out: string | null;
   serverPort: number;
   webPort: number;
+  /** --worker-model: every selected spawn scenario asks for workers of this model (modelRule.all plus one sentence in the brief). */
+  workerModel: SpawnModel | null;
+  /** --settings: a JSON object PATCHed to the isolated server's /api/settings before the first run (keys are the server's business). */
+  settings: Record<string, unknown> | null;
+  /** --arm: a free label for this round's configuration, printed in summary.md and the scoreboard. */
+  arm: string | null;
 }
 
 export const USAGE = `Usage: npm run eval:subagents -- [options]
@@ -73,6 +80,11 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
   --scoreboard DIR[,DIR...]          write docs/evals/scoreboard.md (or --out FILE) from the tracked metrics of those run folders (groups A-F of
                                      docs/evals/metrics.md); no agents run; group A comes from each folder's tokens.json when present
   --prev DIR[,DIR...]                with --scoreboard: the previous round's run folders, shown in [brackets]
+  --worker-model sonnet|haiku        every selected spawn scenario asks for workers of this model (modelRule.all) and its brief gets "Spawn workers with model <m>."
+  --settings '<json>' | @file.json   a JSON object PATCHed to /api/settings of the isolated server before the first run (e.g. '{"workerCacheTtl":"5m"}');
+                                     stored in results.json under arm.settings; a non-2xx answer stops the round
+  --arm LABEL                        a free label for this round's configuration (results.json arm.label, summary.md header, scoreboard)
+A round ends with the same token accounting as --tokens (tokens.json, tokens.md in the round folder).
 Ports: EVAL_SERVER_PORT (default 4950), EVAL_WEB_PORT (default 4951). Never 4318 / 5173.`;
 
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -94,6 +106,34 @@ export function resolveOrchestrator(name: string): string {
   const id = ORCHESTRATOR_ALIASES[name.toLowerCase()] ?? name;
   if (!MODELS.some((m) => m.id === id)) throw new Error(`unknown orchestrator model "${name}" (use haiku, sonnet, opus, fable or an explicit id)`);
   return id;
+}
+
+export function parseWorkerModel(v: string | undefined): SpawnModel | null {
+  if (v === undefined) return null;
+  const m = v.trim().toLowerCase();
+  if (m !== 'sonnet' && m !== 'haiku') throw new Error(`--worker-model must be sonnet or haiku (got "${v}")`);
+  return m;
+}
+
+/** --settings: the text must be a JSON object. Which keys exist is the server's business, so nothing else is checked here. */
+export function parseSettingsJson(v: string | undefined): Record<string, unknown> | null {
+  if (v === undefined) return null;
+  let parsed: unknown;
+  try {
+    // `@file.json` reads the JSON from a file (PowerShell 5.1 strips the double quotes of an inline argument).
+    parsed = JSON.parse(v.startsWith('@') ? fs.readFileSync(v.slice(1), 'utf8') : v);
+  } catch (err) {
+    throw new Error(`--settings must be valid JSON (${err instanceof Error ? err.message : String(err)}); in PowerShell pass @file.json instead of inline JSON`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('--settings must be a JSON object such as {"workerCacheTtl":"5m"}');
+  return parsed as Record<string, unknown>;
+}
+
+function parseArm(v: string | undefined): string | null {
+  if (v === undefined) return null;
+  const label = v.trim();
+  if (label === '') throw new Error('--arm must not be empty');
+  return label;
 }
 
 export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): EvalArgs {
@@ -119,6 +159,9 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       scoreboard: { type: 'string', multiple: true },
       prev: { type: 'string', multiple: true },
       out: { type: 'string' },
+      'worker-model': { type: 'string' },
+      settings: { type: 'string' },
+      arm: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
@@ -145,6 +188,9 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
   const effort = values.effort ?? 'medium';
   if (!EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}`);
   return {
+    workerModel: parseWorkerModel(values['worker-model']),
+    settings: parseSettingsJson(values.settings),
+    arm: parseArm(values.arm),
     orchestrators: [...new Set(csv(values.orchestrator, ['haiku']).map(resolveOrchestrator))],
     scenarios: [...new Set(scenarios)],
     categories,

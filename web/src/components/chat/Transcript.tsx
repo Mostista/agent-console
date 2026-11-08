@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentSummary } from '@console/shared';
 import { isBusy } from '../../lib/agentView';
-import { buildTimeline } from '../../lib/transcript';
+import { buildTimeline, createTimelineMemo } from '../../lib/transcript';
 import { useStore } from '../../state/store';
 import { Icon } from '../Icon';
 import { ChatContext, type ChatCtx } from './ChatContext';
@@ -24,7 +24,9 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
     void loadTranscript(id);
   }, [id, loadTranscript]);
 
-  const entries = useMemo(() => (t ? buildTimeline(t) : []), [t]);
+  // One memo per agent: only items appended since the last render are processed, finished entries keep their identity.
+  const memo = useMemo(() => createTimelineMemo(), [id]);
+  const entries = useMemo(() => (t ? buildTimeline(t, memo) : []), [t, memo]);
   const busy = isBusy(agent.status.state);
 
   const scroller = useRef<HTMLDivElement>(null);
@@ -91,8 +93,8 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
   };
 
   // Messages still waiting to be echoed are listed after the live turn; they do not decide where the caret goes.
-  const confirmed = entries.filter((e) => !(e.type === 'user' && e.pending));
-  const last = confirmed[confirmed.length - 1];
+  // (Pending messages are always the tail of the timeline, so the last confirmed entry is found without a scan.)
+  const last = entries[entries.length - 1 - pendingCount];
   const lastBlock = last?.type === 'agent' ? last.blocks[last.blocks.length - 1] : undefined;
   const lastStreaming = lastBlock !== undefined && 'streaming' in lastBlock && lastBlock.streaming;
   // While working, show a caret: inside the newest agent message, or in a fresh one when the user spoke last.

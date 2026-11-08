@@ -64,6 +64,7 @@ import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, han
 import {
   formatFailureMessage,
   formatResultMessage,
+  formatRoster,
   type TeamEntry,
   pickSubagentSprite,
   reportOutcome,
@@ -193,6 +194,8 @@ interface Runtime {
   turnToolCalls: number;
   /** Workers: the text of the latest result delivered, kept for the retire report. Null before the first report and after a restart (the transcript is read then). */
   lastReport: string | null;
+  /** Workers: when the latest result was delivered (ms, this.now); null before the first and after a restart. For the roster's "idle 2m". */
+  lastReportAt: number | null;
   /**
    * Subagents: the parent's name as it was when the subagent was made (or first launched after a restart), used in its prompt.
    * Frozen on purpose: the prompt is part of the launch signature, and a parent that is renamed or deleted must not make a
@@ -302,6 +305,7 @@ export class AgentManager {
         workStartedAt: null,
         turnToolCalls: 0,
         lastReport: null,
+        lastReportAt: null,
         parentName: null,
         turnTail: null,
         handoff: null,
@@ -349,7 +353,26 @@ export class AgentManager {
       workspaceDir: workspace ?? path.join(this.opts.dataDir, 'workspace'),
       maxConcurrentAgents: Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_CONCURRENT,
       weeklyCutoff: Number.isFinite(cutoff) && cutoff >= WEEKLY_CUTOFF_MIN && cutoff <= WEEKLY_CUTOFF_MAX ? cutoff : WEEKLY_CUTOFF_DEFAULT,
+      teamActions: this.storedFlag('teamActions'),
+      autoRevive: this.storedFlag('autoRevive'),
+      rosterReminders: this.storedFlag('rosterReminders'),
     };
+  }
+
+  /** The team switches (ConsoleAgents). */
+  teamSettings(): Pick<Settings, 'teamActions' | 'autoRevive' | 'rosterReminders'> {
+    const s = this.getSettings();
+    return { teamActions: s.teamActions, autoRevive: s.autoRevive, rosterReminders: s.rosterReminders };
+  }
+
+  /** ConsoleAgents: a parent's message revived its retired worker. */
+  reviveAgent(id: string, by: string): AgentSummary {
+    return this.revive(id, by);
+  }
+
+  /** An on/off setting that is on until the user switches it off. */
+  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders'): boolean {
+    return this.store.getSetting(key) !== 'false';
   }
 
   /** The saved notification preferences; the defaults when nothing valid is stored. */
@@ -573,6 +596,7 @@ export class AgentManager {
       workStartedAt: config.spawnedBy != null ? this.now() : null,
       turnToolCalls: 0,
       lastReport: null,
+      lastReportAt: null,
       parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
       turnTail: null,
       handoff: null,
@@ -622,7 +646,7 @@ export class AgentManager {
     return [...this.runtimes.values()]
       .filter((rt) => rt.config.spawnedBy === parentId)
       .map((rt) => {
-        const working = rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error' && (rt.awaitingResult || this.isActive(rt));
+        const working = this.isMidTurn(rt);
         const state: TeamEntry['state'] = rt.finished !== null ? 'retired' : working ? 'working' : rt.reports > 0 ? 'reported' : 'failed';
         const start = rt.workStartedAt;
         return {
@@ -631,14 +655,46 @@ export class AgentManager {
           reports: rt.reports,
           tokens: this.store.agentTotals(rt.config.id).tokensUsed,
           seconds: state === 'working' ? Math.max(0, Math.round((this.now() - (start ?? this.now())) / 1000)) : null,
+          sinceReport: rt.lastReportAt === null ? null : Math.max(0, Math.round((this.now() - rt.lastReportAt) / 1000)),
         };
       });
   }
 
+  /** A worker that owes its parent a result and can still produce it (mid-turn or queued); a stopped or crashed one has already told the parent it failed. */
+  private isMidTurn(rt: Runtime): boolean {
+    return rt.finished === null && rt.state !== 'stopped' && rt.state !== 'error' && (rt.awaitingResult || this.isActive(rt));
+  }
+
   /**
-   * The parent finished: its idle workers are retired. Each one's process is stopped and it goes to the Completed shelf with its
-   * last report as the completion report (source 'agent', worked with the parent). A worker that is mid-turn (the console refuses
-   * `finish` then), errored, or that never reported is left alone. Resolves when the workers are on the shelf.
+   * The parent retires one of its workers (`team { retire }`, or `finish`): the process is stopped and it goes to the Completed shelf.
+   * Its outcome is its last report, `failed: <reason>` when it errored, or `no report` when it never reported (source 'agent', worked
+   * with the parent). `reason` is the journal line, default "Retired by <parent>". Throws a short ApiError for a worker that is not the
+   * parent's, is mid-turn, or is retired already.
+   */
+  async retireWorker(parentId: string, childId: string, reason?: string): Promise<void> {
+    const parent = this.mustGet(parentId);
+    const rt = this.mustGet(childId);
+    if (rt.config.spawnedBy !== parentId) throw badRequest(`${rt.config.name} is not your worker`);
+    if (rt.finished !== null) throw new ApiError(409, 'finished', `${rt.config.name} already retired`);
+    if (this.isMidTurn(rt)) throw new ApiError(409, 'working', `${rt.config.name} is still working`);
+    const outcome =
+      rt.state === 'error'
+        ? `failed: ${firstLine(rt.error ?? '') || 'the turn failed'}`
+        : rt.reports === 0
+          ? 'no report'
+          : reportOutcome(rt.lastReport ?? this.lastAssistantText(rt.config.id) ?? '');
+    await this.completeFinish(rt, {
+      outcome,
+      decisions: [],
+      source: 'agent',
+      workedWith: this.parentAsPartner(rt),
+      eventText: reason ?? `Retired by ${parent.config.name}`,
+    });
+  }
+
+  /**
+   * The parent finished: every worker of it that is not mid-turn is retired (see retireWorker), errored and never-reported ones
+   * included. A worker that is mid-turn (the console refuses `finish` then) is left alone. Resolves with their names once they are on the shelf.
    */
   async retireWorkers(parentId: string): Promise<string[]> {
     const parent = this.runtimes.get(parentId);
@@ -646,19 +702,9 @@ export class AgentManager {
     const retired: string[] = [];
     const jobs: Promise<void>[] = [];
     for (const rt of [...this.runtimes.values()]) {
-      if (rt.config.spawnedBy !== parentId || rt.finished !== null || rt.state === 'error' || rt.reports === 0) continue;
-      if (rt.awaitingResult || this.isActive(rt)) continue;
-      const text = rt.lastReport ?? this.lastAssistantText(rt.config.id) ?? '';
+      if (rt.config.spawnedBy !== parentId || rt.finished !== null || this.isMidTurn(rt)) continue;
       retired.push(rt.config.name);
-      jobs.push(
-        this.completeFinish(rt, {
-          outcome: reportOutcome(text),
-          decisions: [],
-          source: 'agent',
-          workedWith: this.parentAsPartner(rt),
-          eventText: `Retired by ${parent.config.name}`,
-        }).catch((err) => this.log(`[${rt.config.name}] retire failed: ${errText(err)}`)),
-      );
+      jobs.push(this.retireWorker(parentId, rt.config.id).catch((err) => this.log(`[${rt.config.name}] retire failed: ${errText(err)}`)));
     }
     await Promise.all(jobs);
     return retired;
@@ -1079,12 +1125,12 @@ export class AgentManager {
   }
 
   /** Back from the shelf: the same agent and session, stopped. The next user message resumes it with --resume. */
-  revive(id: string): AgentSummary {
+  revive(id: string, by?: string): AgentSummary {
     const rt = this.mustGet(id);
     if (!rt.finished) throw new ApiError(409, 'not_finished', `${rt.config.name} has not finished`);
     rt.finished = null;
     this.store.setFinished(id, null);
-    this.journal.event(id, 'revived', 'Revived');
+    this.journal.event(id, 'revived', by ? `Revived by ${by}` : 'Revived');
     if (rt.state === 'error') this.setState(rt, 'stopped', null);
     else this.emitAgent(rt);
     return this.summary(rt);
@@ -1809,9 +1855,18 @@ export class AgentManager {
     const text = turn.resultText.trim() || (this.lastAssistantText(id) ?? '').trim();
     rt.reports++;
     rt.lastReport = text;
+    rt.lastReportAt = this.now();
     this.store.setReports(id, rt.reports);
     const status = this.status(rt);
-    const delivered = this.reportToParent(rt, formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }), text, false);
+    let message = formatResultMessage(name, text, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports });
+    const parentId = rt.config.spawnedBy;
+    if (parentId && this.getSettings().rosterReminders) {
+      // The reporting worker's process may not have gone idle yet: it has just reported, so the roster says so.
+      const roster = formatRoster(this.teamOf(parentId).map((e) => (e.name === name ? { ...e, state: 'reported' as const, seconds: null, sinceReport: 0 } : e)));
+      if (roster !== '') message += `
+${roster}`;
+    }
+    const delivered = this.reportToParent(rt, message, text, false);
     this.emitAgent(rt); // `reported` / `reports` changed
     if (delivered && rt.config.spawnedBy) {
       try {

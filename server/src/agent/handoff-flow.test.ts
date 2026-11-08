@@ -138,6 +138,7 @@ describe('threshold handoff with the fake CLI', () => {
 
   it('a worker hands off too, and neither its note nor its reply to the note is reported to the parent', async () => {
     const rt = setup();
+    rt.manager.updateSettings({ rosterReminders: false }); // the idle-team nudge would add parent turns to this timing test
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     rt.manager.sendMessage(boss, 'hi');
     await until(() => stateOf(rt, boss) === 'waiting');
@@ -154,6 +155,7 @@ describe('threshold handoff with the fake CLI', () => {
     // a follow-up from the parent after the handoff is answered as a report again
     expect(rt.console.message(boss, { to: 'adder', text: 'now double it' })).toBe('ok');
     await until(() => rt.manager.getAgent(w).reports === 2);
+    await until(() => userTexts(rt, boss).filter((t) => t.startsWith('[result from adder]')).length === 2); // the report count moves before the parent's transcript does
     expect(userTexts(rt, boss).filter((t) => t.startsWith('[result from adder]'))).toHaveLength(2);
   });
 

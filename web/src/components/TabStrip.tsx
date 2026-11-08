@@ -1,7 +1,6 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { isBusy, present } from '../lib/agentView';
 import { cutoffChip } from '../lib/cutoff';
-import { hasBlockingPending } from '../lib/inbox';
 import type { PermissionMode } from '@console/shared';
 import { switchPermissionOptions } from '../lib/models';
 import { useMenu } from '../state/menuStore';
@@ -16,7 +15,7 @@ function AgentTab({ id, index }: { id: string; index: number }) {
   const active = useStore((s) => s.active === id);
   const activity = useStore((s) => s.activity[id]);
   // Amber only when the agent's tool call is waiting for the user's approval; nothing else turns the dot amber.
-  const waiting = useStore((s) => hasBlockingPending(Object.values(s.inbox), id));
+  const waiting = useStore((s) => s.blockingByAgent[id] === true);
   const setActive = useStore((s) => s.setActive);
   const closeTab = useStore((s) => s.closeTab);
   const graphActive = useStore((s) => s.active === GRAPH_TAB);

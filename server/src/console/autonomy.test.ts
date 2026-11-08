@@ -22,7 +22,7 @@ function team() {
   let t = Date.now();
   const rt = makeRuntime({ now: () => t });
   runtimes.push(rt);
-  rt.manager.updateSettings({ maxConcurrentAgents: 12 });
+  rt.manager.updateSettings({ maxConcurrentAgents: 12, rosterReminders: false }); // the idle-team nudge has its own tests (team.test.ts)
   const m = rt.manager;
   const orch = m.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   const w1 = m.createAgent({ name: 'scraper', role: 'worker', reportsTo: orch }).config.id;

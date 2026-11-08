@@ -33,7 +33,7 @@ function PastRow({ item }: { item: InboxItem }) {
 /** The agent panel's Requests tab (mockup: .rq): pending cards with the same controls, then past ones with tags and comments. */
 export function RequestsPane({ agent }: { agent: AgentSummary }) {
   const id = agent.config.id;
-  const mine = useStore(useShallow((s) => Object.values(s.inbox).filter((i) => i.agentId === id)));
+  const mine = useStore(useShallow((s) => s.inboxList.filter((i) => i.agentId === id)));
   const flash = useStore((s) => s.flash);
   const pending = useMemo(() => sortNewestFirst(mine).filter((i) => needsUser(i) || flash[i.id]), [mine, flash]);
   const pendingCount = mine.filter(needsUser).length;

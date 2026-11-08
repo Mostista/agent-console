@@ -5,9 +5,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { armLine, readArm, type ArmInfo } from './arm.js';
 import { loadBatchMetrics } from './rescore.js';
 import { serverErrorLines } from './metrics.js';
-import { METRIC_DEFS, aggregateMetric, columnOf, mdTable, metricColumns, metricSections, shortModel, type MetricDef, type MetricRun, type TokenFacts } from './report.js';
+import { METRIC_DEFS, aggregateMetric, columnOf, mdTable, metricColumns, metricSections, shortModel, type MetricDef, type MetricRun, type Section, type TokenFacts } from './report.js';
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (typeof v === 'object' && v !== null ? (v as Json) : {});
@@ -50,6 +51,68 @@ export function loadTokenFacts(batchDir: string): Map<string, TokenFacts> {
     /* no tokens.json: group A shows n/a */
   }
   return out;
+}
+
+/** Raw token usage of one run (tokens.json `total`), for the per-scenario tokens rows. */
+export interface TokenRun {
+  scenario: string;
+  /** Explicit model id of the orchestrator. */
+  model: string;
+  input: number;
+  cacheWrite: number;
+  cacheRead: number;
+  output: number;
+  usd: number;
+}
+
+/** The runs of the given folders' tokens.json files; folders without one add nothing. */
+export function loadTokenRuns(batchDirs: readonly string[]): TokenRun[] {
+  const out: TokenRun[] = [];
+  for (const dir of batchDirs) {
+    try {
+      const parsed = obj(JSON.parse(fs.readFileSync(path.join(dir, 'tokens.json'), 'utf8')));
+      for (const run of Array.isArray(parsed.runs) ? parsed.runs : []) {
+        const r = obj(run);
+        const t = obj(r.total);
+        const usage = obj(t.usage);
+        const usd = num(t.usd) ?? num(t.costUsd);
+        if (typeof r.scenario !== 'string' || usd === null) continue;
+        out.push({ scenario: r.scenario, model: typeof r.model === 'string' ? r.model : '?', input: num(usage.input) ?? 0, cacheWrite: num(usage.cacheWrite) ?? 0, cacheRead: num(usage.cacheRead) ?? 0, output: num(usage.output) ?? 0, usd });
+      }
+    } catch {
+      /* no tokens.json */
+    }
+  }
+  return out;
+}
+
+const kfmt = (v: number): string => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
+
+/**
+ * Per scenario and orchestrator model, the tokens of one run on average (uncached input / cache write / cache read / output) and the USD,
+ * for this round and, when given, the previous one, so two arms are compared at a glance. Null without any tokens.json.
+ */
+export function tokensSection(current: readonly TokenRun[], currentLabel: string, previous: readonly TokenRun[] = [], previousLabel = 'previous'): Section | null {
+  if (current.length === 0 && previous.length === 0) return null;
+  const keys = [...new Set([...current, ...previous].map((r) => `${r.scenario}@@${r.model}`))].sort();
+  const body: string[][] = [];
+  const row = (scenario: string, model: string, round: string, runs: readonly TokenRun[]): string[] => {
+    if (runs.length === 0) return [scenario, shortModel(model), round, '0', '-', '-', '-', '-', '-'];
+    const mean = (f: (r: TokenRun) => number): number => runs.reduce((n, r) => n + f(r), 0) / runs.length;
+    return [scenario, shortModel(model), round, String(runs.length), kfmt(mean((r) => r.input)), kfmt(mean((r) => r.cacheWrite)), kfmt(mean((r) => r.cacheRead)), kfmt(mean((r) => r.output)), `$${mean((r) => r.usd).toFixed(3)}`];
+  };
+  for (const key of keys) {
+    const [scenario = '', model = ''] = key.split('@@');
+    const pick = (list: readonly TokenRun[]): TokenRun[] => list.filter((r) => r.scenario === scenario && r.model === model);
+    body.push(row(scenario, model, currentLabel, pick(current)));
+    if (previous.length > 0) body.push(row(scenario, model, `[${previousLabel}]`, pick(previous)));
+  }
+  return {
+    title: 'Tokens and USD per run',
+    legend: 'Mean per run over every agent of the run (orchestrator, workers, peers), from tokens.json. uncached = fresh input, c.write = cache write, c.read = cache read; the round column is the arm label (or the folder names).',
+    header: ['scenario', 'model', 'round', 'runs', 'uncached', 'c.write', 'c.read', 'output', 'USD/run'],
+    body,
+  };
 }
 
 /** The runs of the given folders, ready for the tables (runs without metrics are dropped). */
@@ -143,7 +206,24 @@ export interface ScoreboardInput {
   /** Error lines in each folder's server.log (folder name -> count). */
   serverErrors: Record<string, number>;
   generatedAt: string;
+  /** The arm (label, settings, worker model) of each folder, current round and previous round. */
+  arms?: { folder: string; arm: ArmInfo | null }[];
+  prevArms?: { folder: string; arm: ArmInfo | null }[];
+  /** Raw usage of each run (tokens.json), for the tokens rows. */
+  tokenRuns?: TokenRun[];
+  prevTokenRuns?: TokenRun[];
 }
+
+type FolderArm = { folder: string; arm: ArmInfo | null };
+
+const armLines = (title: string, arms: readonly FolderArm[] | undefined): string[] =>
+  arms && arms.some((a) => a.arm !== null) ? [`${title}: ${arms.map((a) => `\`${a.folder}\` ${armLine(a.arm)}`).join('; ')}`] : [];
+
+/** The label a round goes by in the tokens table: its arm labels, else the fallback. */
+const roundLabel = (arms: readonly FolderArm[] | undefined, fallback: string): string => {
+  const labels = [...new Set((arms ?? []).map((a) => a.arm?.label).filter((l): l is string => !!l))];
+  return labels.length > 0 ? labels.join('+') : fallback;
+};
 
 /** The scoreboard document. */
 export function renderScoreboard(input: ScoreboardInput): string {
@@ -151,6 +231,8 @@ export function renderScoreboard(input: ScoreboardInput): string {
   const out: string[] = [];
   out.push('# Eval scoreboard', '');
   out.push(`Generated ${input.generatedAt} by \`npm run eval:subagents -- --scoreboard\` from ${input.folders.length} run folder(s): ${input.folders.map((f) => `\`${f}\``).join(', ')}. Metric definitions and targets: [metrics.md](metrics.md).`);
+  const armText = [...armLines('Arm', input.arms), ...armLines('Previous arm', input.prevArms)];
+  if (armText.length > 0) out.push('', ...armText.map((l) => `${l}  `));
   if (prev) out.push(`Values in [brackets] are the previous round, from ${prev.folders.map((f) => `\`${f}\``).join(', ')}.`);
   out.push('');
   out.push(
@@ -171,6 +253,8 @@ export function renderScoreboard(input: ScoreboardInput): string {
     }),
     '',
   );
+  const tokens = tokensSection(input.tokenRuns ?? [], roundLabel(input.arms, 'current'), input.prevTokenRuns ?? [], roundLabel(input.prevArms, 'previous'));
+  if (tokens) out.push(mdTable(tokens), '');
   for (const s of metricSections(runs, prev?.runs)) out.push(mdTable(s), '');
   out.push(worstThreeSection(runs));
   return out.join('\n');
@@ -196,6 +280,10 @@ export function writeScoreboard(batchDirs: readonly string[], outFile: string, p
     prev: prev ? { folders: prevDirs.map((d) => path.basename(d)), runs: prev.runs } : undefined,
     serverErrors,
     generatedAt: new Date().toISOString().slice(0, 10),
+    arms: batchDirs.map((d) => ({ folder: path.basename(d), arm: readArm(d) })),
+    prevArms: prevDirs.map((d) => ({ folder: path.basename(d), arm: readArm(d) })),
+    tokenRuns: loadTokenRuns(batchDirs),
+    prevTokenRuns: loadTokenRuns(prevDirs),
   });
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, text);

@@ -2,7 +2,7 @@
  * Pure transcript logic: merging server items, optimistic user messages, streamed deltas, and turning the
  * result into a flat timeline for the chat view. No React, no I/O, so it is easy to test.
  */
-import { RESULT_PREFIX, parseConsoleText } from '@console/shared';
+import { DEFAULT_SPAWN_MODEL, RESULT_PREFIX, parseConsoleText } from '@console/shared';
 import type {
   AssistantTextItem,
   ThinkingItem,
@@ -93,11 +93,18 @@ export interface TranscriptState {
   /** True while older items may exist below the oldest loaded seq. */
   hasMore: boolean;
   loadingMore: boolean;
+  /** The user paged back through older items: the memory cap no longer trims the front (they asked for the history). */
+  paged: boolean;
 }
 
 export function emptyTranscript(): TranscriptState {
-  return { items: [], pending: [], streams: {}, load: 'idle', error: null, hasMore: false, loadingMore: false };
+  return { items: [], pending: [], streams: {}, load: 'idle', error: null, hasMore: false, loadingMore: false, paged: false };
 }
+
+/** Most items kept in memory per agent while the user has not paged back. The first page is 200, older pages add 100 each. */
+export const MAX_ITEMS = 600;
+/** A trim drops the front down to this many, so the next trim is ~100 appends away (a trim restarts the incremental timeline). */
+const TRIM_TO = 500;
 
 /** Clock skew allowed between the browser and the CLI's timestamp on the echoed message. */
 const SKEW_MS = 5000;
@@ -108,20 +115,44 @@ function sameText(a: string, b: string): boolean {
 
 const streamKey = (messageId: string, blockIndex: number, kind: StreamBuffer['kind']) => `${messageId}:${blockIndex}:${kind}`;
 
+/** True when `list` is strictly ascending by seq and starts after `after`: the common case of live items arriving in order. */
+function ascendingAfter(list: readonly TranscriptItem[], after: number): boolean {
+  let prev = after;
+  for (const i of list) {
+    if (i.seq <= prev) return false;
+    prev = i.seq;
+  }
+  return true;
+}
+
 /**
  * Merges server items (by seq, deduped). Newer merges also reconcile optimistic user messages: each replayed
  * user_message consumes the oldest pending message with the same text, and a final text/thinking item drops the
  * streamed buffer it replaces. A turn_end clears all buffers. `older` merges (paging upward) skip reconciliation.
+ * In-order appends (the common case) cost O(incoming); anything else falls back to a dedupe and sort. Live merges keep at
+ * most MAX_ITEMS in memory (the oldest are dropped and `hasMore` is set so scrolling up loads them again) until the user pages back.
  */
 export function mergeItems(state: TranscriptState, incoming: readonly TranscriptItem[], opts: { older?: boolean } = {}): TranscriptState {
   if (incoming.length === 0) return state;
-  const known = new Set(state.items.map((i) => i.seq));
-  const fresh = incoming.filter((i) => !known.has(i.seq));
-  if (fresh.length === 0) return state;
-
-  const items = [...state.items, ...fresh].sort((a, b) => a.seq - b.seq);
+  const lastSeq = state.items.length > 0 ? state.items[state.items.length - 1]!.seq : -Infinity;
+  let items: TranscriptItem[];
+  let fresh: readonly TranscriptItem[];
+  if (ascendingAfter(incoming, lastSeq)) {
+    fresh = incoming;
+    items = state.items.length === 0 ? incoming.slice() : state.items.concat(incoming);
+  } else {
+    const known = new Set(state.items.map((i) => i.seq));
+    fresh = incoming.filter((i) => {
+      if (known.has(i.seq)) return false;
+      known.add(i.seq);
+      return true;
+    });
+    if (fresh.length === 0) return state;
+    items = [...state.items, ...fresh].sort((a, b) => a.seq - b.seq);
+  }
   let pending = state.pending;
   let streams = state.streams;
+  let hasMore = state.hasMore;
 
   if (!opts.older) {
     for (const item of fresh) {
@@ -140,29 +171,41 @@ export function mergeItems(state: TranscriptState, incoming: readonly Transcript
         streams = {};
       }
     }
+    if (!state.paged && items.length > MAX_ITEMS) {
+      items = items.slice(items.length - TRIM_TO);
+      hasMore = true;
+    }
   }
-  return { ...state, items, pending, streams };
+  return { ...state, items, pending, streams, hasMore };
 }
 
-/** Appends streamed chunks, ignoring chunks for blocks whose final item already arrived (late deltas). */
-export function applyDeltas(state: TranscriptState, deltas: readonly TranscriptDelta[]): TranscriptState {
-  if (deltas.length === 0) return state;
-  const finals = new Set<string>();
-  for (const i of state.items) {
+/** Keys of the blocks whose final item is in `items`. Cached per items array (arrays are never mutated), so a frame of deltas does not rescan them. */
+const finalsCache = new WeakMap<readonly TranscriptItem[], Set<string>>();
+function finalKeys(items: readonly TranscriptItem[]): Set<string> {
+  let finals = finalsCache.get(items);
+  if (finals) return finals;
+  finals = new Set();
+  for (const i of items) {
     if (i.kind === 'assistant_text') finals.add(streamKey(i.messageId, i.blockIndex, 'text'));
     else if (i.kind === 'thinking') finals.add(streamKey(i.messageId, i.blockIndex, 'thinking'));
   }
-  let streams = state.streams;
+  finalsCache.set(items, finals);
+  return finals;
+}
+
+/** Appends streamed chunks, ignoring chunks for blocks whose final item already arrived (late deltas). O(deltas) per call. */
+export function applyDeltas(state: TranscriptState, deltas: readonly TranscriptDelta[]): TranscriptState {
+  if (deltas.length === 0) return state;
+  const finals = finalKeys(state.items);
+  let streams: Record<string, StreamBuffer> | null = null;
   for (const d of deltas) {
     const key = streamKey(d.messageId, d.blockIndex, d.kind);
     if (finals.has(key)) continue;
+    streams ??= { ...state.streams };
     const prev = streams[key];
-    streams = {
-      ...streams,
-      [key]: prev ? { ...prev, text: prev.text + d.text } : { messageId: d.messageId, blockIndex: d.blockIndex, kind: d.kind, text: d.text },
-    };
+    streams[key] = prev ? { ...prev, text: prev.text + d.text } : { messageId: d.messageId, blockIndex: d.blockIndex, kind: d.kind, text: d.text };
   }
-  return streams === state.streams ? state : { ...state, streams };
+  return streams === null ? state : { ...state, streams };
 }
 
 export function addPending(state: TranscriptState, p: PendingUser): TranscriptState {
@@ -196,88 +239,170 @@ export type TimelineEntry =
   | { type: 'result'; key: string; from: string; failed: boolean; body: string; ts: string | null }
   | { type: 'divider'; key: string; label: string; tone: 'muted' | 'danger' };
 
-/** Flattens confirmed items, streamed buffers and optimistic messages into what the chat view renders. */
-export function buildTimeline(state: TranscriptState): TimelineEntry[] {
-  const entries: TimelineEntry[] = [];
-  const results = new Map<string, ToolResultItem>();
-  for (const i of state.items) if (i.kind === 'tool_result' && !i.parentToolUseId) results.set(i.toolUseId, i);
+/**
+ * What buildTimeline keeps between calls so only new items are processed. Finished entries are built once and keep their object
+ * identity, so memoized components skip them. It is only valid for the items array it saw: buildTimeline resets it when the new
+ * items are not an append to the old ones (older page prepended, front trimmed, another agent).
+ */
+export interface TimelineMemo {
+  used: number;
+  first: TranscriptItem | null;
+  last: TranscriptItem | null;
+  /** Confirmed entries. The open agent group is sealed into here at the end of each call that changed it. */
+  entries: TimelineEntry[];
+  /** Index in `entries` of the agent group still being written (always the last entry), or -1. */
+  curIdx: number;
+  curBlocks: Block[] | null;
+  curKey: string;
+  curTs: string | null;
+  curDirty: boolean;
+  results: Map<string, ToolResultItem>;
+  /** Tool calls still waiting for a result: where their block lives, so a late result replaces just that block. */
+  openCalls: Map<string, { entry: number; block: number }>;
+}
 
-  let cur: AgentEntry | null = null;
-  const group = (key: string, ts: string | null): AgentEntry => {
-    if (cur === null) {
-      cur = { type: 'agent', key, ts, blocks: [] };
-      entries.push(cur);
-    }
-    return cur;
-  };
+export function createTimelineMemo(): TimelineMemo {
+  return { used: 0, first: null, last: null, entries: [], curIdx: -1, curBlocks: null, curKey: '', curTs: null, curDirty: false, results: new Map(), openCalls: new Map() };
+}
 
-  for (const item of state.items) {
-    if (item.parentToolUseId) continue; // subagent output is not shown
-    const key = `i${item.seq}`;
-    switch (item.kind) {
-      case 'user_message':
-        cur = null;
-        entries.push(userEntry(key, item.text, item.ts, imagesOf(item)));
-        break;
-      case 'assistant_text':
-        if (item.text.trim() === '') break;
-        group(key, item.ts).blocks.push({ type: 'text', key, item, text: item.text, streaming: false });
-        break;
-      case 'thinking':
-        group(key, item.ts).blocks.push({ type: 'thinking', key, item, text: item.text, streaming: false });
-        break;
-      case 'tool_call':
-        group(key, item.ts).blocks.push(toolBlock(key, item, results.get(item.toolUseId) ?? null));
-        break;
-      case 'error':
-        group(key, item.ts).blocks.push({ type: 'error', key, message: item.message });
-        break;
-      case 'tool_result':
-        break; // shown inside its tool_call card
-      case 'turn_end': {
-        cur = null;
-        if (item.localCommand) break;
-        const dur = formatDuration(item.durationMs);
-        entries.push({
-          type: 'divider',
-          key,
-          label: item.isError ? `turn failed · ${item.subtype}` : dur ? `done · ${dur}` : 'done',
-          tone: item.isError ? 'danger' : 'muted',
-        });
-        break;
-      }
-      case 'status': {
-        cur = null;
-        const label = statusLabel(item.status, item.detail);
-        if (label) entries.push({ type: 'divider', key, label, tone: 'muted' });
-        break;
-      }
-      case 'compaction':
-        cur = null;
-        entries.push({
-          type: 'divider',
-          key,
-          label: `compacted · ${formatTokens(item.preTokens)} to ${formatTokens(item.postTokens)} tok`,
-          tone: 'muted',
-        });
-        break;
+function sealCur(m: TimelineMemo): void {
+  if (m.curIdx >= 0 && m.curDirty && m.curBlocks) m.entries[m.curIdx] = { type: 'agent', key: m.curKey, ts: m.curTs, blocks: m.curBlocks.slice() };
+  m.curDirty = false;
+}
+
+function closeGroup(m: TimelineMemo): void {
+  sealCur(m);
+  m.curIdx = -1;
+  m.curBlocks = null;
+}
+
+function pushBlock(m: TimelineMemo, key: string, ts: string, block: Block): { entry: number; block: number } {
+  if (m.curIdx < 0 || m.curBlocks === null) {
+    m.entries.push({ type: 'agent', key, ts, blocks: [] });
+    m.curIdx = m.entries.length - 1;
+    m.curBlocks = [];
+    m.curKey = key;
+    m.curTs = ts;
+  }
+  m.curBlocks.push(block);
+  m.curDirty = true;
+  return { entry: m.curIdx, block: m.curBlocks.length - 1 };
+}
+
+function processItem(m: TimelineMemo, item: TranscriptItem): void {
+  if (item.parentToolUseId) return; // subagent output is not shown
+  const key = `i${item.seq}`;
+  switch (item.kind) {
+    case 'user_message':
+      closeGroup(m);
+      m.entries.push(userEntry(key, item.text, item.ts, imagesOf(item)));
+      break;
+    case 'assistant_text':
+      if (item.text.trim() === '') break;
+      pushBlock(m, key, item.ts, { type: 'text', key, item, text: item.text, streaming: false });
+      break;
+    case 'thinking':
+      pushBlock(m, key, item.ts, { type: 'thinking', key, item, text: item.text, streaming: false });
+      break;
+    case 'tool_call': {
+      const result = m.results.get(item.toolUseId) ?? null;
+      const at = pushBlock(m, key, item.ts, toolBlock(key, item, result));
+      if (!result) m.openCalls.set(item.toolUseId, at);
+      break;
     }
+    case 'error':
+      pushBlock(m, key, item.ts, { type: 'error', key, message: item.message });
+      break;
+    case 'tool_result': {
+      m.results.set(item.toolUseId, item); // shown inside its tool_call card
+      const open = m.openCalls.get(item.toolUseId);
+      if (!open) break;
+      m.openCalls.delete(item.toolUseId);
+      if (open.entry === m.curIdx && m.curBlocks) {
+        const b = m.curBlocks[open.block]!;
+        if (b.type === 'tool') m.curBlocks[open.block] = toolBlock(b.key, b.call, item);
+        m.curDirty = true;
+      } else {
+        const e = m.entries[open.entry];
+        if (e?.type === 'agent') {
+          const b = e.blocks[open.block]!;
+          if (b.type === 'tool') {
+            const blocks = e.blocks.slice();
+            blocks[open.block] = toolBlock(b.key, b.call, item);
+            m.entries[open.entry] = { ...e, blocks };
+          }
+        }
+      }
+      break;
+    }
+    case 'turn_end': {
+      closeGroup(m);
+      if (item.localCommand) break;
+      const dur = formatDuration(item.durationMs);
+      m.entries.push({
+        type: 'divider',
+        key,
+        label: item.isError ? `turn failed · ${item.subtype}` : dur ? `done · ${dur}` : 'done',
+        tone: item.isError ? 'danger' : 'muted',
+      });
+      break;
+    }
+    case 'status': {
+      closeGroup(m);
+      const label = statusLabel(item.status, item.detail);
+      if (label) m.entries.push({ type: 'divider', key, label, tone: 'muted' });
+      break;
+    }
+    case 'compaction':
+      closeGroup(m);
+      m.entries.push({
+        type: 'divider',
+        key,
+        label: `compacted · ${formatTokens(item.preTokens)} to ${formatTokens(item.postTokens)} tok`,
+        tone: 'muted',
+      });
+      break;
+  }
+}
+
+/**
+ * Flattens confirmed items, streamed buffers and optimistic messages into what the chat view renders.
+ * Pass the same `memo` on every call for one agent: only items appended since the last call are processed, finished entries keep
+ * their identity, and a frame that only changed a streamed buffer rebuilds just the tail. Without a memo it builds from scratch.
+ */
+export function buildTimeline(state: TranscriptState, memo: TimelineMemo = createTimelineMemo()): TimelineEntry[] {
+  const items = state.items;
+  const continues = memo.used === 0 || (items.length >= memo.used && items[0] === memo.first && items[memo.used - 1] === memo.last);
+  if (!continues) Object.assign(memo, createTimelineMemo());
+  if (memo.used < items.length) {
+    for (let i = memo.used; i < items.length; i++) processItem(memo, items[i]!);
+    sealCur(memo);
+    memo.used = items.length;
+    memo.first = items[0] ?? null;
+    memo.last = items[items.length - 1] ?? null;
   }
 
+  const out = memo.entries.slice();
+  const live: Block[] = [];
   for (const buf of Object.values(state.streams)) {
     if (buf.text === '') continue;
     const key = `s:${buf.messageId}:${buf.blockIndex}:${buf.kind}`;
-    group(key, null).blocks.push(
+    live.push(
       buf.kind === 'thinking'
         ? { type: 'thinking', key, item: null, text: buf.text, streaming: true }
         : { type: 'text', key, item: null, text: buf.text, streaming: true },
     );
   }
+  if (live.length > 0) {
+    const cur = memo.curIdx >= 0 ? out[memo.curIdx] : undefined;
+    if (cur?.type === 'agent') out[memo.curIdx] = { ...cur, blocks: [...cur.blocks, ...live] };
+    else out.push({ type: 'agent', key: live[0]!.key, ts: null, blocks: live });
+  }
 
   for (const p of state.pending) {
-    entries.push({ type: 'user', key: `p:${p.localId}`, text: p.text, ts: new Date(p.sentAt).toISOString(), pending: p, images: p.images ?? NO_IMAGES });
+    out.push({ type: 'user', key: `p:${p.localId}`, text: p.text, ts: new Date(p.sentAt).toISOString(), pending: p, images: p.images ?? NO_IMAGES });
   }
-  return entries;
+  return out;
 }
 
 function toolBlock(key: string, call: ToolCallItem, result: ToolResultItem | null): Block {
@@ -388,7 +513,7 @@ export interface SpawnInfo {
   name: string;
   /** First non-empty line of the task. */
   taskLine: string;
-  /** `haiku` or `sonnet`; the tool's default is haiku. */
+  /** `haiku` or `sonnet`; the tool's default is DEFAULT_SPAWN_MODEL (the server's). */
   model: string;
   /** The spawn was refused (for example a 7th running subagent): the tool's one-line answer. */
   refused: string | null;
@@ -402,7 +527,7 @@ export function spawnInfo(input: Record<string, unknown>, result: ToolResultItem
   if (asked === '') return null;
   const task = typeof input.task === 'string' ? input.task : '';
   const taskLine = task.split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '') ?? '';
-  const model = input.model === 'sonnet' ? 'sonnet' : 'haiku';
+  const model = input.model === 'sonnet' || input.model === 'haiku' ? input.model : DEFAULT_SPAWN_MODEL;
   const refused = result && !result.ok ? (result.preview.split(/\r?\n/).find((l) => l.trim() !== '') ?? 'not started').trim() : null;
   const answered = result?.ok ? SPAWN_ANSWER.exec(result.preview.trim())?.[1] : undefined;
   return { name: answered ?? asked, taskLine, model, refused };

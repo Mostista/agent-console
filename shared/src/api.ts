@@ -87,6 +87,12 @@ export interface Settings {
    * stops every agent and refuses starts, messages and spawns until the window resets (docs/autonomy-plan.md T2).
    */
   weeklyCutoff: number;
+  /** Orchestrators may retire their own workers with `team { retire }` (docs/efficiency-plan.md). Default on. */
+  teamActions: boolean;
+  /** A parent's `message` to its retired worker revives it first. Default on. */
+  autoRevive: boolean;
+  /** The one-line roster after worker reports, spawn replies and finish refusals, and the idle-team nudge. Default on. */
+  rosterReminders: boolean;
   /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */
   notifications?: NotificationSettings;
 }

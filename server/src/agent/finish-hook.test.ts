@@ -142,6 +142,7 @@ describe('the manager and the finish-stop hook', () => {
 
   it('gives subagents and plain control agents no finish hook (they have no finish tool)', async () => {
     const rt = setup();
+    rt.manager.updateSettings({ rosterReminders: false }); // no idle-team nudge turn still running when the test ends
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     expect(rt.console.spawn(boss, { name: 'scout', task: 'hello', model: 'haiku' })).toMatch(/^Started scout/);
     const scout = rt.manager.listAgents().find((a) => a.config.name === 'scout')!.config.id;

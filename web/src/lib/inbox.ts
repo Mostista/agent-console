@@ -298,3 +298,42 @@ export function relativeTime(iso: string | null | undefined, now: number): strin
   if (h < 24) return `${h}h ago`;
   return `${Math.round(h / 24)}d ago`;
 }
+
+// ---- derived inbox state (kept in the store, computed once per change) ----
+
+/** Handled items kept in memory: the same number the server puts in its snapshot (HELLO_RESOLVED_ITEMS in server/src/console/service.ts). */
+export const INBOX_RESOLVED_CAP = 50;
+
+/** Drops the oldest handled items beyond `cap`. Everything that still needs the user is always kept. Returns the same object when nothing goes. */
+export function pruneInbox(inbox: Record<string, InboxItem>, cap = INBOX_RESOLVED_CAP): Record<string, InboxItem> {
+  const handled = handledItems(Object.values(inbox));
+  if (handled.length <= cap) return inbox;
+  const out = { ...inbox };
+  for (const i of handled.slice(cap)) delete out[i.id];
+  return out;
+}
+
+export interface InboxDerived {
+  /** Every item, newest first: a stable list for the inbox column and the Requests tab. */
+  inboxList: InboxItem[];
+  /** Items with status 'pending' per agent (a card badge counts these). Agents with none are absent. */
+  pendingByAgent: Record<string, number>;
+  /** Agents whose tool call waits on a permission prompt. Only true entries are present. */
+  blockingByAgent: Record<string, boolean>;
+  /** Items that still need the user (pending, or answered but not delivered). */
+  pendingCount: number;
+}
+
+export function deriveInbox(inbox: Record<string, InboxItem>): InboxDerived {
+  const inboxList = sortNewestFirst(Object.values(inbox));
+  const pendingByAgent: Record<string, number> = {};
+  const blockingByAgent: Record<string, boolean> = {};
+  let pendingCount = 0;
+  for (const i of inboxList) {
+    if (needsUser(i)) pendingCount++;
+    if (!isPending(i)) continue;
+    pendingByAgent[i.agentId] = (pendingByAgent[i.agentId] ?? 0) + 1;
+    if (i.blocking) blockingByAgent[i.agentId] = true;
+  }
+  return { inboxList, pendingByAgent, blockingByAgent, pendingCount };
+}

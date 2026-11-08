@@ -22,6 +22,7 @@ export function scenarioCategories(s: Pick<ScenarioSpec, 'spawnChecks' | 'outcom
     messaging: e?.messaging !== undefined,
     'user-steps-in': e?.stepIn !== undefined,
     autonomy: e?.autonomy === true,
+    revisit: e?.revisit === true,
     'app-works': s.outcomeCheck !== false,
   };
   return CATEGORIES.filter((c) => has[c]);

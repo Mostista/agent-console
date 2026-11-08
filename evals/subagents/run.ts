@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentSummary, EffortLevel, TranscriptItem } from '@console/shared';
+import type { AgentSummary, EffortLevel, SpawnModel, TimelineEvent, TranscriptItem } from '@console/shared';
 import { BrowserHost, checkApp } from './app-check.js';
 import { DEFAULT_TIMEOUT_MIN } from './args.js';
 import type { ConsoleClient } from './client.js';
@@ -18,6 +18,7 @@ import { checkAnswer, finalText, scoreRun } from './score.js';
 import { readAgentLogs } from './tokens-folder.js';
 import { slimCliLog } from './tokens.js';
 import type { OutcomeCheck, RunData, RunResult } from './types.js';
+import { REVISIT_MESSAGE, readyToRevisit } from './revisit.js';
 import { SimulatedUser, type RunEvents, type UserScript } from './user.js';
 
 export interface EvalContext {
@@ -43,6 +44,8 @@ export interface Job {
   orchestrator: string;
   /** 1-based. */
   run: number;
+  /** Set when --worker-model changed the scenario (modelRule and brief): stored in run.json so a rescore applies the same rule. */
+  workerModel?: SpawnModel;
 }
 
 const POLL_MS = 500;
@@ -87,7 +90,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   fs.mkdirSync(work, { recursive: true });
   const startedAt = new Date().toISOString();
   const plain = ctx.plain === true;
-  const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, ...(plain ? { plain: true } : {}), run: job.run, dir: dirRel, startedAt } as const;
+  const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, ...(plain ? { plain: true } : {}), ...(job.workerModel ? { workerModel: job.workerModel } : {}), run: job.run, dir: dirRel, startedAt } as const;
   const { client } = ctx;
   const { scenario } = job;
   const runName = `${scenario.id}-${shortModel(job.orchestrator)}-${job.run}`;
@@ -140,8 +143,13 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     await client.send(orchId, scenario.prompt.replace(/\{peer\}/g, peerName));
 
     // ---- follow until idle with no subagents running and nothing left for the user to do ----
-    const timer = new PhaseTimer(ctx.settleMs, ctx.stuckMs);
+    let timer = new PhaseTimer(ctx.settleMs, ctx.stuckMs);
     let timedOut = false;
+    // revisit: once the orchestrator has finished, the user revives it and sends the change request; the second phase has a clock of its own
+    const revisit = scenario.expect?.revisit === true && !plain;
+    let revisitSent = false;
+    let revisitInfo: { atSec: number; error?: string } | null = null;
+    let deadline = t0 + timeoutMs;
     let polls = 0;
     let lastNote = '';
     // plain: the turn ends already looked at for a question, the token count at the last look, the chat questions answered
@@ -168,6 +176,24 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
           if (next.ask && chatAsked < MAX_CHAT_ANSWERS) user.observeChat(chatItem(orchId, next.ask, ++chatAsked));
         }
       }
+      if (revisit && !revisitSent && readyToRevisit(orch)) {
+        revisitSent = true;
+        const atSec = Math.round((Date.now() - t0) / 100) / 10;
+        try {
+          await client.revive(orchId);
+          await client.send(orchId, REVISIT_MESSAGE);
+          ctx.log(`${label}: the orchestrator finished; the user revived it and sent the change request`);
+          revisitInfo = { atSec };
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          ctx.log(`${label}: REVISIT FAILED ${error}`);
+          revisitInfo = { atSec, error };
+        }
+        timer = new PhaseTimer(ctx.settleMs, ctx.stuckMs);
+        deadline = Date.now() + timeoutMs;
+        await sleep(POLL_MS);
+        continue;
+      }
       const events: RunEvents = { spawn: subs.length > 0, milestones: orch.status.board != null, files: hasNewFile(work, setupNames) };
       await user.tick(events);
       const peersBusy = peerIds.some((id) => {
@@ -187,7 +213,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
         if (verdict === 'stuck') ctx.log(`${label}: subagents neither finished nor working for ${ctx.stuckMs / 1000}s, scoring as is`);
         break;
       }
-      if (Date.now() - t0 > timeoutMs) {
+      if (Date.now() > deadline) {
         timedOut = true;
         ctx.log(`${label}: TIMED OUT after ${timeoutMs / 1000}s`);
         break;
@@ -218,6 +244,13 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     // The milestone state as the server showed it over time: what the milestone criteria read (not the agent's tool calls).
     const milestoneHistory = client.milestoneLog.get(orchId) ?? [];
     writeJson(path.join(dir, 'milestones.json'), milestoneHistory);
+    // The workers' journals (`revived`, `finished` / "Retired by"): evidence for the revisit criteria.
+    const timelines: Record<string, TimelineEvent[]> = {};
+    if (revisit) {
+      for (const a of subagents) timelines[a.config.id] = await client.timeline(a.config.id).catch(() => []);
+      writeJson(path.join(dir, 'timelines.json'), timelines);
+      if (revisitInfo) writeJson(path.join(dir, 'revisit.json'), revisitInfo);
+    }
     for (const a of [orchestrator, ...subagents, ...peers]) {
       if (['starting', 'working', 'waiting'].includes(a.status.state)) await client.stop(a.config.id).catch(() => undefined);
     }
@@ -234,7 +267,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
     }
     writeJson(path.join(dir, 'outcome.json'), outcome);
 
-    const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers, milestoneHistory };
+    const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers, milestoneHistory, ...(revisit ? { timelines } : {}) };
     const score = plain ? scorePlainRun(data) : scoreRun(data);
     const runMetrics = computeRunMetrics(data, { serverLog: readServerLog(ctx.runRoot), plain });
     writeJson(path.join(dir, 'metrics.json'), runMetrics);
@@ -247,6 +280,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
       finalAnswer,
       workers: subagents.map((s) => ({ name: s.config.name, model: s.config.model, state: s.status.state, finished: s.finished != null })),
       userLog: user.log,
+      ...(revisitInfo ? { revisit: revisitInfo } : {}),
     };
     writeJson(path.join(dir, 'run.json'), result);
     ctx.log(`${label}${plain ? ' (plain)' : ''}: ${score.pass ? 'PASS' : 'FAIL'} (${score.criteria.filter((c) => !c.ok).map((c) => c.id).join(', ') || 'all criteria'})`);
