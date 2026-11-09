@@ -38,7 +38,7 @@ Open, in order of value:
 | Setting | Type | Default | What it does |
 |---|---|---|---|
 | `scalingRules` | boolean | false | Adds the scaling table to the playbook: do it yourself under N disjoint files or when steps depend on each other; one worker when a second pair of hands reads, not writes; two or three only for disjoint file sets with independent checks |
-| `workerCap` | `0 \| 1 \| 2 \| 3 \| 6` | 0 (off) | Hard cap on live workers per orchestrator; `spawn` past the cap replies "cap reached: finish or retire a worker first" |
+| `workerCap` | `0 \| 1 \| 2 \| 3 \| 6` | 0 (off) | Hard cap on live workers per orchestrator; `spawn` past the cap replies "cap reached: finish or retire a worker first"; the harness flag `--max-workers N` sets it |
 | `redFirstCheck` | boolean | false | On `spawn`, the server runs the brief's `check` once before the worker starts; a pass is reported back as "vacuous check (passes before any work)", an error as "broken check: <first line>", once per spawn |
 | `doneEvidence` | boolean | false | The typed report must carry one evidence line per `done` bullet (command or path plus what was seen); a report without them bounces once |
 | `repoDigest` | `'off' \| 'outline'` | `'off'` | Workers on a seeded repo get a one-screen outline (files, exports, test commands) in the brief instead of reading the tree first; our own script, no third-party code |

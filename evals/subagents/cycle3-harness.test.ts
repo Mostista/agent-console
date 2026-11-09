@@ -10,8 +10,9 @@ import { LONG_TASK, SPEC, Tx, goodRun } from './testkit.js';
 import { finishOutcomes } from './tx.js';
 
 describe('--orchestrator-effort', () => {
-  it('defaults to medium (old rounds stay comparable); none sends no effort; --effort is the same flag', () => {
-    expect(parseEvalArgs([], {}).effort).toBe('medium');
+  it('defaults to none (no effort sent, the product default applies); --effort is the same flag', () => {
+    expect(parseEvalArgs([], {}).effort).toBeNull();
+    expect(parseEvalArgs(['--orchestrator-effort', 'medium'], {}).effort).toBe('medium');
     expect(parseEvalArgs(['--orchestrator-effort', 'none'], {}).effort).toBeNull();
     expect(parseEvalArgs(['--orchestrator-effort', 'HIGH'], {}).effort).toBe('high');
     expect(parseEvalArgs(['--effort', 'low'], {}).effort).toBe('low');

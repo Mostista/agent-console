@@ -4,7 +4,7 @@ import { parseUpdateSettings } from '../validate.js';
 
 const DEFAULTS = {
   orchestratorCacheTtl: '1h',
-  orchestratorEffort: 'default',
+  orchestratorEffort: 'low',
   orchestratorAdvisor: 'off',
   boardAuto: true,
   textFirstChecks: true,
@@ -100,7 +100,7 @@ describe('cycle 2 settings: manager', () => {
     const rt = setup();
     const patch = {
       orchestratorCacheTtl: '5m',
-      orchestratorEffort: 'low',
+      orchestratorEffort: 'medium',
       orchestratorAdvisor: 'opus',
       boardAuto: true,
       textFirstChecks: true,

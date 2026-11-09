@@ -15,6 +15,8 @@ import {
   type OrchestratorTools,
   type OwnershipMode,
   type PermissionMode,
+  type RepoDigestMode,
+  type WorkerCap,
   type WorkerCacheTtl,
   type WorkerEffort,
 } from '@console/shared';
@@ -253,7 +255,7 @@ function AgentsSection() {
   const workspaceDir = useStore((s) => s.settings?.workspaceDir ?? '');
   const maxConcurrent = useStore((s) => s.settings?.maxConcurrentAgents);
   const updateSettings = useStore((s) => s.updateSettings);
-  const orchestratorModel = useStore((s) => s.settings?.orchestratorModel ?? 'claude-opus-5-5');
+  const orchestratorModel = useStore((s) => s.settings?.orchestratorModel ?? 'claude-sonnet-5-5');
 
   const [maxText, setMaxText] = useState(maxConcurrent === undefined ? '' : String(maxConcurrent));
   const editingMax = useRef(false);
@@ -387,6 +389,18 @@ const OWNERSHIP_OPTIONS: ReadonlyArray<{ value: OwnershipMode; label: string }> 
   { value: 'block', label: 'Block' },
 ];
 
+const WORKER_CAP_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '0', label: 'Off' },
+  { value: '1', label: '1' },
+  { value: '2', label: '2' },
+  { value: '3', label: '3' },
+  { value: '6', label: '6' },
+];
+const REPO_DIGEST_OPTIONS: ReadonlyArray<{ value: RepoDigestMode; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'outline', label: 'Outline' },
+];
+
 /** 0 stays 0 (off); 1-299 round up to the minimum; above the maximum clamps. */
 export function clampBriefLimit(n: number): number {
   const v = Math.round(n);
@@ -459,7 +473,7 @@ function TokenSaversSection() {
         <Segmented full label="Orchestrator cache TTL" value={settings?.orchestratorCacheTtl ?? '1h'} options={ORCH_CACHE_TTL_OPTIONS} onChange={(value) => void updateSettings({ orchestratorCacheTtl: value })} />
       </Row>
       <Row label="Orchestrator effort" hint="Sets the thinking effort of orchestrators that have none of their own." stack>
-        <Segmented full label="Orchestrator effort" value={settings?.orchestratorEffort ?? 'default'} options={EFFORT_OPTIONS} onChange={(value) => void updateSettings({ orchestratorEffort: value })} />
+        <Segmented full label="Orchestrator effort" value={settings?.orchestratorEffort ?? 'low'} options={EFFORT_OPTIONS} onChange={(value) => void updateSettings({ orchestratorEffort: value })} />
       </Row>
       <Row label="Orchestrator advisor" hint="A Sonnet orchestrator may consult Opus, if the CLI offers it in headless runs." stack>
         <Segmented full label="Orchestrator advisor" value={settings?.orchestratorAdvisor ?? 'off'} options={ADVISOR_OPTIONS} onChange={(value) => void updateSettings({ orchestratorAdvisor: value })} />
@@ -583,6 +597,39 @@ function QualityGatesSection() {
   );
 }
 
+// ---------- Spawn discipline ----------
+
+function SpawnDisciplineSection() {
+  const settings = useStore((s) => s.settings);
+  const updateSettings = useStore((s) => s.updateSettings);
+  const loading = settings === null;
+  return (
+    <Section title="Spawn discipline">
+      <Row label="Scaling rules" hint="The playbook says when to do the task alone, when one worker is enough, and when two or three fit.">
+        <Toggle checked={settings?.scalingRules ?? false} label="Scaling rules" disabled={loading} onChange={(next) => void updateSettings({ scalingRules: next })} />
+      </Row>
+      <Row label="Worker cap" hint="Most live workers an orchestrator may have. A spawn past it starts nobody and says so; retire a worker to make room." stack>
+        <Segmented
+          full
+          label="Worker cap"
+          value={String(settings?.workerCap ?? 0)}
+          options={WORKER_CAP_OPTIONS}
+          onChange={(value) => void updateSettings({ workerCap: Number(value) as WorkerCap })}
+        />
+      </Row>
+      <Row label="Red-first check" hint="Runs a brief's check before the worker starts. A check that already passes, or cannot run, is reported to the orchestrator.">
+        <Toggle checked={settings?.redFirstCheck ?? false} label="Red-first check" disabled={loading} onChange={(next) => void updateSettings({ redFirstCheck: next })} />
+      </Row>
+      <Row label="Done evidence" hint="With the typed report on, a worker's first report must show what it ran and saw for each Done-when bullet; a miss bounces once.">
+        <Toggle checked={settings?.doneEvidence ?? false} label="Done evidence" disabled={loading} onChange={(next) => void updateSettings({ doneEvidence: next })} />
+      </Row>
+      <Row label="Repo digest" hint="Outline puts the files, exports and test command of a non-empty work folder into each worker's brief." stack>
+        <Segmented full label="Repo digest" value={settings?.repoDigest ?? 'off'} options={REPO_DIGEST_OPTIONS} onChange={(value) => void updateSettings({ repoDigest: value })} />
+      </Row>
+    </Section>
+  );
+}
+
 // ---------- Permissions ----------
 
 function PermissionsSection() {
@@ -622,6 +669,7 @@ export function GlobalSettings() {
           <AgentsSection />
           <TeamSection />
           <QualityGatesSection />
+          <SpawnDisciplineSection />
           <TokenSaversSection />
           <PermissionsSection />
         </div>

@@ -46,6 +46,11 @@ export const COORDINATOR_TOOLS = 'Read,Glob,Grep,Bash';
 /** The tool list of a reviewer (spawn kind 'review', setting reviewWorkers): read-only plus Bash to run the check. Same list as the coordinator. */
 export const REVIEW_TOOLS = COORDINATOR_TOOLS;
 
+/** Setting orchestratorTools 'solo' (eval control arm): the console tools an orchestrator is NOT given, so it must do the work itself. Its built-in list stays LEAN_TOOLS (it needs Write and Edit). */
+export const SOLO_DISALLOWED_TOOLS: readonly string[] = ['mcp__console__spawn', 'mcp__console__team'];
+/** The line added to a solo orchestrator's system prompt (the playbook still mentions workers). */
+export const SOLO_PROMPT_LINE = 'You have no workers on this run: do the task yourself.';
+
 /** The env var that sets the CLI's prompt cache lifetime; `workerCacheTtl: '5m'` sets it for workers only. */
 export const CACHE_TTL_ENV = 'CLAUDE_CODE_PROMPT_CACHE_TTL';
 
@@ -101,7 +106,7 @@ export interface LaunchLevers {
   /** A top-level agent whose role is orchestrator. */
   orchestrator: boolean;
   /** 'coordinator': an orchestrator gets COORDINATOR_TOOLS instead of LEAN_TOOLS. */
-  orchestratorTools?: 'full' | 'coordinator';
+  orchestratorTools?: 'full' | 'coordinator' | 'solo';
   /** 'readonly': a worker gets REVIEW_TOOLS instead of LEAN_TOOLS (a reviewer). Omitted: the normal list. */
   toolProfile?: 'readonly';
   /** '5m': a worker gets CLAUDE_CODE_PROMPT_CACHE_TTL=5m. */
@@ -203,6 +208,8 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
     const tools = levers?.worker && levers.toolProfile === 'readonly' ? REVIEW_TOOLS : levers?.orchestrator && levers.orchestratorTools === 'coordinator' ? COORDINATOR_TOOLS : LEAN_TOOLS;
     args.push('--tools', tools, '--exclude-dynamic-system-prompt-sections');
   }
+  // solo (eval control arm): the console is still connected (finish, request...) but the model is not offered spawn and team.
+  if (levers?.orchestrator && !levers.worker && levers.orchestratorTools === 'solo' && config.mcpConfigPath) args.push('--disallowedTools', SOLO_DISALLOWED_TOOLS.join(','));
   if (levers?.worker && levers.maxTurns !== undefined && levers.maxTurns > 0) args.push('--max-turns', String(levers.maxTurns));
   if (config.settingsPath) args.push('--settings', config.settingsPath);
 

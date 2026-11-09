@@ -16,6 +16,7 @@ import { historyFromEvents } from './milestones.js';
 import { aggregate, orchLabel, renderSummary, shortModel, type SummaryMeta } from './report.js';
 import { withWorkerModel } from './plan.js';
 import { scenarioById } from './registry.js';
+import { scoreForControl } from './controls.js';
 import { scorePlainRun } from './plain.js';
 import { scoreRun } from './score.js';
 import { CRITERION_CATEGORY, CRITERION_LABEL, type CriterionId, type MilestoneSnapshot, type OutcomeCheck, type RunData, type RunResult, type RunScore, type UserAction } from './types.js';
@@ -145,8 +146,8 @@ export function rescoreBatch(batchDir: string): RescoreOutput {
       results.push(run);
       continue;
     }
-    const score = run.plain ? scorePlainRun(data) : scoreRun(data);
-    const runMetrics = computeRunMetrics(data, { serverLog, plain: run.plain === true });
+    const score = run.plain ? scorePlainRun(data) : (scoreForControl(run.minimal ? 'minimal' : run.solo ? 'solo' : null, data) ?? scoreRun(data));
+    const runMetrics = computeRunMetrics(data, { serverLog, plain: run.plain === true || run.minimal === true });
     results.push({ ...run, score, runMetrics, rescored: { previousPass: run.score?.pass ?? null, flips: flipsOf(run.score, score) } });
   }
   return { meta: { ...original.meta, rescoredAt: new Date().toISOString(), source: path.basename(batchDir) }, results, skipped };

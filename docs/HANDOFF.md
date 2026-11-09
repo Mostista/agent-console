@@ -1,70 +1,74 @@
-# Handoff (2026-11-09, after cycles 1 and 2 of the improvement loop)
+# Handoff (2026-11-09, end of cycle 3, cycle 4 started and paused)
 
-For the session that picks this up. Read CLAUDE.md first, then this file, then docs/cycle3-plan.md.
+## Mode
 
-## The working mode (set by the user on 2026-11-08)
-
-A continuous loop: research several approaches per goal, build each behind its own setting (the user turns things off in the
-Settings pane, never by being asked), measure on the eval harness mini projects with an Opus 5.5 orchestrator and Sonnet 5.5
-workers, flip the winners to defaults, record the losers with numbers, write the next plan and start it in the same session.
-Plans are executed, not just written. Goals in order: fewer tokens, equal or higher quality, agent structures more reliable
-than Claude Code's own agent teams.
+The standing mode since 2026-11-08: a loop of research many approaches, build each behind a setting, measure on the eval
+harness mini projects, flip winners to defaults, record losers with numbers, write the next plan and start it. Plans are
+docs/efficiency-plan.md (cycle 1), docs/cycle2-plan.md, docs/cycle3-plan.md, docs/cycle4-plan.md; measurements are in
+docs/evals/efficiency.md (cycle 1), docs/evals/cycle2.md and docs/evals/cycle3.md; the cycle-4 research survey is
+docs/next-steps/cycle4-research.md. The user decides nothing by design: every feature is a setting in the Settings pane.
 
 ## Where the code stands
 
-- `master`, local commits after `23f8fdf`: `cea7c4c` (cycle-1 decisions and the cycle-2 plan), `e2d4300` (the cycle-2
-  build), `80cc121` (kind hints, harness browser relaunch, offline recheck), `aefe575` (refusal text), then the wave-4 commit
-  (fixes and default flips, see docs/evals/cycle2.md Decisions). Nothing is pushed.
-- Suites at the cycle-2 build: 22 + 1130 + 14 + 428 + 562 tests; typecheck and build clean. `server/src/agent/process.test.ts`
-  can flake under load (run it alone).
-- Plans: docs/efficiency-plan.md (cycle 1), docs/cycle2-plan.md (cycle 2), docs/cycle3-plan.md (next). Measurements:
-  docs/evals/efficiency.md (cycle 1), docs/evals/cycle2.md (cycle 2). Research: docs/next-steps/cycle2-tokens.md and
-  cycle2-structures.md. docs/looping-plan.md section 7 maps the old T9–T13 onto the cycles.
+Committed on master through `ab380ef` (cycle 3 measurement fixes, cycle-4 plan draft, research survey). After that the
+working tree holds the UNCOMMITTED cycle-4 work of four builders, stopped on the user's request at about 09:40:
 
-## What the console does now (all behind settings)
+- **C1 (finished, verified with two live Haiku runs):** control arms for the harness. `--orchestrator-tools solo` (a new
+  `orchestratorTools` value: the orchestrator is launched with `--disallowedTools` for spawn and team and the line "You have
+  no workers on this run"), `--max-workers N`, `--minimal` (one lean `claude -p` with the scenario prompt, no console; files
+  evals/subagents/controls.ts, minimal-run.ts, controls.test.ts, server/src/agent/control-arms.test.ts, arms solo.json and
+  one-worker.json). It added a `maxWorkers` setting that overlaps S4's `workerCap`.
+- **S4 (finished, tests green at its report):** settings `scalingRules`, `workerCap`, `redFirstCheck`, `doneEvidence`,
+  `repoDigest`, all off by default, with a "Spawn discipline" section in the pane, server/src/console/discipline.ts,
+  outline.ts, scripts/outline.mjs, cycle4-s4.test.ts (44 tests). `spawn` becomes async when redFirstCheck or repoDigest is on.
+- **F2 (stopped mid-way):** was merging `maxWorkers` into `workerCap`, flipping the two cycle-3 defaults (`orchestratorModel`
+  to `claude-sonnet-5-5`, `orchestratorEffort` to `low`, harness `--orchestrator-effort` default to `none`) and giving the
+  minimal arm the lean prefix (`--tools`, `--exclude-dynamic-system-prompt-sections`, effort low). Check what landed: grep for
+  `maxWorkers` (should be gone), the fallbacks in server/src/agent/manager.ts getSettings, web/src/components/GlobalSettings.tsx,
+  web/e2e/settings.ts, evals/subagents/args.ts and controls.ts. Its last message said an evaluator timing test failed under
+  load and the evals suite had not been rerun.
+- **H3 (stopped mid-way):** the hard scenario pack: chain.ts, contract.ts, buried.ts with tests and fixtures are on disk
+  (`refactor-lib` fixture exists; refactor.ts does not yet), scenarios-cycle4.ts and the registry edit may be partial. It
+  was about to run the browser-based smoke runs. Check `npx vitest run --config evals/vitest.config.ts` and the registry
+  (evals/subagents/registry.ts) before trusting any of it.
 
-- Lifecycle: `finish` retires every own worker; `team { retire }`; a parent's `message` to a retired worker revives it;
-  roster reminders; idle-team nudge; stall rule and claim guard (on).
-- Briefs and reports: `spawn` takes goal / owns / given / done / check / items / kind; the structured brief always reaches
-  the worker; workers report under Done / Verified / Files / Open / For siblings; a missing Verified gets one bounce; file
-  claims are checked on disk (typed report on).
-- Gates: the brief's `check` runs when the worker reports (one bounce on red) and `gateCommand` on `finish` (gate=report
-  on; report+finish needs a command). The gate prefers Git Bash's sh; the workspace gets a package.json so Node does not
-  inherit the repo's module type.
-- Ownership: a PreToolUse hook denies writes outside `spawn.owns` (block on). Kinds: review (read-only, PASS/FIX) and tests
-  (owns tests/, its Check command becomes the gate) behind reviewWorkers / testWriter (off). `team { shapes: true }` behind
-  teamShapes (off).
-- Token levers: coordinator tool profile for orchestrators (on), worker cache 5m (on), board-auto (on), text-first checks
-  (on), orchestrator cache TTL (1h), orchestrator effort and advisor (off), brief limit (off), caveman and rtk (off).
+On the stopped tree `npm run typecheck` passes; server 1234/1235 (evaluator.test.ts "timeout: the finish is accepted" fails only under load, passes alone), web 428/428, console-mcp 15/15, evals 655/662: the 7 failures are H3's unfinished `buried` scenario (4 browser tests) and the registry/requirement-count tests that list the half-registered cycle-4 scenarios. Committed as WIP so nothing is lost. Before continuing: run
+`npm test`, finish F2's list by hand or with a new builder, finish H3 (refactor scenario, registry, smoke runs), then commit.
 
-## What was measured (docs/evals/cycle2.md)
+## What cycle 3 found (docs/evals/cycle3.md)
 
-- Quality was at ceiling: every arm passed the app check on `team` and `team-shared` (two "failures" were a harness browser
-  crash, fixed, both apps pass on recheck). So cycle 2 ranks levers by direct effect only.
-- Verified mechanisms: orchestrator TTL 5m moves every write to the cheap bucket (−$0.055/run) but a real pause costs a cold
-  rewrite, so 1h stays; board-auto −1 solo turn/run; text-first halves screenshots; the gate and the hook fire; the claim
-  guard fired once; a reviewer spawns when the schema says what it is.
-- Not shown: brief limit (counts only `task`), effort-low (harness pinned effort), advisor (never called), caveman, rtk.
-- Sonnet orchestrator: about 60% cheaper per run, every app built, 3 of 15 runs called `finish` right after spawning (refused,
-  then clean). This is cycle 3's first question, on scenarios that can fail.
-- Found and fixed in the rounds: with briefSchema off the structured fields were dropped (12 of 24 Opus runs got a thin brief);
-  file claims flagged Bash-written files; every red gate was cmd.exe quoting or the repo's `"type":"module"`.
+72 scored runs plus 22 confirmation runs, every outcome check passed, so decisions rest on direct effects:
 
-## Open items, in order
+- **Sonnet 5.5 as orchestrator** matches Opus on every scenario at -38% (kanban) to -53% (fixit) per run; its one failure
+  mode, `finish` while workers run, happens in 10-15% of runs and `finishWaits` turns it into a one-turn wait. Decided:
+  default `claude-sonnet-5-5`.
+- **Low orchestrator effort** cuts the run by 36-42% on Opus and 18% on Sonnet with every step passing; the low-effort
+  orchestrator checks less (fewer Bash calls, no screenshots). Decided: default `low`. Sonnet + low confirmed on kanban
+  ($0.185), fixit ($0.186), hard bugfix ($0.061), team-shared ($0.174): every check passed; one no-worker finish slip.
+- Kept on: `finishWaits`, `reviewerRuns` (6 of 6 reviewers now run the check; cycle 2: 0 of 3). Kept off: review workers,
+  evaluator, test writer (+18%), advisor prompt (reachable, costs $0.185 a call, never chosen), worker effort, team shapes:
+  none found anything because nothing was left to find.
+- Block A lessons: the first "0 of N" rounds were harness artefacts (disabled spawn kinds still advertised, a 2-bullet
+  minimum on `done`, unstated requirements, an unrecognised sort control). Fixed in code; read the failure text before ranking.
 
-1. Run cycle 3 (docs/cycle3-plan.md): harness scenarios that fail at baseline (`kanban`, `fixit`, `bugfix`), then the
-   Sonnet-orchestrator decision at n≥5, verifiers on `fixit`, shape C on `bugfix`, the three untested levers.
-2. Push `master` once the user wants it on GitHub (private repo `Mostista/agent-console`).
-3. Stale agent worktrees under `.claude/worktrees/agent-*` (see the 2026-11-04 handoff in git history for the safe removal
-   order: junction entries first with `cmd /c rmdir`, then `git worktree remove`, then `git branch -d`).
-4. docs/next-steps/plan.md phases A–D (live "now" line, worktree per worker, needs-you tier, requests with a default, team
-   memory, plan card) are still the UI backlog; cycle 2's plan deliberately built gates and briefs first.
+## What cycle 4 is for (docs/cycle4-plan.md)
 
-## Harness lessons
+1. A scenario pack whose baseline fails sometimes (chain, contract, refactor, buried), or no verifier can be ranked.
+2. Control arms to learn what the console buys over a single agent (solo, one worker, minimal).
+3. Spawn discipline (scaling rules, worker cap) as the direct cost lever; gate hygiene (red-first check, evidence per bullet);
+   repo digest; a failure-mode labeler for a reliability metric at ceiling.
 
-Give parallel invocations their own `EVAL_SERVER_PORT` / `EVAL_WEB_PORT` and expect them to share `/tmp` and any fixed app
-port (cycle 3 H1 gives each run a private scratch dir); run `npm test` alone; the third run of a round used to inherit a dead
-Chrome (fixed: relaunch and retry, `FAIL (harness)` when it still crashes; `npx tsx evals/subagents/recheck.ts <run folder>`
-re-judges a saved app); `--rescore` fills new metrics for old rounds; `--revisit-delay <min>` makes `revisit` wait for real;
-arm files live in evals/arms/ and are typed against Settings; the rtk hook needs `RTK_PATH` for a server that cannot see
-winget's Links folder; per-run USD varies ±20% between identical baselines, so judge levers by their direct effect.
+Measurement from cycle 4 on uses the product defaults (Sonnet, low effort) unless an arm says otherwise. Run chains with
+their own `EVAL_SERVER_PORT`/`EVAL_WEB_PORT` (5039-5054 were used), at most three or four at once (four produced Chrome
+start-up stalls of 2-10 minutes in Bash steps), logs in `.tmp/ab/<arm>.log`, folders under evals/.runs/, offline re-judge with
+`npx tsx evals/subagents/recheck.ts <run folder>`, a digest script pattern in the session scratchpad (`digest.py`: overview
+row, failures, per-run lines, the cost row from tokens.md).
+
+## Harness notes
+
+- A kanban app may sort by a select whose options do not say "due" (named by aria-label), a checkbox, or a button; the check
+  now accepts all three. Other scenarios may hide the same class of false failure: read the failing app before ranking.
+- The claim detector flags temp-folder test scripts as "claimed not written" (3 false positives); `waited` once matched a
+  mid-run progress sentence; the evaluator's USD is missing from tokens.json; the fixit prompt ("review this app with a team")
+  makes every orchestrator spawn its own `reviewer`, so fixit has no no-reviewer baseline.
+- The usage limit on the Max plan stops harness runs mid-way and leaves partial folders; delete them before analysis.

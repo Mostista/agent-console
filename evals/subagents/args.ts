@@ -1,7 +1,7 @@
 /** Command-line parsing for `npm run eval:subagents`. Pure, so it is tested. */
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { MODELS, type EffortLevel, type SpawnModel } from '@console/shared';
+import { MODELS, ORCHESTRATOR_TOOLS, WORKER_CAPS, type EffortLevel, type OrchestratorTools, type SpawnModel } from '@console/shared';
 import { SCENARIOS, scenarioById, scenariosInCategories } from './registry.js';
 import { CATEGORIES, type Category } from './types.js';
 
@@ -55,6 +55,12 @@ export interface EvalArgs {
   settings: Record<string, unknown> | null;
   /** --arm: a free label for this round's configuration, printed in summary.md and the scoreboard. */
   arm: string | null;
+  /** --orchestrator-tools full|coordinator|solo: sets the orchestratorTools setting (merged into `settings`). 'solo' is the control arm with no spawn and team tools. */
+  orchestratorTools: OrchestratorTools | null;
+  /** --max-workers N: sets the workerCap setting (merged into `settings`); `spawn` past N live workers is refused. N is one of 0, 1, 2, 3, 6. */
+  maxWorkers: number | null;
+  /** --minimal: control arm. ONE `claude -p` per run with the scenario prompt, no console; scored on the outcome check alone. */
+  minimal: boolean;
   /** --revisit-delay: minutes the harness really waits, after the orchestrator has finished, before it sends the change request of `revisit` (0 = at once). */
   revisitDelayMin: number;
 }
@@ -71,9 +77,9 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
   --stuck-sec N                      idle-but-unfinished subagents are scored after this long (default 120)
   --max-agents N                     the server's concurrent-agent cap (default 12)
   --orchestrator-effort low|medium|high|xhigh|max|none
-                                     orchestrator effort (default medium, so older rounds stay comparable); none sends no effort, so the
-                                     server's orchestratorEffort setting applies. --effort is the same flag under its old name
-  --effort low|medium|high|xhigh|max orchestrator effort (default medium)
+                                     orchestrator effort (default none: no effort is sent, so the server's orchestratorEffort
+                                     setting applies, product default low; pass medium to match older rounds). --effort is the same flag under its old name
+  --effort low|medium|high|xhigh|max orchestrator effort (default none)
   --plain                            control condition: the same scenarios with a bare claude orchestrator (no console MCP, no protocol note, no chat-question cards);
                                      the simulated user answers questions in chat; scores app-works, finish-soft ("turn ended with the task done"), tokens, time and questions
   --fake                             use the fake CLI: plumbing check only, no live agents, scores are meaningless
@@ -91,6 +97,12 @@ export const USAGE = `Usage: npm run eval:subagents -- [options]
                                      stored in results.json under arm.settings; a non-2xx answer stops the round
   --revisit-delay MIN                scenario revisit: wait this many minutes (fractions allowed, default 0 = at once) after the orchestrator finished before the user
                                      revives it and sends the change request; the wait is logged and does not count against the scenario timeout
+  --orchestrator-tools full|coordinator|solo
+                                     sets the orchestratorTools setting for the round (merged into --settings); solo is a control arm: the orchestrator has no spawn and team
+                                     tools and does the work itself (spawn criteria n/a)
+  --max-workers N                    sets the workerCap setting (${WORKER_CAPS.join(', ')}; 0 = off; merged into --settings): the console refuses a spawn when N workers are live (--max-workers 1 = the one-worker arm)
+  --minimal                          control arm: each run is ONE claude -p process with the scenario prompt in the work dir, no console MCP, bypass permissions, --max-turns 200;
+                                     scored on the outcome check alone (spawn/finish n/a); tokens, USD and wall time as in any run. Not with --plain, --orchestrator-tools or --max-workers
   --arm LABEL                        a free label for this round's configuration (results.json arm.label, summary.md header, scoreboard)
 A round ends with the same token accounting as --tokens (tokens.json, tokens.md in the round folder).
 Ports: EVAL_SERVER_PORT (default 4950), EVAL_WEB_PORT (default 4951). Never 4318 / 5173.`;
@@ -137,6 +149,34 @@ export function parseSettingsJson(v: string | undefined): Record<string, unknown
   return parsed as Record<string, unknown>;
 }
 
+/** --orchestrator-tools: one of the orchestratorTools setting's values. */
+export function parseOrchestratorTools(v: string | undefined): OrchestratorTools | null {
+  if (v === undefined) return null;
+  const t = v.trim().toLowerCase();
+  const found = ORCHESTRATOR_TOOLS.find((x) => x === t);
+  if (!found) throw new Error(`--orchestrator-tools must be one of ${ORCHESTRATOR_TOOLS.join(', ')} (got "${v}")`);
+  return found;
+}
+
+/** --max-workers: one of the workerCap values (0 = off, 1, 2, 3 or 6). */
+export function parseMaxWorkers(v: string | undefined): number | null {
+  if (v === undefined) return null;
+  const n = Number(v);
+  if (v.trim() === '' || !Number.isInteger(n) || !WORKER_CAPS.some((c) => c === n)) throw new Error(`--max-workers must be one of ${WORKER_CAPS.join(', ')} (got "${v}")`);
+  return n;
+}
+
+/** The flags --orchestrator-tools and --max-workers are shorthand for those settings: merged into --settings; a --settings value that disagrees is an error. */
+export function mergeFlagSettings(settings: Record<string, unknown> | null, flags: { orchestratorTools: OrchestratorTools | null; maxWorkers: number | null }): Record<string, unknown> | null {
+  const add: Record<string, unknown> = { ...(flags.orchestratorTools !== null ? { orchestratorTools: flags.orchestratorTools } : {}), ...(flags.maxWorkers !== null ? { workerCap: flags.maxWorkers } : {}) };
+  if (Object.keys(add).length === 0) return settings;
+  for (const [k, v] of Object.entries(add)) if (settings && k in settings && settings[k] !== v) throw new Error(`--settings has ${k}=${JSON.stringify(settings[k])} but the flag says ${JSON.stringify(v)}: give one`);
+  return { ...(settings ?? {}), ...add };
+}
+
+/** True when the round's settings make the orchestrator a solo one (no spawn and team tools): the spawn criteria then do not apply. */
+export const isSoloArm = (settings: Record<string, unknown> | null): boolean => settings?.orchestratorTools === 'solo';
+
 /** --revisit-delay: minutes, 0 to MAX_REVISIT_DELAY_MIN (fractions allowed). */
 export const MAX_REVISIT_DELAY_MIN = 180;
 export function parseRevisitDelay(v: string | undefined): number {
@@ -146,10 +186,10 @@ export function parseRevisitDelay(v: string | undefined): number {
   return n;
 }
 
-/** --orchestrator-effort (alias --effort): a level, or `none` (null: no effort is sent). Default medium. */
+/** --orchestrator-effort (alias --effort): a level, or `none` (null: no effort is sent). Default none (the product's orchestratorEffort setting applies). */
 export function parseOrchestratorEffort(flag: string | undefined, legacy?: string): EffortLevel | null {
   if (flag !== undefined && legacy !== undefined && flag !== legacy) throw new Error('--orchestrator-effort and --effort are the same flag: give one');
-  const v = (flag ?? legacy ?? 'medium').trim().toLowerCase();
+  const v = (flag ?? legacy ?? 'none').trim().toLowerCase();
   if (v === 'none') return null;
   if (!EFFORTS.includes(v)) throw new Error(`--orchestrator-effort must be one of ${EFFORTS.join(', ')} or none (got "${v}")`);
   return v as EffortLevel;
@@ -190,6 +230,9 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
       settings: { type: 'string' },
       arm: { type: 'string' },
       'revisit-delay': { type: 'string' },
+      'orchestrator-tools': { type: 'string' },
+      'max-workers': { type: 'string' },
+      minimal: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
@@ -214,9 +257,24 @@ export function parseEvalArgs(argv: readonly string[], env: NodeJS.ProcessEnv = 
     if (needsConsole.length > 0) throw new Error(`--plain cannot run ${needsConsole.join(', ')}: those scenarios need the console (a second agent to message, or permission prompts it answers)`);
   }
   const effort = parseOrchestratorEffort(values['orchestrator-effort'], values.effort);
+  const orchestratorTools = parseOrchestratorTools(values['orchestrator-tools']);
+  const maxWorkers = parseMaxWorkers(values['max-workers']);
+  const minimal = values.minimal === true;
+  if (minimal) {
+    if (values.plain === true) throw new Error('--minimal and --plain are both no-console controls: give one');
+    if (orchestratorTools !== null || maxWorkers !== null) throw new Error('--minimal has no console, so --orchestrator-tools and --max-workers do not apply');
+    const needsConsole = scenarios.filter((id) => {
+      const s = scenarioById(id);
+      return (s?.peers?.length ?? 0) > 0 || (s?.permissionMode !== undefined && s.permissionMode !== 'bypassPermissions');
+    });
+    if (needsConsole.length > 0) throw new Error(`--minimal cannot run ${needsConsole.join(', ')}: those scenarios need the console (a second agent to message, or permission prompts it answers)`);
+  }
   return {
     workerModel: parseWorkerModel(values['worker-model']),
-    settings: parseSettingsJson(values.settings),
+    settings: mergeFlagSettings(parseSettingsJson(values.settings), { orchestratorTools, maxWorkers }),
+    orchestratorTools,
+    maxWorkers,
+    minimal,
     arm: parseArm(values.arm),
     revisitDelayMin: parseRevisitDelay(values['revisit-delay']),
     orchestrators: [...new Set(csv(values.orchestrator, ['haiku']).map(resolveOrchestrator))],

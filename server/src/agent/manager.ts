@@ -16,6 +16,8 @@ import {
   ORCHESTRATOR_CACHE_TTLS,
   ORCHESTRATOR_MODELS,
   WORKER_EFFORTS,
+  WORKER_CAPS,
+  REPO_DIGEST_MODES,
   ORCHESTRATOR_EFFORTS,
   ORCHESTRATOR_TOOLS,
   OWNERSHIP_MODES,
@@ -71,7 +73,7 @@ import type { SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
 import { externalizeImages, type Outgoing } from './input.js';
-import { advisorModelFor, buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
+import { advisorModelFor, buildAgentSettings, buildLaunch, effectivePermissionMode, SOLO_PROMPT_LINE, type Launch, type LaunchLevers } from './launch.js';
 import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { DeltaBatcher } from './deltas.js';
@@ -300,6 +302,8 @@ export class AgentManager {
   private readonly workerOwns = new Map<string, string[]>();
   /** The `kind` of each worker spawned as a reviewer or test writer (absent: a builder); in memory only, like workerTurnCaps. */
   private readonly workerKinds = new Map<string, SpawnKind>();
+  /** Setting redFirstCheck: what the check of each worker's brief did before the worker started; in memory only. */
+  private readonly startChecks = new Map<string, 'vacuous' | 'broken' | 'red'>();
   /** What the evaluator said about each orchestrator's first `finish` (setting evaluator); in memory, and also in data/agents/<id>/evaluator.json and as a timeline line. */
   private readonly evaluatorResults = new Map<string, EvaluatorOutcome & { at: string }>();
   private rtkMissingLogged = false;
@@ -430,7 +434,7 @@ export class AgentManager {
       tokenTools: this.storedTokenTools(),
       tokenToolsStatus: { rtk: this.opts.rtkPath ? 'ready' : 'missing' },
       orchestratorCacheTtl: ORCHESTRATOR_CACHE_TTLS.find((t) => t === this.store.getSetting('orchestratorCacheTtl')) ?? '1h',
-      orchestratorEffort: ORCHESTRATOR_EFFORTS.find((t) => t === this.store.getSetting('orchestratorEffort')) ?? 'default',
+      orchestratorEffort: ORCHESTRATOR_EFFORTS.find((t) => t === this.store.getSetting('orchestratorEffort')) ?? 'low',
       orchestratorAdvisor: ORCHESTRATOR_ADVISORS.find((t) => t === this.store.getSetting('orchestratorAdvisor')) ?? 'off',
       boardAuto: this.storedFlag('boardAuto'),
       textFirstChecks: this.storedFlag('textFirstChecks'),
@@ -444,12 +448,17 @@ export class AgentManager {
       stallRule: this.storedFlag('stallRule'),
       claimGuard: this.storedFlag('claimGuard'),
       teamShapes: this.storedOff('teamShapes'),
-      orchestratorModel: ORCHESTRATOR_MODELS.find((t) => t === this.store.getSetting('orchestratorModel')) ?? 'claude-opus-5-5',
+      orchestratorModel: ORCHESTRATOR_MODELS.find((t) => t === this.store.getSetting('orchestratorModel')) ?? 'claude-sonnet-5-5',
       finishWaits: this.storedFlag('finishWaits'),
       reviewerRuns: this.storedFlag('reviewerRuns'),
       evaluator: EVALUATOR_MODES.find((t) => t === this.store.getSetting('evaluator')) ?? 'off',
       advisorPrompt: this.storedOff('advisorPrompt'),
       workerEffort: WORKER_EFFORTS.find((t) => t === this.store.getSetting('workerEffort')) ?? 'default',
+      scalingRules: this.storedOff('scalingRules'),
+      workerCap: WORKER_CAPS.find((c) => String(c) === this.store.getSetting('workerCap')) ?? 0,
+      redFirstCheck: this.storedOff('redFirstCheck'),
+      doneEvidence: this.storedOff('doneEvidence'),
+      repoDigest: REPO_DIGEST_MODES.find((t) => t === this.store.getSetting('repoDigest')) ?? 'off',
     };
   }
 
@@ -481,7 +490,7 @@ export class AgentManager {
   }
 
   /** The brief, gate and board switches (ConsoleAgents). */
-  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator'> {
+  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'repoDigest'> {
     const s = this.getSettings();
     return {
       briefSchema: s.briefSchema,
@@ -497,6 +506,10 @@ export class AgentManager {
       finishWaits: s.finishWaits,
       reviewerRuns: s.reviewerRuns,
       evaluator: s.evaluator,
+      workerCap: s.workerCap,
+      redFirstCheck: s.redFirstCheck,
+      doneEvidence: s.doneEvidence,
+      repoDigest: s.repoDigest,
     };
   }
 
@@ -806,6 +819,14 @@ export class AgentManager {
     return out;
   }
 
+  /** ConsoleAgents (setting redFirstCheck): records what the check of the worker's brief did before it started, for the summary and the `team` output. */
+  noteStartCheck(workerId: string, result: 'vacuous' | 'broken' | 'red'): void {
+    const rt = this.runtimes.get(workerId);
+    if (!rt) return;
+    this.startChecks.set(workerId, result);
+    this.emitAgent(rt);
+  }
+
   /** The `team` tool: one entry per worker the agent spawned (retired ones included), in the order they were made. */
   teamOf(parentId: string): TeamEntry[] {
     return [...this.runtimes.values()]
@@ -821,6 +842,7 @@ export class AgentManager {
           tokens: this.totalsOf(rt).tokensUsed,
           seconds: state === 'working' ? Math.max(0, Math.round((this.now() - (start ?? this.now())) / 1000)) : null,
           sinceReport: rt.lastReportAt === null ? null : Math.max(0, Math.round((this.now() - rt.lastReportAt) / 1000)),
+          ...(this.startChecks.has(rt.config.id) ? { startCheck: this.startChecks.get(rt.config.id) } : {}),
         };
       });
   }
@@ -1648,7 +1670,7 @@ export class AgentManager {
       // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
       const terse = this.getSettings().tokenTools.caveman ? this.opts.cavemanPrompt : undefined;
-      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build', this.getSettings().reviewerRuns);
+      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build', this.getSettings().reviewerRuns, this.getSettings().doneEvidence);
     }
     const s = this.getSettings();
     const role = effectiveRolePrompt(rt.config, {
@@ -1658,10 +1680,14 @@ export class AgentManager {
       reviewWorkers: s.reviewWorkers,
       testWriter: s.testWriter,
       advisorPrompt: s.orchestratorAdvisor === 'opus' && s.advisorPrompt,
+      scalingRules: s.scalingRules,
     });
-    if (!this.opts.mcpServer) return role;
+    const solo = s.orchestratorTools === 'solo' && rt.config.role === 'orchestrator' ? `
+
+${SOLO_PROMPT_LINE}` : '';
+    if (!this.opts.mcpServer) return role + solo;
     const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
-    return composePrompt(role, boss?.config.name ?? null);
+    return composePrompt(role, boss?.config.name ?? null) + solo;
   }
 
   /**
@@ -2280,6 +2306,7 @@ ${roster}`;
       // A worker that has delivered a result and is idle again (nothing owed, no turn running).
       reported: worker && rt.reports > 0 && !rt.awaitingResult && !this.isActive(rt) && rt.state !== 'error',
       reports: worker ? rt.reports : 0,
+      ...(this.startChecks.has(rt.config.id) ? { startCheck: this.startChecks.get(rt.config.id) } : {}),
     };
   }
 

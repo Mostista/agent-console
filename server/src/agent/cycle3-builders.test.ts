@@ -16,16 +16,16 @@ describe('orchestratorModel: the default model of a new orchestrator', () => {
     const rt = setup();
     const m = rt.manager;
     const before = m.createAgent({ name: 'old', role: 'orchestrator' });
-    expect(before.config.model).toBe('claude-opus-5-5'); // the setting's default
+    expect(before.config.model).toBe('claude-sonnet-5-5'); // the setting's default
     m.updateSettings({ orchestratorModel: 'claude-sonnet-5-5' });
     expect(m.createAgent({ name: 'new', role: 'orchestrator' }).config.model).toBe('claude-sonnet-5-5');
     m.updateSettings({ orchestratorModel: 'claude-opus-5-5' });
     expect(m.createAgent({ name: 'new2', role: 'orchestrator' }).config.model).toBe('claude-opus-5-5');
     expect(m.createAgent({ name: 'explicit', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.model).toBe('claude-haiku-5-5');
     expect(m.createAgent({ name: 'wk', role: 'worker' }).config.model).toBe('claude-sonnet-5-5');
-    expect(m.getAgent(before.config.id).config.model).toBe('claude-opus-5-5');
+    expect(m.getAgent(before.config.id).config.model).toBe('claude-sonnet-5-5');
     m.updateSettings({ orchestratorModel: 'claude-sonnet-5-5' });
-    expect(m.getAgent(before.config.id).config.model).toBe('claude-opus-5-5');
+    expect(m.getAgent(before.config.id).config.model).toBe('claude-sonnet-5-5');
   });
 });
 

@@ -3,7 +3,7 @@ import { makeRuntime, type TestRuntime } from '../../test/helpers.js';
 import { parseUpdateSettings } from '../validate.js';
 
 const DEFAULTS = {
-  orchestratorModel: 'claude-opus-5-5',
+  orchestratorModel: 'claude-sonnet-5-5',
   finishWaits: true,
   reviewerRuns: true,
   evaluator: 'off',
@@ -59,6 +59,6 @@ describe('cycle 3 settings: manager', () => {
     rt.store.setSetting('orchestratorModel', 'gpt');
     rt.store.setSetting('evaluator', 'x');
     rt.store.setSetting('workerEffort', 'x');
-    expect(rt.manager.getSettings()).toMatchObject({ orchestratorModel: 'claude-opus-5-5', evaluator: 'off', workerEffort: 'default' });
+    expect(rt.manager.getSettings()).toMatchObject({ orchestratorModel: 'claude-sonnet-5-5', evaluator: 'off', workerEffort: 'default' });
   });
 });

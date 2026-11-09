@@ -75,9 +75,9 @@ export type MessagePolicy = 'anyone' | 'team' | 'orchestrator';
 export const MESSAGE_POLICIES: readonly MessagePolicy[] = ['anyone', 'team', 'orchestrator'];
 export const DEFAULT_MESSAGE_POLICY: MessagePolicy = 'anyone';
 
-/** Which tools a top-level orchestrator gets: 'coordinator' is Read, Glob, Grep, Bash only (docs/efficiency-plan.md, decision 6). */
-export type OrchestratorTools = 'full' | 'coordinator';
-export const ORCHESTRATOR_TOOLS: readonly OrchestratorTools[] = ['full', 'coordinator'];
+/** Which tools a top-level orchestrator gets: 'coordinator' is Read, Glob, Grep, Bash only (docs/efficiency-plan.md, decision 6); 'solo' (eval control arm) is the full list without the console's spawn and team tools. */
+export type OrchestratorTools = 'full' | 'coordinator' | 'solo';
+export const ORCHESTRATOR_TOOLS: readonly OrchestratorTools[] = ['full', 'coordinator', 'solo'];
 /** Prompt cache lifetime of spawned workers. */
 export type WorkerCacheTtl = '1h' | '5m';
 export const WORKER_CACHE_TTLS: readonly WorkerCacheTtl[] = ['1h', '5m'];
@@ -99,6 +99,12 @@ export const EVALUATOR_MODES: readonly EvaluatorMode[] = ['off', 'firstFinish'];
 /** `--effort` for workers whose config has none (cycle 3). */
 export type WorkerEffort = 'default' | 'low' | 'medium';
 export const WORKER_EFFORTS: readonly WorkerEffort[] = ['default', 'low', 'medium'];
+/** Cycle 4: hard cap on live workers per orchestrator in the `spawn` handler; 0 is off. */
+export type WorkerCap = 0 | 1 | 2 | 3 | 6;
+export const WORKER_CAPS: readonly WorkerCap[] = [0, 1, 2, 3, 6];
+/** Cycle 4: 'outline' puts a one-screen outline of a seeded work folder into the worker's brief. */
+export type RepoDigestMode = 'off' | 'outline';
+export const REPO_DIGEST_MODES: readonly RepoDigestMode[] = ['off', 'outline'];
 /** briefLimit: 0 is off, otherwise MIN..MAX characters of `spawn.task`. */
 export const BRIEF_LIMIT_MIN = 300;
 export const BRIEF_LIMIT_MAX = 4000;
@@ -181,7 +187,7 @@ export interface Settings {
   claimGuard: boolean;
   /** `team { shapes: true }` returns the three team shapes. Default off. */
   teamShapes: boolean;
-  /** Model for new orchestrators; an agent's own model wins. Default 'claude-opus-5-5'. */
+  /** Model for new orchestrators; an agent's own model wins. Default 'claude-sonnet-5-5'. */
   orchestratorModel: OrchestratorModel;
   /** A finish while own workers are running answers 'waiting' instead of an error. Default on. */
   finishWaits: boolean;
@@ -193,6 +199,16 @@ export interface Settings {
   advisorPrompt: boolean;
   /** `--effort` for workers whose config has none. Default 'default' (none). */
   workerEffort: WorkerEffort;
+  /** Playbook: a short scaling table (do it yourself, one worker, two or three workers). Default off. */
+  scalingRules: boolean;
+  /** Hard cap on an orchestrator's live workers (0, 1, 2, 3 or 6); `spawn` past it starts nobody. 0 is off (default). */
+  workerCap: WorkerCap;
+  /** On `spawn`, the console runs the brief's `check` once before the worker starts and reports a vacuous or broken one. Default off. */
+  redFirstCheck: boolean;
+  /** With the typed report on, a report must show one evidence line per `done` bullet; a miss bounces once. Default off. */
+  doneEvidence: boolean;
+  /** 'outline': a seeded work folder gets a one-screen outline in the worker's brief. Default 'off'. */
+  repoDigest: RepoDigestMode;
   /** Read-only: whether rtk.exe was found at startup. Not accepted by PATCH. */
   tokenToolsStatus?: { rtk: 'ready' | 'missing' };
   /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */

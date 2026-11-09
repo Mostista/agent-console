@@ -55,12 +55,16 @@ export function pickSubagentSprite(all: readonly string[], parentSprite: string,
 export const TYPED_REPORT_ASK =
   'Then end with a report under exactly these headings: Done; Verified (each command, then its result); Files (paths you wrote); Open (what is left); For siblings (what other workers must know, or none). ';
 
+/** Setting doneEvidence (with the typed report): the one sentence that tells the worker how to show each Done-when bullet is met. */
+export const EVIDENCE_ASK =
+  'Also add an "Evidence:" block with one line per Done-when bullet: the bullet or its number, then what you ran or looked at and what you saw. ';
+
 /**
  * The text of the system prompt note of a worker (docs/workers-spec.md, at most 70 words): short and Claude-like. It replaces the
  * console protocol note, because a worker's only console tool is `request` (docs/autonomy-plan.md, T3): the last sentence is the
  * whole guidance for it. `own` is a role prompt the user typed for it (normally empty).
  */
-export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null, typedReport = false, kind: SpawnKind = 'build', reviewerRuns = false): string {
+export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null, typedReport = false, kind: SpawnKind = 'build', reviewerRuns = false, doneEvidence = false): string {
   const boss = parentName ?? 'its parent';
   const note =
     kind === 'review'
@@ -68,7 +72,7 @@ export function subagentPrompt(own: string, parentName: string | null, terseStyl
       : kind === 'tests'
         ? testWriterNote(boss)
         : `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
-          (typedReport ? TYPED_REPORT_ASK : 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ') +
+          (typedReport ? TYPED_REPORT_ASK + (doneEvidence ? EVIDENCE_ASK : '') : 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ') +
           `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task. ` +
           'Ask your parent with `request` only when you cannot proceed.';
   const base = own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
@@ -208,6 +212,8 @@ export interface TeamEntry {
   seconds: number | null;
   /** Seconds since its last report was delivered; null when unknown (never reported, or the server restarted since). */
   sinceReport?: number | null;
+  /** Setting redFirstCheck: what the brief's check did before the worker started (vacuous: passed with no work; broken: could not run; red: failed, as it should). */
+  startCheck?: 'vacuous' | 'broken' | 'red';
 }
 
 /** The most workers the roster line names; the rest are counted as "(+N)". */
@@ -240,7 +246,7 @@ export function formatRoster(entries: readonly TeamEntry[]): string {
 export function formatTeam(entries: readonly TeamEntry[]): string {
   if (entries.length === 0) return 'no workers';
   return entries
-    .map((e) => `${e.name}: ${e.state}, ${e.reports} report${e.reports === 1 ? '' : 's'}, ${formatK(e.tokens)} tokens${e.seconds === null ? '' : `, ${e.seconds}s`}`)
+    .map((e) => `${e.name}: ${e.state}, ${e.reports} report${e.reports === 1 ? '' : 's'}, ${formatK(e.tokens)} tokens${e.seconds === null ? '' : `, ${e.seconds}s`}${e.startCheck ? `, check ${e.startCheck}` : ''}`)
     .join('\n');
 }
 
@@ -296,17 +302,20 @@ export type ReportKey = 'done' | 'verified' | 'files' | 'open' | 'forSiblings';
 export type ReportSections = Record<ReportKey, string | null>;
 
 const REPORT_NAMES: Record<string, ReportKey> = { done: 'done', verified: 'verified', files: 'files', open: 'open', 'for siblings': 'forSiblings' };
-const HEADING = /^\s*(#{1,6}\s*)?(?:[-*]\s+)?(\*\*|__)?(done|verified|files|open|for[ _-]siblings)\b(.*)$/i;
+const HEADING = /^\s*(#{1,6}\s*)?(?:[-*]\s+)?(\*\*|__)?(done|verified|files|open|for[ _-]siblings|evidence)\b(.*)$/i;
+
+/** The headings the scanner knows: the five of a typed report, plus the Evidence block of setting doneEvidence (not part of ReportSections). */
+type ScanKey = ReportKey | 'evidence';
 
 interface FoundSection {
-  key: ReportKey;
+  key: ScanKey;
   start: number;
   end: number;
   content: string;
 }
 
 /** One line as a heading: the key and the text after it on the same line, or null. A bare word at the start of a sentence ("Done building it") is not a heading. */
-function headingOf(line: string): { key: ReportKey; rest: string } | null {
+function headingOf(line: string): { key: ScanKey; rest: string } | null {
   const m = HEADING.exec(line);
   if (!m) return null;
   const hashes = m[1];
@@ -334,12 +343,13 @@ function headingOf(line: string): { key: ReportKey; rest: string } | null {
   closer();
   if (rest.trim() === '') delimited = true;
   if (!delimited) return null;
-  return { key: REPORT_NAMES[name.toLowerCase().replace(/[_-]/g, ' ')]!, rest: rest.trim() };
+  const lower = name.toLowerCase().replace(/[_-]/g, ' ');
+  return { key: lower === 'evidence' ? 'evidence' : REPORT_NAMES[lower]!, rest: rest.trim() };
 }
 
 function scanReport(text: string): { lines: string[]; found: FoundSection[] } {
   const lines = text.split(/\r?\n/);
-  const heads: { key: ReportKey; at: number; rest: string }[] = [];
+  const heads: { key: ScanKey; at: number; rest: string }[] = [];
   lines.forEach((line, i) => {
     const h = headingOf(line);
     if (h) heads.push({ key: h.key, at: i, rest: h.rest });
@@ -354,8 +364,51 @@ function scanReport(text: string): { lines: string[]; found: FoundSection[] } {
 /** The five sections of a typed report. A missing heading is null; a heading with nothing under it is "". The first occurrence of a heading wins. */
 export function parseReport(text: string): ReportSections {
   const out: ReportSections = { done: null, verified: null, files: null, open: null, forSiblings: null };
-  for (const s of scanReport(text).found) if (out[s.key] === null) out[s.key] = s.content;
+  for (const s of scanReport(text).found) if (s.key !== 'evidence' && out[s.key] === null) out[s.key] = s.content;
   return out;
+}
+
+/** The content of the first "Evidence:" block of a report, or null when there is none (setting doneEvidence). */
+export function parseEvidence(text: string): string | null {
+  return scanReport(text).found.find((s) => s.key === 'evidence')?.content ?? null;
+}
+
+const normalize = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const MARKER = /^\s*(?:[-*•]\s*)?(?:\d+\s*[.):\]-]|#\d+|\[\d+\]|(?:bullet|item|done|point)\s*#?\d+\s*[:.)-]?)/i;
+
+/** The lines of an Evidence block as entries: a line that is not indented, or that starts with a bullet or number, begins one; indented lines continue the one before. */
+function evidenceEntries(block: string): string[] {
+  const out: string[] = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (line.trim() === '') continue;
+    const continuation = /^(?:\s{2,}|\t)/.test(line) && !/^\s*(?:[-*•]|\d+\s*[.):])/.test(line);
+    if (continuation && out.length > 0) out[out.length - 1] += ` ${line.trim()}`;
+    else out.push(line.trim());
+  }
+  return out;
+}
+
+/**
+ * Setting doneEvidence: the 1-based numbers of the `done` bullets that have no evidence line. An entry covers a bullet when it starts with
+ * the bullet's number ("2.", "2)", "#2", "bullet 2:") or quotes the start of the bullet's text, and says something more than that:
+ * at least five letters or digits beyond the label (what was run and seen). No Evidence block at all: every bullet is missing.
+ */
+export function missingEvidence(evidence: string | null, bullets: readonly string[]): number[] {
+  const entries = evidence === null ? [] : evidenceEntries(evidence);
+  const missing: number[] = [];
+  bullets.forEach((bullet, i) => {
+    const n = i + 1;
+    const key = normalize(bullet).slice(0, 40).trim();
+    const covered = entries.some((entry) => {
+      const m = MARKER.exec(entry);
+      if (m) return Number(/\d+/.exec(m[0])![0]) === n && normalize(entry.slice(m[0].length)).length >= 5;
+      const flat = normalize(entry);
+      if (key === '' || !flat.includes(key)) return false;
+      return normalize(flat.replace(normalize(bullet), ' ').replace(key, ' ')).length >= 5;
+    });
+    if (!covered) missing.push(n);
+  });
+  return missing;
 }
 
 const NOTHING = /^(none|n\/a|nothing|no|-|—|\.)\.?$/i;

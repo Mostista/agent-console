@@ -265,6 +265,10 @@ export interface SummaryMeta {
   fake: boolean;
   /** A `--plain` batch. */
   plain?: boolean;
+  /** A `--minimal` batch (one claude -p per run, no console). */
+  minimal?: boolean;
+  /** A solo-arm batch (orchestratorTools=solo: no spawn and team tools). */
+  solo?: boolean;
   categories?: string[];
   /** --arm / --settings / --worker-model of the round (arm.ts). */
   arm?: ArmInfo;
@@ -296,6 +300,8 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   if (meta.orchestratorEffort !== undefined && meta.orchestratorEffort !== 'medium') out.push(`- orchestrator effort sent by the harness: ${meta.orchestratorEffort}`);
   if (meta.arm && (meta.arm.label !== null || meta.arm.settings !== null || meta.arm.workerModel !== null)) out.push(`- arm: ${armLine(meta.arm)}`);
   if (meta.plain) out.push('- PLAIN: the orchestrator is a bare claude process (no console MCP, no protocol note, no chat-question cards); the simulated user answers questions in chat. Only app-works, finish-soft (the last turn ended with the task done), tokens, time and questions are scored; every console criterion is n/a.');
+  if (meta.minimal) out.push('- MINIMAL: each run is ONE claude -p process with the scenario prompt (no console MCP, no workers, bypass permissions, --max-turns 200). Only app-works (the outcome check) is scored; every spawn, finish and console criterion is n/a. Tokens, USD and time come from the CLI log.');
+  if (meta.solo) out.push('- SOLO: the orchestrator has no spawn and team tools and does the work itself. The spawn criteria are n/a; the finish and outcome criteria are scored as usual.');
   if (meta.fake) out.push('- FAKE CLI: plumbing check only, the scores mean nothing');
   out.push('', 'Cells are passes / scored runs in which the criterion applied. ALL = every applicable criterion passed (hard: finish-clean fails on any refused finish); ALL soft = the same but a refused finish the agent fixed does not count (finish-soft: the run ended with an accepted, clean finish). guard-caught = runs in which a finish was refused for an open question and the run still ended clean (the guard doing its job; these are the runs finish-clean fails and ALL soft forgives). asks = questions in the inbox, prompts = permission prompts, subs, tokens (orchestrator + subagents) and time are averages. The ALL totals cover the core scenarios; messaging is totalled apart.', '');
   for (const s of sections(rows)) out.push(mdTable(s), '');
@@ -328,7 +334,7 @@ export function renderSummary(results: readonly RunResult[], meta: SummaryMeta):
   for (const r of results) {
     const m = r.score?.metrics;
     const verdict = r.error ? 'ERROR' : r.score?.pass ? 'pass' : isCrashed(r.outcome) ? 'FAIL (harness)' : 'FAIL';
-    const workers = r.workers.map((w) => `${w.name}:${shortModel(w.model)}`).join(', ') || 'none';
+    const workers = r.workers.map((w) => `${w.name}:${shortModel(w.model)}`).join(', ') || (r.minimal ? 'none (minimal: one process)' : r.solo ? 'none (solo)' : 'none');
     const askNote = m?.questionsViaRequest !== undefined ? ` (${m.questionsViaRequest} via request, ${m.questionsAuto ?? 0} auto-card)` : r.plain ? ' in chat' : '';
     out.push(`- ${r.scenario} / ${orchLabel(r.orchestrator, r.plain)} / ${r.run}: ${verdict}${m ? `, ${fmtTokens(m.tokensTotal)} tokens, ${fmtDuration(m.wallMs)}, ${m.turnsTotal} turns, ${m.questions} question(s)${askNote}${r.plain ? '' : `, ${m.prompts} prompt(s)`}` : ''}, workers: ${workers}`);
   }

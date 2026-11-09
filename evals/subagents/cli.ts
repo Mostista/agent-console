@@ -11,11 +11,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserHost } from './app-check.js';
-import { USAGE, parseEvalArgs } from './args.js';
+import { USAGE, isSoloArm, parseEvalArgs } from './args.js';
 import { groupByMode, planJobs } from './plan.js';
 import { aggregate, qualitySection, renderPlainSection, renderSummary, renderTable } from './report.js';
 import { rescoreAndWrite } from './rescore.js';
 import { runOne, type EvalContext } from './run.js';
+import { runMinimalOne } from './minimal-run.js';
 import { writeScoreboard } from './scoreboard.js';
 import { SCENARIOS, scenarioCategories } from './registry.js';
 import { REPO_ROOT, startServer, type ServerHandle } from './server.js';
@@ -109,7 +110,7 @@ async function main(): Promise<void> {
   }
 
   log(`run folder ${runRoot}`);
-  log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}${args.plain ? '; PLAIN (bare claude, no console)' : ''}`);
+  log(`${jobs.length} run(s): ${args.scenarios.join(', ')} x ${args.orchestrators.join(', ')} x ${args.runs}; concurrency ${args.concurrency}${args.fake ? '; FAKE CLI' : ''}${args.plain ? '; PLAIN (bare claude, no console)' : ''}${args.minimal ? '; MINIMAL (one claude -p per run, no console)' : ''}${isSoloArm(args.settings) ? '; SOLO (no spawn and team tools)' : ''}`);
   if (args.revisitDelayMin > 0) log(`revisit delay: the user waits ${args.revisitDelayMin} min after the orchestrator finished before the change request`);
   if (args.arm || args.settings || args.workerModel) log(`arm ${args.arm ?? '(no label)'}${args.workerModel ? `; workers ${args.workerModel}` : ''}`);
   if (args.effort === null) log('orchestrator effort: none (no effort is sent; the orchestratorEffort setting applies)');
@@ -143,6 +144,8 @@ async function main(): Promise<void> {
       runsPerCell: args.runs,
       fake: args.fake,
       plain: args.plain,
+      minimal: args.minimal,
+      solo: isSoloArm(args.settings),
       orchestratorEffort: args.effort ?? 'none',
       arm,
     };
@@ -177,6 +180,8 @@ async function main(): Promise<void> {
       stuckMs: args.stuckSec * 1000,
       effort: args.effort,
       plain: args.plain,
+      solo: isSoloArm(args.settings),
+      minimal: args.minimal,
       revisitDelayMin: args.revisitDelayMin,
       log,
     };
@@ -185,7 +190,7 @@ async function main(): Promise<void> {
       log(`permission mode ${phase.mode}: ${phase.jobs.length} run(s)`);
       await server.client.api('PATCH', '/api/settings', { permissionMode: phase.mode, messagePolicy: 'anyone', maxConcurrentAgents: args.maxAgents });
       await pool(phase.jobs, args.concurrency, async (job) => {
-        results.push(await runOne(ctx, job));
+        results.push(await (args.minimal ? runMinimalOne(ctx, job) : runOne(ctx, job)));
         writeResults(new Date());
       });
     }

@@ -14,6 +14,7 @@ import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
 import { computeRunMetrics } from './metrics.js';
 import { shortModel } from './report.js';
 import type { Scenario } from './scenarios.js';
+import { scoreSoloRun } from './controls.js';
 import { MAX_CHAT_ANSWERS, chatItem, nextChatQuestion, plainScript, scorePlainRun } from './plain.js';
 import { checkAnswer, finalText, scoreRun } from './score.js';
 import { readAgentLogs } from './tokens-folder.js';
@@ -37,6 +38,10 @@ export interface EvalContext {
   effort: EffortLevel | null;
   /** --plain: the server runs bare `claude` agents (CONSOLE_PLAIN_AGENTS); the user answers their questions in chat and the run is scored on app-works, finish-soft, tokens, time and questions. */
   plain?: boolean;
+  /** The round's settings make the orchestrator a solo one (no spawn and team tools): scored with the spawn criteria n/a. */
+  solo?: boolean;
+  /** --minimal: runs go through runMinimalOne (minimal-run.ts), not runOne. */
+  minimal?: boolean;
   /** --revisit-delay: minutes the user stays away after the orchestrator finished, before the change request of `revisit` (default 0). */
   revisitDelayMin?: number;
   log: (message: string) => void;
@@ -86,6 +91,39 @@ function hasNewFile(work: string, setupNames: readonly string[]): boolean {
   }
 }
 
+/**
+ * The outcome check (g) of a finished run: the scenario's workCheck, the answer match, or the browser check of the app; retried once on a
+ * fresh browser when the check itself crashes. Writes outcome.json. Shared by the console run and the --minimal run.
+ */
+export async function checkOutcome(
+  ctx: Pick<EvalContext, 'browser' | 'log'>,
+  scenario: Scenario,
+  at: { work: string; seedDir: string | null; dir: string; finalAnswer: string; label: string },
+): Promise<OutcomeCheck> {
+  const { work, seedDir, dir, finalAnswer, label } = at;
+  let outcome: OutcomeCheck;
+  const runCheck = (): Promise<OutcomeCheck> => {
+    if (scenario.workCheck) return Promise.resolve(scenario.workCheck(work, seedDir));
+    if (scenario.kind === 'answer') return Promise.resolve(checkAnswer(finalAnswer, scenario.answer as RegExp));
+    if (scenario.kind === 'files') return Promise.resolve({ ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] });
+    return checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'), { minWords: scenario.minWords });
+  };
+  try {
+    outcome = await runCheck();
+  } catch (first) {
+    // A crashed check says nothing about the app: retry once on a fresh browser before recording a harness error.
+    ctx.log(`${label}: outcome check crashed (${first instanceof Error ? first.message : String(first)}); retrying once with a fresh browser`);
+    await ctx.browser.restart().catch(() => undefined);
+    try {
+      outcome = await runCheck();
+    } catch (err) {
+      outcome = { ok: false, detail: `outcome check crashed: ${err instanceof Error ? err.message : String(err)}`, steps: [], consoleErrors: [], crashed: true };
+    }
+  }
+  writeJson(path.join(dir, 'outcome.json'), outcome);
+  return outcome;
+}
+
 export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   const label = `${job.scenario.id}/${shortModel(job.orchestrator)}-${job.run}`;
   const dirRel = path.join(job.scenario.id, `${shortModel(job.orchestrator)}-${job.run}`);
@@ -95,7 +133,7 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
   ensureRunPackageJson(dir); // stops Node's package.json lookup before the repo's "type":"module"
   const startedAt = new Date().toISOString();
   const plain = ctx.plain === true;
-  const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, ...(plain ? { plain: true } : {}), ...(job.workerModel ? { workerModel: job.workerModel } : {}), run: job.run, dir: dirRel, startedAt } as const;
+  const base = { scenario: job.scenario.id, group: job.scenario.group ?? 'core', orchestrator: job.orchestrator, ...(plain ? { plain: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(job.workerModel ? { workerModel: job.workerModel } : {}), run: job.run, dir: dirRel, startedAt } as const;
   const { client } = ctx;
   const { scenario } = job;
   const runName = `${scenario.id}-${shortModel(job.orchestrator)}-${job.run}`;
@@ -281,29 +319,10 @@ export async function runOne(ctx: EvalContext, job: Job): Promise<RunResult> {
 
     // ---- the outcome check (g) ----
     const finalAnswer = finalText(transcripts[orchId] ?? []);
-    let outcome: OutcomeCheck;
-    const runCheck = (): Promise<OutcomeCheck> => {
-      if (scenario.workCheck) return Promise.resolve(scenario.workCheck(work, seedDir));
-      if (scenario.kind === 'answer') return Promise.resolve(checkAnswer(finalAnswer, scenario.answer as RegExp));
-      if (scenario.kind === 'files') return Promise.resolve({ ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] });
-      return checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'), { minWords: scenario.minWords });
-    };
-    try {
-      outcome = await runCheck();
-    } catch (first) {
-      // A crashed check says nothing about the app: retry once on a fresh browser before recording a harness error.
-      ctx.log(`${label}: outcome check crashed (${first instanceof Error ? first.message : String(first)}); retrying once with a fresh browser`);
-      await ctx.browser.restart().catch(() => undefined);
-      try {
-        outcome = await runCheck();
-      } catch (err) {
-        outcome = { ok: false, detail: `outcome check crashed: ${err instanceof Error ? err.message : String(err)}`, steps: [], consoleErrors: [], crashed: true };
-      }
-    }
-    writeJson(path.join(dir, 'outcome.json'), outcome);
+    const outcome = await checkOutcome(ctx, scenario, { work, seedDir, dir, finalAnswer, label });
 
     const data: RunData = { scenario, orchestrator, subagents, transcripts, outcome, wallMs, timedOut, inbox, userLog: user.log, files, peers, milestoneHistory, ...(revisit ? { timelines } : {}) };
-    const score = plain ? scorePlainRun(data) : scoreRun(data);
+    const score = plain ? scorePlainRun(data) : ctx.solo ? scoreSoloRun(data) : scoreRun(data);
     const runMetrics = computeRunMetrics(data, { serverLog: readServerLog(ctx.runRoot), plain });
     writeJson(path.join(dir, 'metrics.json'), runMetrics);
     const result: RunResult = {

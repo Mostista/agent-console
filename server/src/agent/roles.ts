@@ -26,6 +26,16 @@ export const TESTS_RULE =
 /** Behind the `advisorPrompt` option (24 words; only with orchestratorAdvisor 'opus'): ask the advisor for the biggest missed risk. */
 export const ADVISOR_RULE = ' Before your plan and again before `finish`, ask your advisor once for the biggest risk you are missing.';
 
+/**
+ * Behind the `scalingRules` option (cycle 4, S2; 55 words): when to do it yourself, when one worker, when two or three. Cycle 3 saw
+ * two Sonnet workers spawned on every task, including sequential ones.
+ */
+export const SCALING_RULE =
+  ' Scaling: do the task yourself when it touches fewer than three disjoint files or its steps depend on each other. ' +
+  'Use one worker when a second pair of hands would read, not write. ' +
+  'Use two or three workers only for disjoint file sets with independent checks. ' +
+  'Never spawn to review what you can run yourself.';
+
 /** Optional playbook lines, all off by default so a caller that passes nothing gets ORCHESTRATOR_PLAYBOOK unchanged. */
 export interface PlaybookOptions {
   textFirstChecks?: boolean;
@@ -34,6 +44,7 @@ export interface PlaybookOptions {
   reviewWorkers?: boolean;
   testWriter?: boolean;
   advisorPrompt?: boolean;
+  scalingRules?: boolean;
 }
 
 export const ORCHESTRATOR_PLAYBOOK =
@@ -82,7 +93,8 @@ export function orchestratorPlaybook(options: PlaybookOptions = {}): string {
     (options.ownership ? OWNERSHIP_RULE : '') +
     (options.testWriter ? TESTS_RULE : '') +
     (options.reviewWorkers ? REVIEW_RULE : '') +
-    (options.advisorPrompt ? ADVISOR_RULE : '')
+    (options.advisorPrompt ? ADVISOR_RULE : '') +
+    (options.scalingRules ? SCALING_RULE : '')
   );
 }
 

@@ -109,4 +109,9 @@ export interface AgentSummary {
   reported?: boolean;
   /** Workers: how many results (`[result from <name>]`) it has delivered so far. Missing: 0. */
   reports?: number;
+  /**
+   * Setting redFirstCheck: what the console found when it ran the worker's brief `check` before the worker started. 'vacuous': it
+   * passed with no work done; 'broken': it could not run; 'red': it failed, as it should. Missing: not run.
+   */
+  startCheck?: 'vacuous' | 'broken' | 'red';
 }

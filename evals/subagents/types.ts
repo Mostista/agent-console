@@ -356,6 +356,10 @@ export interface RunResult {
   orchestrator: string;
   /** True for a `--plain` run: the orchestrator was a bare `claude` process (no console MCP, no protocol note, no chat-question cards). */
   plain?: boolean;
+  /** True for a solo-arm run (setting orchestratorTools=solo): the orchestrator had no spawn and team tools; the spawn criteria are n/a. */
+  solo?: boolean;
+  /** True for a `--minimal` run: one `claude -p` process, no console; scored on the outcome check alone. */
+  minimal?: boolean;
   /** Set when --worker-model was given and applied to this run's scenario. */
   workerModel?: SpawnModel;
   /** 1-based repetition number. */

@@ -27,7 +27,10 @@ import {
   formatRoster,
   formatTeam,
   hasBriefFields,
+  type BriefFields,
+  missingEvidence,
   neutralizeResultText,
+  parseEvidence,
   parseFilesList,
   parseReport,
   parseSpawnFields,
@@ -42,7 +45,9 @@ import {
   type TeamEntry,
 } from '../agent/subagent.js';
 import { evaluatorRefusal, type EvaluatorOutcome } from './evaluator.js';
-import { formatGate, gateFailed, runGate } from './gate.js';
+import { formatGate, gateFailed, runGate, type GateResult } from './gate.js';
+import { classifyStartCheck, evidenceBounce, startCheckNote, workerCapRefusal } from './discipline.js';
+import { OutlineCache, withOutline } from './outline.js';
 import { shapesText } from './shapes.js';
 import { detectChatQuestion } from './chat-question.js';
 import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } from './question.js';
@@ -107,6 +112,8 @@ export interface ConsoleAgents {
   requestFinish?(id: string, input: { outcome: string; decisions: string[] }): void;
   /** Creates a subagent of `parentId` and sends it its task (docs/subagents-spec.md). Throws an ApiError with a short message when it cannot. */
   spawnSubagent?(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number; owns?: string[]; kind?: SpawnKind }): AgentSummary;
+  /** Setting redFirstCheck: records what the check of the worker's brief did before the worker started (shown in its summary and the `team` output). */
+  noteStartCheck?(workerId: string, result: 'vacuous' | 'broken' | 'red'): void;
   /** Names of the agent's workers that are mid-turn (working on the task or a follow-up, or queued for a slot). Idle workers that reported are not listed. */
   runningSubagents?(parentId: string): string[];
   /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
@@ -149,8 +156,24 @@ const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, ro
 
 /** The settings of briefs, reports, gates and the board that this service reads (all off by default). */
 export type QualitySettings = Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit'> &
-  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator'>>;
+  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'repoDigest'>>;
 const QUALITY_OFF: QualitySettings = { briefSchema: false, gate: 'off', gateCommand: '', boardAuto: false, briefLimit: 0 };
+
+/** Setting redFirstCheck: the most time the brief's check may take before the worker starts. */
+const START_CHECK_TIMEOUT_MS = 60_000;
+
+/** What `startWorker` needs from `spawn` (after the brief is parsed and validated). */
+interface SpawnContext {
+  input: { name?: unknown };
+  task: string;
+  fields: { brief: BriefFields; items: string[]; kind: SpawnKind };
+  model: SpawnModel;
+  turns: number | undefined;
+  ownCheck: string | null;
+  reviewCheck: string | null;
+  reviewerRuns: boolean;
+  quality: QualitySettings;
+}
 
 /** The text of the owns-guard hook's block message (hooks/owns-guard-hook.mjs); a failed tool result containing it is a denied write. */
 const DENIED_WRITE_MARK = 'is owned by another worker';
@@ -170,6 +193,12 @@ interface WorkerRecord {
   /** Setting reviewerRuns, kind 'review': the Check command the reviewer was given (its report must show it ran), and the switch itself. */
   reviewCheck?: string | null;
   reviewerRuns?: boolean;
+  /** The brief's `done` bullets (setting doneEvidence: the report must show evidence for each). */
+  done: string[];
+  /** One bounce for missing evidence per report; reset when a report is delivered. */
+  evidenceBounced: boolean;
+  /** True once a report was delivered to the parent: follow-up turns are not held to the first brief's evidence rule. */
+  delivered: boolean;
 }
 
 /** What `finish` still has to do before it can be accepted: run the gate command, or run the evaluator with these. */
@@ -316,6 +345,8 @@ export class ConsoleService {
   private readonly retries = new RetryQueue();
   private readonly nudges: NudgeLog;
   private readonly workers = new Map<string, WorkerRecord>();
+  /** Setting repoDigest: the work folder outline, one run per folder per 30 s. */
+  private readonly outlines = new OutlineCache();
   /** What the orchestrator's turn in progress has changed so far (settings stallRule, claimGuard). */
   private readonly turnNow = new Map<string, TurnChange>();
   /** The summaries of an orchestrator's last two turns. */
@@ -673,7 +704,7 @@ export class ConsoleService {
    * The `spawn` tool: a top-level agent starts a worker on a full brief and goes on (or ends its turn); the worker's report arrives later and it can be sent follow-ups with `message`. Returns the one line the agent sees.
    * The manager does the work (name, config, first message); its short refusals ("6 subagents are already running") come back as text.
    */
-  spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown; maxTurns?: unknown; goal?: unknown; owns?: unknown; given?: unknown; done?: unknown; check?: unknown; items?: unknown; kind?: unknown }): string {
+  spawn(agentId: string, input: { name?: unknown; task?: unknown; model?: unknown; maxTurns?: unknown; goal?: unknown; owns?: unknown; given?: unknown; done?: unknown; check?: unknown; items?: unknown; kind?: unknown }): string | Promise<string> {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: subagents cannot spawn';
     const quality = this.quality();
@@ -707,19 +738,58 @@ export class ConsoleService {
     }
     const cutOff = this.agents.cutoffRefusal?.();
     if (cutOff) return cutOff;
+    const capped = this.capRefusal(agentId, quality);
+    if (capped) return capped;
+    const ctx: SpawnContext = { input, task, fields, model: model as SpawnModel, turns: typeof turns === 'number' ? turns : undefined, ownCheck, reviewCheck, reviewerRuns, quality };
+    // Settings redFirstCheck and repoDigest need a command run before the worker starts, so the reply waits for it (at most 60 s); otherwise the spawn is synchronous.
+    const redFirst = quality.redFirstCheck === true && ownCheck !== null;
+    const digest = quality.repoDigest === 'outline';
+    if (!redFirst && !digest) return this.startWorker(agentId, ctx, null, '');
+    const dir = this.workDir(agentId);
+    return Promise.all([redFirst ? runGate(ownCheck, dir, { timeoutMs: START_CHECK_TIMEOUT_MS }) : null, digest ? this.outlines.get(dir) : '']).then(
+      ([res, outline]) => this.startWorker(agentId, ctx, res, outline),
+      (err: unknown) => `error: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  /** Setting workerCap: the refusal when the caller already has that many live workers (working or reported, not retired or failed). */
+  private capRefusal(agentId: string, quality: QualitySettings): string | null {
+    const cap = quality.workerCap ?? 0;
+    if (cap <= 0) return null;
+    const live = this.agents.teamOf ? this.agents.teamOf(agentId).filter((e) => e.state === 'working' || e.state === 'reported').length : (this.agents.runningSubagents?.(agentId).length ?? 0);
+    return workerCapRefusal(cap, live);
+  }
+
+  /** The second half of `spawn`: the check result (setting redFirstCheck) and the outline (repoDigest) are in; start the worker and build the reply. */
+  private startWorker(agentId: string, ctx: SpawnContext, startRes: GateResult | null, outline: string): string {
+    const { input, fields, quality } = ctx;
+    // The run before the worker started may have taken a while: the cutoff and the cap are checked again.
+    const cutOff = this.agents.cutoffRefusal?.();
+    if (cutOff) return cutOff;
+    const capped = this.capRefusal(agentId, quality);
+    if (capped) return capped;
     try {
-      const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK), model: model as SpawnModel, ...(typeof turns === 'number' ? { maxTurns: turns } : {}), ...(fields.brief.owns ? { owns: fields.brief.owns } : {}), ...(fields.kind !== 'build' ? { kind: fields.kind } : {}) });
-      this.workers.set(sub.config.id, { check: ownCheck, kind: fields.kind, written: new Set(), verifiedBounced: false, gateBounced: false, denied: 0, reviewCheck, reviewerRuns });
-      if (reviewerRuns) {
+      const sub = this.agents.spawnSubagent!(agentId, { name: str(input.name)?.trim() ?? '', task: withOutline(clip(ctx.task, MAX_TASK), outline), model: ctx.model, ...(ctx.turns !== undefined ? { maxTurns: ctx.turns } : {}), ...(fields.brief.owns ? { owns: fields.brief.owns } : {}), ...(fields.kind !== 'build' ? { kind: fields.kind } : {}) });
+      this.workers.set(sub.config.id, { check: ctx.ownCheck, kind: fields.kind, written: new Set(), verifiedBounced: false, gateBounced: false, denied: 0, reviewCheck: ctx.reviewCheck, reviewerRuns: ctx.reviewerRuns, done: fields.brief.done ?? [], evidenceBounced: false, delivered: false });
+      if (ctx.reviewerRuns) {
         try {
           if (this.agents.installCheckHelper?.(agentId) === false) this.log(`could not write the check helper for ${sub.config.name}`);
         } catch (err) {
           this.log(`could not write the check helper for ${sub.config.name}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+      let checkNote = '';
+      if (startRes && ctx.ownCheck) {
+        try {
+          this.agents.noteStartCheck?.(sub.config.id, classifyStartCheck(startRes));
+        } catch (err) {
+          this.log(`could not record the start check of ${sub.config.name}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        checkNote = startCheckNote(sub.config.name, ctx.ownCheck, startRes) ?? '';
+      }
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
       const roster = this.rosterLine(agentId);
-      const notes = [this.assignNote(agentId, sub.config.name, fields.items, quality), briefLimitNote(task.length, quality.briefLimit)].filter((n) => n !== '');
+      const notes = [this.assignNote(agentId, sub.config.name, fields.items, quality), briefLimitNote(ctx.task.length, quality.briefLimit), checkNote].filter((n) => n !== '');
       return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${notes.map((n) => `\n${n}`).join('')}${roster === '' ? '' : `\n${roster}`}`;
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -779,13 +849,25 @@ export class ConsoleService {
     }
     if (!typed && !check && rec.denied === 0 && !adoptNote && !rewritten) return null;
     const sections = typed ? parseReport(text) : null;
-    if (sections && !rec.verifiedBounced && rec.written.size > 0 && verifiedIsEmpty(sections.verified)) {
+    // Setting doneEvidence: an Evidence block that is there stands in for a Verified section that is not.
+    const evidence = typed && quality.doneEvidence === true ? parseEvidence(text) : null;
+    if (sections && !rec.verifiedBounced && rec.written.size > 0 && verifiedIsEmpty(sections.verified) && (evidence === null || evidence.trim() === '')) {
       rec.verifiedBounced = true;
       return { bounce: VERIFIED_BOUNCE };
+    }
+    // Setting doneEvidence: the first report of a build worker must show evidence for every `done` bullet of its brief; one bounce.
+    if (sections && quality.doneEvidence === true && rec.kind === 'build' && rec.done.length > 0 && !rec.delivered && !rec.evidenceBounced) {
+      const missing = missingEvidence(evidence, rec.done);
+      if (missing.length > 0) {
+        rec.evidenceBounced = true;
+        return { bounce: evidenceBounce(missing, rec.done) };
+      }
     }
     const deliver = (gateNote: string | null): ReportReview => {
       rec.verifiedBounced = false;
       rec.gateBounced = false;
+      rec.evidenceBounced = false;
+      rec.delivered = true;
       const denied = rec.denied;
       rec.denied = 0;
       let out = text;

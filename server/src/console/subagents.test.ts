@@ -53,7 +53,7 @@ const argOf = (rt: Rt, id: string, flag: string) => {
 
 /** Spawns and returns the new subagent's id. */
 function spawn(rt: Rt, parent: string, name: string, task: string, model?: string): string {
-  const reply = rt.console.spawn(parent, { name, task, ...(model ? { model } : {}) });
+  const reply = rt.console.spawn(parent, { name, task, ...(model ? { model } : {}) }) as string; // synchronous: the cycle 4 settings that make spawn wait are off
   expect(reply).toMatch(/^Started /);
   return rt.manager.listAgents().find((a) => reply.startsWith(`Started ${a.config.name}.`))!.config.id;
 }

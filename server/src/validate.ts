@@ -14,6 +14,7 @@ import type {
   TokenTools,
   UpdateAgentRequest,
   UpdateSettingsRequest,
+  WorkerCap,
 } from '@console/shared';
 import {
   BRIEF_LIMIT_MAX,
@@ -27,6 +28,8 @@ import {
   ORCHESTRATOR_CACHE_TTLS,
   ORCHESTRATOR_MODELS,
   WORKER_EFFORTS,
+  WORKER_CAPS,
+  REPO_DIGEST_MODES,
   ORCHESTRATOR_EFFORTS,
   ORCHESTRATOR_TOOLS,
   OWNERSHIP_MODES,
@@ -242,7 +245,7 @@ export function parseNotifications(value: unknown): NotificationSettings {
 const TEAM_SETTING_KEYS = ['teamActions', 'autoRevive', 'rosterReminders'] as const;
 
 /** Cycle 2 on/off switches (docs/cycle2-plan.md section 2). */
-const CYCLE2_FLAG_KEYS = ['boardAuto', 'textFirstChecks', 'briefSchema', 'reviewWorkers', 'testWriter', 'stallRule', 'claimGuard', 'teamShapes', 'finishWaits', 'reviewerRuns', 'advisorPrompt'] as const;
+const CYCLE2_FLAG_KEYS = ['boardAuto', 'textFirstChecks', 'briefSchema', 'reviewWorkers', 'testWriter', 'stallRule', 'claimGuard', 'teamShapes', 'finishWaits', 'reviewerRuns', 'advisorPrompt', 'scalingRules', 'redFirstCheck', 'doneEvidence'] as const;
 
 /** tokenTools must name both switches, so a PATCH replaces the whole object. */
 function parseTokenTools(value: unknown): TokenTools {
@@ -254,7 +257,7 @@ function parseTokenTools(value: unknown): TokenTools {
 
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'orchestratorTools', 'workerCacheTtl', 'workerMaxTurns', 'tokenTools', 'orchestratorCacheTtl', 'orchestratorEffort', 'orchestratorAdvisor', 'briefLimit', 'gate', 'gateCommand', 'ownership', 'orchestratorModel', 'evaluator', 'workerEffort', ...CYCLE2_FLAG_KEYS, ...TEAM_SETTING_KEYS]);
+  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'orchestratorTools', 'workerCacheTtl', 'workerMaxTurns', 'tokenTools', 'orchestratorCacheTtl', 'orchestratorEffort', 'orchestratorAdvisor', 'briefLimit', 'gate', 'gateCommand', 'ownership', 'orchestratorModel', 'evaluator', 'workerEffort', 'workerCap', 'repoDigest', ...CYCLE2_FLAG_KEYS, ...TEAM_SETTING_KEYS]);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
   if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
@@ -294,7 +297,13 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   if (b.orchestratorModel !== undefined) out.orchestratorModel = oneOf('orchestratorModel', b.orchestratorModel, ORCHESTRATOR_MODELS);
   if (b.evaluator !== undefined) out.evaluator = oneOf('evaluator', b.evaluator, EVALUATOR_MODES);
   if (b.workerEffort !== undefined) out.workerEffort = oneOf('workerEffort', b.workerEffort, WORKER_EFFORTS);
-  if (b.gate !== undefined) out.gate = oneOf('gate', b.gate, GATE_MODES);
+  if (b.repoDigest !== undefined) out.repoDigest = oneOf('repoDigest', b.repoDigest, REPO_DIGEST_MODES);
+  if (b.workerCap !== undefined) {
+    const n = b.workerCap;
+    if (typeof n !== 'number' || !WORKER_CAPS.some((c) => c === n)) throw badRequest(`workerCap must be one of ${WORKER_CAPS.join(', ')}`);
+    out.workerCap = n as WorkerCap;
+  }
+  if (b.gate !== undefined) out.gate =oneOf('gate', b.gate, GATE_MODES);
   if (b.ownership !== undefined) out.ownership = oneOf('ownership', b.ownership, OWNERSHIP_MODES);
   if (b.gateCommand !== undefined) out.gateCommand = text('gateCommand', b.gateCommand, 0, GATE_COMMAND_MAX);
   if (b.briefLimit !== undefined) {
