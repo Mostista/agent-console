@@ -277,6 +277,18 @@ async function sortByDue(page: Page): Promise<string> {
     await sleep(250);
     return 'select';
   }
+  // A select named "Sort by due date" (aria-label or <label>) whose options say Off / Earliest first / Latest first: three of five
+  // kanban-sonnet-finishwaits runs built exactly that and were failed for it. Pick the first option that is not the off/none one.
+  const named = page.getByRole('combobox', { name: /sort|due/i }).filter({ visible: true });
+  if ((await named.count()) > 0) {
+    const options = await named.first().locator('option').allTextContents();
+    const pick = options.find((o) => /due|date|earliest|soon|asc/i.test(o)) ?? options.find((o) => !/none|off|manual|default|^\s*$/i.test(o));
+    if (pick) {
+      await named.first().selectOption({ label: pick });
+      await sleep(250);
+      return 'named select';
+    }
+  }
   // A checkbox or switch labelled "Sort by due date" (kanban-baseline2 run 3 built one and was failed for it).
   const toggle = page.getByRole('checkbox', { name: /sort|due/i }).filter({ visible: true });
   if ((await toggle.count()) > 0) {
