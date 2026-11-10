@@ -167,6 +167,8 @@ export const buriedInteraction: Interaction = async (page, steps) => {
     const before = await deleteCount(page);
     const bad: [string, string, string][] = [['0', 'Zero amount', 'Food'], ['-5', 'Negative amount', 'Food'], ['5', '', 'Food'], ['5', '   ', 'Food'], ['', 'No amount', 'Food']];
     for (const [a, d, c] of bad) await addEntry(page, a, d, c);
+    // a refused entry may stay in the form: empty the description box, so that only what was added to the list is read
+    await (await form(page)).desc.fill('');
     const t = await content(page);
     const leaked = ['Zero amount', 'Negative amount', 'No amount'].filter((x) => t.includes(x));
     const after = await deleteCount(page);

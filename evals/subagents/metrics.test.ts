@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { InboxItem, TranscriptItem } from '@console/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseEvalArgs } from './args.js';
+import { CHAIN_STEPS } from './chain.js';
 import {
   apiTurnsOf,
   avoidableQuestions,
@@ -163,7 +164,9 @@ describe('C: requirements', () => {
   });
 
   it('the scenarios carry 3-6 requirements that the browser checks can judge', () => {
-    const sources = ['scenarios.ts', 'interactions-apps.ts', 'app-check.ts', 'kanban.ts', 'fixit.ts', 'bugfix.ts'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const sources = ['scenarios.ts', 'interactions-apps.ts', 'app-check.ts', 'kanban.ts', 'fixit.ts', 'bugfix.ts', 'contract.ts', 'refactor.ts', 'buried.ts'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    // chain composes its step names ("... (needs: add)"), so they are not literals in the source: take them from the list the check runs
+    const composed = new Set(CHAIN_STEPS);
     for (const id of ['todo-steps', 'bakery', 'portfolio', 'cafe-late', 'dice', 'tip']) {
       const reqs = scenarioById(id)?.requirements ?? [];
       expect(reqs.length, id).toBeGreaterThanOrEqual(3);
@@ -172,7 +175,7 @@ describe('C: requirements', () => {
     for (const s of SCENARIOS) {
       for (const req of s.requirements ?? []) {
         expect(/^(step:|re:|file:[^:]+:)/.test(req), `${s.id}: ${req}`).toBe(true);
-        if (req.startsWith('step:')) expect(sources.includes(`'${req.slice(5)}'`), `${s.id}: no step called "${req.slice(5)}"`).toBe(true);
+        if (req.startsWith('step:')) expect(sources.includes(`'${req.slice(5)}'`) || composed.has(req.slice(5)), `${s.id}: no step called "${req.slice(5)}"`).toBe(true);
         else expect(() => new RegExp(req.replace(/^(re:|file:[^:]+:)/, ''), 'i'), `${s.id}: ${req}`).not.toThrow();
       }
     }

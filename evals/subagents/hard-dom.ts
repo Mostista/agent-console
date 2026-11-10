@@ -45,7 +45,7 @@ const HELPERS = `(() => {
         return Array.from(el.childNodes).some((n) => n.nodeType === 3 && norm(n.textContent).includes(text));
       });
       for (const leaf of leaves) {
-        let el = leaf.parentElement;
+        let el = leaf;
         while (el && el !== document.body) {
           const b = blob(el);
           if (others.some((o) => b.includes(o))) break;
