@@ -52,6 +52,7 @@ import { shapesText } from './shapes.js';
 import { detectChatQuestion } from './chat-question.js';
 import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } from './question.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
+import { clip } from '../text.js';
 import { Journal } from '../journal.js';
 import type { Store } from '../store.js';
 import { LoopGuard, type GuardVerdict } from './guard.js';
@@ -289,7 +290,6 @@ export const DECIDED_BY_AGENT_NOTE = 'decided by the agent (no answer after 10 m
 /** briefLimit: the soft note on the spawn reply when the brief is longer than the limit (0 is off). Nothing is cut. */
 export const briefLimitNote = (chars: number, limit: number): string => (limit > 0 && chars > limit ? `(brief was ${chars} chars; keep briefs under ${limit})` : '');
 
-const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const shortId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 10);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
 

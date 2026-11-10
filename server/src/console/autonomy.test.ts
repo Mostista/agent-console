@@ -14,7 +14,6 @@ afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((r) => r.cleanup()));
 });
 
-const MIN = 60_000;
 
 /** An orchestrator with two workers that report to it, a free worker and a reviewer; `advance` moves the shared clock. */
 function team() {

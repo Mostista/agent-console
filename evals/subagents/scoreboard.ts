@@ -8,7 +8,7 @@ import path from 'node:path';
 import { armLine, readArm, type ArmInfo } from './arm.js';
 import { loadBatchMetrics } from './rescore.js';
 import { serverErrorLines } from './metrics.js';
-import { METRIC_DEFS, aggregateMetric, columnOf, mdTable, metricColumns, metricSections, shortModel, type MetricDef, type MetricRun, type Section, type TokenFacts } from './report.js';
+import { METRIC_DEFS, aggregateMetric, columnOf, kfmt, mdTable, metricColumns, metricSections, shortModel, type MetricDef, type MetricRun, type Section, type TokenFacts } from './report.js';
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (typeof v === 'object' && v !== null ? (v as Json) : {});
@@ -86,7 +86,6 @@ export function loadTokenRuns(batchDirs: readonly string[]): TokenRun[] {
   return out;
 }
 
-const kfmt = (v: number): string => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
 
 /**
  * Per scenario and orchestrator model, the tokens of one run on average (uncached input / cache write / cache read / output) and the USD,

@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentSummary, InboxItem, TimelineEvent, TranscriptItem } from '@console/shared';
-import { readWorkFiles } from './files.js';
+import { readJson, readWorkFiles, relDir } from './files.js';
 import { DEFAULT_MIN_WORDS, labelWords, reassessRealContent } from './interactions-apps.js';
 import { METRICS_VERSION, computeRunMetrics, type RunMetrics } from './metrics.js';
 import { historyFromEvents } from './milestones.js';
@@ -23,14 +23,6 @@ import { CRITERION_CATEGORY, CRITERION_LABEL, type CriterionId, type MilestoneSn
 
 type Flip = NonNullable<RunResult['rescored']>['flips'][number];
 
-function readJson<T>(file: string): T | null {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
-  } catch {
-    return null;
-  }
-}
-
 function readText(file: string): string {
   try {
     return fs.readFileSync(file, 'utf8');
@@ -38,9 +30,6 @@ function readText(file: string): string {
     return '';
   }
 }
-
-/** The run-folder name -> forward slashes (results.json was written on Windows with backslashes). */
-const relDir = (dir: string): string => dir.replace(/\\/g, '/');
 
 interface StoredTranscript {
   agent: AgentSummary;

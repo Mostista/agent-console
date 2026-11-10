@@ -409,6 +409,8 @@ const sec = (ms: number): string => (ms >= 10_000 ? `${Math.round(ms / 1000)}s` 
 const pct = (v: number): string => `${Math.round(v * 100)}%`;
 const one = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 const kTok = (v: number): string => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
+/** 12345 as "12.3k", a smaller number rounded. */
+export const kfmt = (v: number): string => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
 const millis = (v: number): string => `${Math.round(v)}ms`;
 
 const isSonnet = (r: MetricRun): boolean => shortModel(r.orchestrator) === 'sonnet';

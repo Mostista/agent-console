@@ -129,10 +129,10 @@ makes every orchestrator spawn its own reviewer).
 
 ## 6. How to run and read measurements
 
-One arm (each concurrent invocation needs its own two ports; 5039 to 5054 were used so far):
+One arm (each concurrent invocation needs its own two ports; 5039 to 5054 and 5071 to 5076 were used so far; never 5060 or 5061, fetch() refuses them and the harness now rejects them):
 
 ```bash
-EVAL_SERVER_PORT=5061 EVAL_WEB_PORT=5062 npm run eval:subagents -- --scenarios kanban --orchestrator sonnet --worker-model sonnet --runs 3 --arm my-arm --settings @evals/arms/shapes.json > .tmp/ab/my-arm.log 2>&1
+EVAL_SERVER_PORT=5071 EVAL_WEB_PORT=5072 npm run eval:subagents -- --scenarios kanban --orchestrator sonnet --worker-model sonnet --runs 3 --arm my-arm --settings @evals/arms/shapes.json > .tmp/ab/my-arm.log 2>&1
 ```
 
 - Scenarios: todo, followup, tip, pomodoro, palette, team, revisit, control, team-shared, kanban, fixit, bugfix-easy,

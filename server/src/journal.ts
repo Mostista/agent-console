@@ -1,14 +1,13 @@
 import crypto from 'node:crypto';
 import type { AgentMessageRecord, ServerMessage, TimelineEvent, TimelineKind } from '@console/shared';
 import type { Store } from './store.js';
+import { clip, oneLine } from './text.js';
 
 /** Longest message text kept in the log. */
 const MAX_LOGGED_MESSAGE = 2000;
 /** Longest timeline line. */
 const MAX_TIMELINE_TEXT = 160;
 
-const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 const newId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 
 /**

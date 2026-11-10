@@ -106,6 +106,9 @@ describe('args and plan', () => {
     expect(() => assertIsolated({ dataDir: 'x', port: 4318, webPort: 4951 })).toThrow(/dev port/);
     expect(() => assertIsolated({ dataDir: 'x', port: 4950, webPort: 5173 })).toThrow(/dev port/);
     expect(() => assertIsolated({ dataDir: 'x', port: 4950, webPort: 4950 })).toThrow(/differ/);
+    // 5061 is on fetch()'s bad-port list: the health probe would time out after 60 s with nothing in the server log
+    expect(() => assertIsolated({ dataDir: 'x', port: 5061, webPort: 5062 })).toThrow(/fetch\(\) refuses/);
+    expect(() => assertIsolated({ dataDir: 'x', port: 5071, webPort: 5060 })).toThrow(/fetch\(\) refuses/);
     expect(() => assertIsolated({ dataDir: new URL('../../data', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), port: 4950, webPort: 4951 })).toThrow(/data\//);
     expect(() => assertIsolated({ dataDir: 'evals/.runs/x/data', port: 4950, webPort: 4951 })).not.toThrow();
   });

@@ -1,5 +1,6 @@
 import { neutralizeAgentText, type InboxItem } from '@console/shared';
 import type { TeamEntry } from '../agent/subagent.js';
+import { clip } from '../text.js';
 import type { GuardReason } from './guard.js';
 
 /**
@@ -53,7 +54,6 @@ export class NudgeLog {
 }
 
 const oneLine = (s: string): string => neutralizeAgentText(s).replace(/\s+/g, ' ').trim();
-const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
 /** "still working, 34 tool calls, 10 min": one nudge per worker that has been in its turn for SILENT_WORKER_MS or more. */
 export function silentWorkerNudges(workers: readonly WorkerTurn[], now: number): Nudge[] {

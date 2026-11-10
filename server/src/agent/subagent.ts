@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MAX_RESULT_CHARS, RESULT_PREFIX, neutralizeAgentText } from '@console/shared';
+import { clip, oneLine } from '../text.js';
 
 /**
  * Pure helpers for workers, the spawned subagents (docs/subagents-spec.md, docs/workers-spec.md): names, sprites, the prompt note, and the text of the messages that
@@ -13,9 +14,6 @@ export const MAX_SUBAGENT_NAME = 40;
 export const MAX_REPORT_OUTCOME = 600;
 /** Longest failure reason in "[result from <name>] failed: <reason>". */
 export const MAX_FAILURE_REASON = 200;
-
-const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 const BRACKETS = /[[\]]/g;
 /** Zero-width and bidi control characters. */

@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { TranscriptItem } from '@console/shared';
 import { resolveClaudeExe } from '../../server/src/config.js';
-import { ensureRunPackageJson, readWorkFiles, seedWork, writeSetup } from './files.js';
+import { ensureRunPackageJson, readWorkFiles, seedWork, writeJson, writeSetup } from './files.js';
 import { FIXTURES_DIR } from './fixtures-dir.js';
 import { computeRunMetrics } from './metrics.js';
 import { shortModel } from './report.js';
@@ -17,11 +17,6 @@ import { finalText } from './score.js';
 import { slimCliLog } from './tokens.js';
 import { minimalAgent, minimalArgs, minimalEnv, minimalTranscript, parseMinimalResult, scoreMinimalRun, type StampedLine } from './controls.js';
 import type { RunData, RunResult } from './types.js';
-
-const writeJson = (file: string, data: unknown): void => {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2));
-};
 
 function killTree(pid: number | undefined): void {
   if (pid === undefined) return;

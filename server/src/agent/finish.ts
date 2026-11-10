@@ -1,12 +1,10 @@
 import { activeItems, type Board, type CompletionReport } from '@console/shared';
+import { clip, oneLine } from '../text.js';
 
 /** Pure helpers for finishing an agent and its completion report. Nothing here costs tokens or touches the database. */
 
 /** Longest piece of the agent's last message used in a summary report. */
 export const SUMMARY_LAST_TEXT = 400;
-
-const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 /**
  * "Worked with": the distinct agents it messaged or was messaged by, in the order they first appeared in the log.

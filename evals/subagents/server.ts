@@ -38,10 +38,14 @@ export interface ServerHandle {
   stop(): Promise<void>;
 }
 
-/** Refuses anything that could touch the user's own server or data. */
+/** Ports in our range that fetch() refuses to connect to (the "bad ports" list of the Fetch standard): the health probe could never succeed on one. */
+const FETCH_BLOCKED_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+
+/** Refuses anything that could touch the user's own server or data, and a port the harness itself could not reach. */
 export function assertIsolated(opts: Pick<ServerOptions, 'dataDir' | 'port' | 'webPort'>): void {
   for (const [name, p] of [['server port', opts.port], ['web port', opts.webPort]] as const) {
     if (p === SERVER_PORT || p === WEB_PORT) throw new Error(`${name} ${p} is the user's dev port: pick another (EVAL_SERVER_PORT / EVAL_WEB_PORT)`);
+    if (FETCH_BLOCKED_PORTS.has(p)) throw new Error(`${name} ${p} is a port fetch() refuses to use (5060 and 5061 among them): pick another (EVAL_SERVER_PORT / EVAL_WEB_PORT)`);
     if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error(`${name} ${p} is not a usable port`);
   }
   if (opts.port === opts.webPort) throw new Error('server port and web port must differ');

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanEnv } from '../agent/launch.js';
+import { killTree } from './kill-tree.js';
 
 /**
  * The gate (setting gate; docs/next-steps/cycle2-structures.md row 1): a shell command run by the console itself, so a worker's
@@ -72,16 +73,6 @@ export function shellInvocation(
   return { file: 'sh', args: ['-c', cmd], verbatim: false, shell: 'sh' };
 }
 
-function killTree(pid: number | undefined): void {
-  if (pid === undefined) return;
-  try {
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true }).on('error', () => undefined);
-    else process.kill(-pid, 'SIGKILL');
-  } catch {
-    // already gone
-  }
-}
-
 /**
  * Runs `cmd` in `cwd` through a shell (the command is a command line: pipes, quotes and `&&` must work) with the CLAUDE and
  * ANTHROPIC* variables stripped from the environment. Never rejects.
@@ -109,7 +100,7 @@ export function runGate(cmd: string, cwd: string, options: { timeoutMs?: number 
     }
     const timer = setTimeout(() => {
       timedOut = true;
-      killTree(child.pid);
+      killTree(child.pid, true);
       // The tree is being killed; do not wait for pipes that a grandchild may keep open.
       setTimeout(() => done(null), 500).unref();
     }, timeoutMs);

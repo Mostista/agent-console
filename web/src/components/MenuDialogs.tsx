@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CwdCheckResponse, TalkTarget } from '@console/shared';
 import { deleteAgents, finishAgents, runBatch, startFreshSession } from '../lib/agentActions';
-import { api, ApiRequestError } from '../lib/api';
+import { api } from '../lib/api';
+import { errText } from '../lib/errText';
 import { commonValue } from '../lib/menuDefs';
 import { finishNeedsConfirm } from '../lib/shelfLogic';
 import { useMenu, type DialogState } from '../state/menuStore';
@@ -12,7 +13,6 @@ import { Icon } from './Icon';
 import { Sprite } from './Sprite';
 import { SpritePicker } from './SpritePicker';
 
-const errText = (e: unknown): string => (e instanceof ApiRequestError || e instanceof Error ? e.message : String(e));
 
 interface ShellProps {
   title: string;

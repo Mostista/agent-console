@@ -13,12 +13,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { InboxItem, ResolveInboxRequest } from '@console/shared';
+import { sleep } from './dom.js';
 import { REPO_ROOT, startServer } from './server.js';
 import { SimulatedUser, type UserScript } from './user.js';
 
 const port = Number(process.env.EVAL_SERVER_PORT ?? 4950);
 const webPort = Number(process.env.EVAL_WEB_PORT ?? 4951);
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 const failures: string[] = [];
 const check = (name: string, ok: boolean, detail = ''): void => {

@@ -66,3 +66,21 @@ export function readWorkFiles(dir: string): Record<string, string> {
   walk(dir, '');
   return out;
 }
+
+/** Writes `data` as pretty JSON, creating the folder when needed. */
+export const writeJson = (file: string, data: unknown): void => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(data, null, 2));
+};
+
+/** The parsed JSON of a file, or null when it is missing or not JSON. */
+export function readJson<T>(file: string): T | null {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** A folder path with forward slashes, as the reports print it. */
+export const relDir = (dir: string): string => dir.replace(/\\/g, '/');

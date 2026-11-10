@@ -3,6 +3,7 @@ import { MAX_IMAGES_PER_MESSAGE, type AgentFileEntry, type AgentSummary, type Im
 import { isBusy } from '../../lib/agentView';
 import { resumeOne } from '../../lib/agentActions';
 import { api } from '../../lib/api';
+import { errText } from '../../lib/errText';
 import {
   MAX_FILES_PER_MESSAGE,
   applyMention,
@@ -132,7 +133,6 @@ function readBase64(file: File): Promise<string> {
   });
 }
 
-const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** What the open popup shows: file matches for an `@word`, or the `/` commands. */
 type Popup =

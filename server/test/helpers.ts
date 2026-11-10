@@ -45,7 +45,8 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
     async cleanup() {
       await runtime.manager.shutdown();
       runtime.store.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
+      // a child that was just killed can hold the folder for a moment on Windows (EPERM): retry instead of failing the test
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };
 }

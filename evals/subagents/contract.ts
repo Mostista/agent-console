@@ -18,6 +18,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { sleep } from './dom.js';
 import type { OutcomeCheck } from './types.js';
 
 export const CONTRACT_SEED = 'contract-seed';
@@ -54,8 +55,6 @@ export function freePort(): Promise<number> {
     });
   });
 }
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 interface Json {
   status: number;

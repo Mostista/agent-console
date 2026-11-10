@@ -17,12 +17,6 @@ afterEach(async () => {
 });
 
 const stateOf = (rt: TestRuntime, id: string) => rt.manager.getAgent(id).status.state;
-const modelArg = (rt: TestRuntime, id: string) => {
-  const args = rt.manager.inspect(id).launch!.args;
-  return args[args.indexOf('--model') + 1];
-};
-const transcriptTexts = (rt: TestRuntime, id: string) =>
-  rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' ? [i.text] : []));
 
 describe('AgentManager', () => {
   it('seeds one default orchestrator only when there are no agents', () => {

@@ -8,7 +8,8 @@ import type { AgentSummary, EffortLevel, SpawnModel, TimelineEvent, TranscriptIt
 import { BrowserHost, checkApp } from './app-check.js';
 import { DEFAULT_TIMEOUT_MIN } from './args.js';
 import type { ConsoleClient } from './client.js';
-import { ensureRunPackageJson, readWorkFiles, seedWork, writeSetup } from './files.js';
+import { sleep } from './dom.js';
+import { ensureRunPackageJson, readWorkFiles, seedWork, writeJson, writeSetup } from './files.js';
 import { FIXTURES_DIR } from './fixtures-dir.js';
 import { PhaseTimer, combinePhase, isBusy, runPhase } from './follow.js';
 import { computeRunMetrics } from './metrics.js';
@@ -67,11 +68,6 @@ const SILENT_USER: UserScript = { delaySec: 4, rules: [], messages: [] };
 export const timeoutMsFor = (ctx: Pick<EvalContext, 'timeoutOverrideMs'>, scenario: Pick<Scenario, 'timeoutMin'>): number =>
   ctx.timeoutOverrideMs ?? (scenario.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000;
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const writeJson = (file: string, data: unknown): void => {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2));
-};
 const safeName = (s: string): string => s.replace(/[^a-z0-9._-]+/gi, '_');
 /** The batch's server.log so far (the stability metrics look for error lines in it). */
 const readServerLog = (runRoot: string): string => {

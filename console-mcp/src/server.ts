@@ -46,7 +46,6 @@ export function spawnTool(kinds: readonly SpawnKind[] = []): Tool {
   return { ...full, inputSchema: { ...full.inputSchema, properties } };
 }
 
-const boardStatus = { type: 'string', enum: ['todo', 'doing', 'done', 'blocked', 'dropped'] } as const;
 /** One `update` entry: the item by id, then what changes. Kept flat (no nested `properties`) by listing the keys in the description. */
 const boardUpdate = { type: 'object', description: '{id, status?, owner?: agent name, note?: one line}' } as const;
 

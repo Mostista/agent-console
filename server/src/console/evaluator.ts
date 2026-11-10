@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Board } from '@console/shared';
 import { LEAN_ENV, cleanEnv } from '../agent/launch.js';
+import { clip, oneLine } from '../text.js';
+import { killTree } from './kill-tree.js';
 
 /**
  * The evaluator (setting evaluator = 'firstFinish'; docs/next-steps/cycle2-structures.md row 5, docs/cycle3-plan.md E1): on an
@@ -19,9 +21,6 @@ export const EVALUATOR_MAX_TURNS = 12;
 export const EVALUATOR_TIMEOUT_MS = 120_000;
 /** The most files the prompt lists. */
 export const EVALUATOR_MAX_FILES = 60;
-
-const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 export type EvaluatorVerdict = 'pass' | 'fail' | 'unknown';
 
@@ -204,16 +203,6 @@ export function buildEvaluatorLaunch(options: EvaluatorRunOptions): { file: stri
     '--no-session-persistence',
   ];
   return { file: options.exe, args, env: { ...cleanEnv(options.baseEnv ?? process.env), ...LEAN_ENV }, cwd: options.cwd };
-}
-
-function killTree(pid: number | undefined): void {
-  if (pid === undefined) return;
-  try {
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true }).on('error', () => undefined);
-    else process.kill(pid, 'SIGKILL');
-  } catch {
-    // already gone
-  }
 }
 
 /** The `result` text and cost of `--output-format json` stdout (one object, or an array of events with the result last). */

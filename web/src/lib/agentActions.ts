@@ -3,11 +3,11 @@ import { useMenu } from '../state/menuStore';
 import { GRAPH_TAB, useStore } from '../state/store';
 import { useShelf } from '../state/shelfStore';
 import { api, ApiRequestError } from './api';
+import { errText } from './errText';
 import type { MenuActions } from './menuDefs';
 import { shelfApi } from './shelfApi';
 import { finishNeedsConfirm, finishedAgents, isFinished } from './shelfLogic';
 
-const errText = (e: unknown): string => (e instanceof ApiRequestError || e instanceof Error ? e.message : String(e));
 
 /** How long the status bubble stays after the reply arrived. */
 const POP_MS = 14_000;

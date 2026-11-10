@@ -8,6 +8,7 @@
 import type { Locator, Page } from 'playwright-core';
 import type { Interaction } from './app-check.js';
 import { bodyText, findButton, sleep } from './dom.js';
+import { DELETE, EDIT, TEXT_FIELD, orderIn } from './hard-dom.js';
 
 /** The cards the check types in. B is the one that moves; A has no due date; the sort puts D, C, A in that order. */
 export const KANBAN_CARDS = {
@@ -112,10 +113,7 @@ const KB_HELPERS = `(() => {
 
 const RIGHT = /→|➡|▶|►|›|»|>|\b(right|next|forward)\b|\bmove\b.*\b(doing|done)\b/i;
 const LEFT = /←|⬅|◀|◄|‹|«|<|\b(left|prev|previous|back)\b|\bmove\b.*\b(to ?do|back)\b/i;
-const DELETE = /delete|remove|trash|✕|✖|×|🗑|^\s*x\s*$/i;
-const EDIT = /\bedit\b|✎|✏|rename|pencil/i;
 const EMPTY = /\b(no (cards?|tasks?|items?|entries|notes)|empty|nothing|none|drop (a |cards?|here)|no \w+ yet)\b/i;
-const TEXT_FIELD = 'input:not([type]), input[type=text], input[type=search], textarea';
 const COLUMN_KEYS = ['todo', 'doing', 'done'] as const;
 type ColumnKey = (typeof COLUMN_KEYS)[number];
 
@@ -258,15 +256,6 @@ async function searchFor(page: Page, q: string): Promise<void> {
   const box = await searchBox(page);
   await box.fill(q);
   await sleep(250);
-}
-
-/** Shows the cards of one column in the order the page lists them: titles that are on the page, by position in the column's text. */
-function orderIn(text: string, titles: readonly string[]): string[] {
-  return titles
-    .map((t) => ({ t, i: text.indexOf(t) }))
-    .filter((x) => x.i >= 0)
-    .sort((a, b) => a.i - b.i)
-    .map((x) => x.t);
 }
 
 async function sortByDue(page: Page): Promise<string> {

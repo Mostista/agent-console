@@ -2452,7 +2452,6 @@ const USAGE_CACHE_MS = 30_000;
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** First line of a text, cut to a short length, for timeline lines. */
 /** Last non-empty line of a text (the end of a stderr tail is where the reason is), cut to a short length. */
 function lastLine(text: string): string {
   const lines = text.split('\n').map((l) => l.trim()).filter((l) => l !== '');

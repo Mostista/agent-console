@@ -15,7 +15,8 @@ import type {
   UsageSummary,
 } from '@console/shared';
 import { activityFor, isBusy } from '../lib/agentView';
-import { api, ApiRequestError, LATEST } from '../lib/api';
+import { api, LATEST } from '../lib/api';
+import { errText } from '../lib/errText';
 import { DEFAULT_INBOX_POS, deriveInbox, parseInboxPos, pruneInbox, type InboxPos } from '../lib/inbox';
 import { useMenu } from './menuStore';
 import type { ConnectionState } from '../lib/ws';
@@ -154,7 +155,6 @@ function saveTabs(tabs: string[], active: string): void {
   }
 }
 
-const errText = (e: unknown): string => (e instanceof ApiRequestError || e instanceof Error ? e.message : String(e));
 
 const newId = (): string =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `l${Date.now()}${Math.random().toString(36).slice(2)}`;

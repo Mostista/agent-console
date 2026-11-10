@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentSummary, TranscriptItem } from '@console/shared';
-import { shortModel } from './report.js';
+import { readJson, relDir } from './files.js';
+import { kfmt, shortModel } from './report.js';
 import {
   accountAgent,
   accountFromTranscript,
@@ -34,16 +35,6 @@ interface StoredTranscript {
   agent: AgentSummary;
   items: TranscriptItem[];
 }
-
-function readJson<T>(file: string): T | null {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
-  } catch {
-    return null;
-  }
-}
-
-const relDir = (dir: string): string => dir.replace(/\\/g, '/');
 
 /** The CLI's raw stream-json logs of one agent in a round folder (`data/logs/<agentId>/*.jsonl`), oldest session first, joined. Empty when none. */
 export function readAgentLogs(batchDir: string, agentId: string): string {
@@ -197,7 +188,6 @@ export function totalsByModel(runs: readonly BatchRun[]): SummaryRow[] {
   return [...groups.values()].map((l) => rowOf(l, 'ALL')).sort((a, b) => (a.variant ?? '').localeCompare(b.variant ?? '') || a.model.localeCompare(b.model));
 }
 
-const kfmt = (v: number): string => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v)));
 const pct = (v: number): string => `${(v * 100).toFixed(0)}%`;
 const usd = (v: number): string => `$${v.toFixed(3)}`;
 /** "sonnet" for the default note, "sonnet [r4-sonnet.txt]" for a protocol-note variant. */
