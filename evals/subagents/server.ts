@@ -100,6 +100,9 @@ export function serverEnv(opts: Pick<ServerOptions, 'dataDir' | 'port' | 'webPor
     CONSOLE_WEB_PORT: String(opts.webPort),
     CONSOLE_DATA_DIR: opts.dataDir,
     LOG_LEVEL: base.EVAL_SERVER_LOG_LEVEL ?? 'warn',
+    // An agent that installs its own Playwright must not garbage-collect the browser build the console's check helper uses
+    // (2026-11-10: a `pip install playwright` + `playwright install` in a fixit-live run removed chromium_headless_shell-1248).
+    PLAYWRIGHT_SKIP_BROWSER_GC: '1',
   };
   if (opts.plain) env.CONSOLE_PLAIN_AGENTS = '1';
   else delete env.CONSOLE_PLAIN_AGENTS;

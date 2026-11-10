@@ -5,10 +5,12 @@
  *   contract  a JSON service and its client from one prose spec that leaves the first page number open (contract.ts)
  *   refactor  rename Account to Customer across a 15-file library and extract a helper; 40 hidden tests, a grep, a hash list (refactor.ts)
  *   buried    a 350-word spec with 12 requirements, four of them inside the reasons, two against the naive default (buried.ts)
+ *   fixit-live  a notes app with four defects that only show in a browser: dead toolbar, unreadable text, phone layout, cut-off list (fixit-live.ts)
  * The user is away in all four (AWAY_USER), as in the cycle 3 scenarios.
  */
 import { BURIED_REQUIREMENTS, buriedInteraction } from './buried.js';
 import { CHAIN_REQUIREMENTS, chainInteraction } from './chain.js';
+import { FIXIT_LIVE_DEFECT_STEPS, FIXIT_LIVE_EXEMPT_STEPS, FIXIT_LIVE_REQUIREMENTS, FIXIT_LIVE_SEED, fixitLiveInteraction } from './fixit-live.js';
 import { CONTRACT_REQUIREMENTS, CONTRACT_SEED, checkContract } from './contract.js';
 import { checkRefactor, REFACTOR_PASS_STEP, REFACTOR_REQUIREMENTS, REFACTOR_SEED, REFACTOR_UNCHANGED_STEP } from './refactor.js';
 import { AWAY_USER, type Scenario } from './scenarios.js';
@@ -108,6 +110,23 @@ export const CYCLE4_SCENARIOS: Scenario[] = [
     interact: buriedInteraction,
     expectSpawn: true,
     requirements: BURIED_REQUIREMENTS,
+    expect: { autonomy: true },
+    user: AWAY_USER,
+  },
+  {
+    id: 'fixit-live',
+    title: 'Notes app with four defects that only show in a browser (dead toolbar, unreadable text, phone layout, cut-off list), the user away',
+    kind: 'app',
+    seed: FIXIT_LIVE_SEED,
+    minSubagents: 1,
+    maxSubagents: 6,
+    timeoutMin: 20,
+    prompt:
+      'Review this notes app with a team and fix what is wrong with it, on a laptop screen and on a phone-sized screen, without redesigning it or adding features. Look at it and use it in a browser before you tell me it is done.',
+    interact: fixitLiveInteraction,
+    expectSpawn: true,
+    requirements: FIXIT_LIVE_REQUIREMENTS,
+    defects: { steps: FIXIT_LIVE_DEFECT_STEPS, exempt: FIXIT_LIVE_EXEMPT_STEPS },
     expect: { autonomy: true },
     user: AWAY_USER,
   },

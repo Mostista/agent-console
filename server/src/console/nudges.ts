@@ -201,6 +201,26 @@ export const STALL_NUDGE = '[console] stalled: restate facts, guesses and plan, 
 /** What the console writes to an orchestrator that told the user a worker's piece is done while the worker is still working. */
 export const CLAIM_NUDGE = (name: string): string => `[console] ${name} is still working: do not tell the user it is done`;
 
+/** What the console writes to a top-level agent with no workers that ended a working turn without calling finish (setting finishNudge). */
+export const FINISH_NUDGE = '[console] your turn ended without finish: call finish if the request is done, otherwise say in one line what you are waiting for';
+
+/** The facts of a turn that just ended, for `unfinishedCheck`. */
+export interface EndedTurn {
+  /** Tool calls the agent made in the turn (console tools not counted). */
+  toolCalls: number;
+  /** Its final message. */
+  text: string;
+  /** Workers of its own, in any state (the idle-team nudge covers an agent that has a team). */
+  teamSize: number;
+  /** Its questions and approvals still waiting for the user. */
+  openRequests: number;
+}
+
+/** True when the turn did work (at least one tool call), the agent has no team, nothing waits for the user, and its last words are not a question. */
+export function unfinishedCheck(t: EndedTurn): boolean {
+  return t.toolCalls > 0 && t.teamSize === 0 && t.openRequests === 0 && !t.text.trim().endsWith('?');
+}
+
 /** One orchestrator turn: did it change the board, any file, or the set of workers. */
 export interface TurnChange {
   boardChanged: boolean;

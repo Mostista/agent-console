@@ -32,7 +32,7 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
   // The product defaults of the cycle 2 quality settings are on (docs/evals/cycle2.md); most tests were written for the plain
   // behaviour, so a runtime starts with them off unless the test asks for `productDefaults`. A test can still set any of them itself.
   if (!options.productDefaults) {
-    for (const key of ['boardAuto', 'textFirstChecks', 'briefSchema', 'stallRule', 'claimGuard', 'finishWaits', 'reviewerRuns']) runtime.store.setSetting(key, 'false');
+    for (const key of ['boardAuto', 'textFirstChecks', 'briefSchema', 'stallRule', 'claimGuard', 'finishWaits', 'reviewerRuns', 'finishNudge']) runtime.store.setSetting(key, 'false');
     runtime.store.setSetting('gate', 'off');
     runtime.store.setSetting('ownership', 'off');
   }

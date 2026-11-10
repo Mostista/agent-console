@@ -458,6 +458,7 @@ export class AgentManager {
       workerCap: WORKER_CAPS.find((c) => String(c) === this.store.getSetting('workerCap')) ?? 0,
       redFirstCheck: this.storedOff('redFirstCheck'),
       doneEvidence: this.storedOff('doneEvidence'),
+      finishNudge: this.storedFlag('finishNudge'),
       repoDigest: REPO_DIGEST_MODES.find((t) => t === this.store.getSetting('repoDigest')) ?? 'off',
     };
   }
@@ -490,7 +491,7 @@ export class AgentManager {
   }
 
   /** The brief, gate and board switches (ConsoleAgents). */
-  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'repoDigest'> {
+  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'repoDigest'> {
     const s = this.getSettings();
     return {
       briefSchema: s.briefSchema,
@@ -509,6 +510,7 @@ export class AgentManager {
       workerCap: s.workerCap,
       redFirstCheck: s.redFirstCheck,
       doneEvidence: s.doneEvidence,
+      finishNudge: s.finishNudge,
       repoDigest: s.repoDigest,
     };
   }
@@ -525,7 +527,7 @@ export class AgentManager {
   }
 
   /** An on/off setting that is on until the user switches it off. */
-  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'boardAuto' | 'textFirstChecks' | 'briefSchema' | 'stallRule' | 'claimGuard' | 'finishWaits' | 'reviewerRuns'): boolean {
+  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'boardAuto' | 'textFirstChecks' | 'briefSchema' | 'stallRule' | 'claimGuard' | 'finishWaits' | 'reviewerRuns' | 'finishNudge'): boolean {
     return this.store.getSetting(key) !== 'false';
   }
 

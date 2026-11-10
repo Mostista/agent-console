@@ -10,6 +10,7 @@ import {
   STALL_NUDGE,
   claimCheck,
   stallCheck,
+  unfinishedCheck,
   deliveredNowNote,
   IDLE_TEAM_TEXT,
   formatClock,
@@ -264,5 +265,25 @@ describe('claimCheck', () => {
   });
   it('writes the agreed nudge text', () => {
     expect(CLAIM_NUDGE('ben')).toBe('[console] ben is still working: do not tell the user it is done');
+  });
+});
+
+describe('unfinishedCheck', () => {
+  const base = { toolCalls: 3, text: 'All tests pass.', teamSize: 0, openRequests: 0 };
+  it('is true for a working turn of an agent alone with nothing open', () => {
+    expect(unfinishedCheck(base)).toBe(true);
+  });
+  it('is false when the turn made no tool call', () => {
+    expect(unfinishedCheck({ ...base, toolCalls: 0 })).toBe(false);
+  });
+  it('is false when the agent has a team', () => {
+    expect(unfinishedCheck({ ...base, teamSize: 1 })).toBe(false);
+  });
+  it('is false when a request waits for the user', () => {
+    expect(unfinishedCheck({ ...base, openRequests: 1 })).toBe(false);
+  });
+  it('is false when the last words are a question, also with trailing whitespace', () => {
+    expect(unfinishedCheck({ ...base, text: 'Shall I go on?' })).toBe(false);
+    expect(unfinishedCheck({ ...base, text: 'Shall I go on? \n ' })).toBe(false);
   });
 });

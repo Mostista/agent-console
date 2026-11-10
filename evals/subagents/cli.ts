@@ -97,9 +97,17 @@ async function main(): Promise<void> {
 
   const startedAt = new Date();
   // Two invocations started in the same second must not share a folder (and so a SQLite file: "database is locked").
+  // mkdir is the test: checking first and creating after lets two invocations both see "free" and one of them die with EEXIST.
   let runRoot = path.join(REPO_ROOT, 'evals', '.runs', stamp(startedAt));
-  for (let n = 2; fs.existsSync(runRoot); n++) runRoot = path.join(REPO_ROOT, 'evals', '.runs', `${stamp(startedAt)}-${n}`);
-  fs.mkdirSync(runRoot);
+  for (let n = 2; ; n++) {
+    try {
+      fs.mkdirSync(runRoot);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || n > 50) throw err;
+      runRoot = path.join(REPO_ROOT, 'evals', '.runs', `${stamp(startedAt)}-${n}`);
+    }
+  }
   const log = (m: string): void => console.log(`[eval ${new Date().toLocaleTimeString('en-GB')}] ${m}`);
 
   let variantLabel: string | null = null;

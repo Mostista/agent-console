@@ -60,11 +60,13 @@ import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompt
 import { applyBoard, applyMilestones, assignItems, boardProgress, closeOpenItems, openItems, positionOf, type BoardInput, type BoardResult, type MilestoneInput } from './board.js';
 import {
   CLAIM_NUDGE,
+  FINISH_NUDGE,
   NudgeLog,
   RetryQueue,
   STALL_NUDGE,
   claimCheck,
   stallCheck,
+  unfinishedCheck,
   type TurnChange,
   deliveredNowNote,
   formatClock,
@@ -157,7 +159,7 @@ const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, ro
 
 /** The settings of briefs, reports, gates and the board that this service reads (all off by default). */
 export type QualitySettings = Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit'> &
-  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'repoDigest'>>;
+  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'repoDigest'>>;
 const QUALITY_OFF: QualitySettings = { briefSchema: false, gate: 'off', gateCommand: '', boardAuto: false, briefLimit: 0 };
 
 /** Setting redFirstCheck: the most time the brief's check may take before the worker starts. */
@@ -349,6 +351,10 @@ export class ConsoleService {
   private readonly outlines = new OutlineCache();
   /** What the orchestrator's turn in progress has changed so far (settings stallRule, claimGuard). */
   private readonly turnNow = new Map<string, TurnChange>();
+  /** Tool calls of the turn in progress, per top-level agent (setting finishNudge). */
+  private readonly turnCalls = new Map<string, number>();
+  /** Top-level agents that called `request` in the turn in progress: such a turn waits for the user, even when the answer is already in (setting finishNudge). */
+  private readonly turnAsked = new Set<string>();
   /** The summaries of an orchestrator's last two turns. */
   private readonly turnRing = new Map<string, TurnChange[]>();
   /** The gate command a test writer's report set for an orchestrator's team (setting testWriter), when `gateCommand` is empty. In memory only. */
@@ -447,6 +453,7 @@ export class ConsoleService {
    */
   request(agentId: string, input: { title?: unknown; detail?: unknown; kind?: unknown; options?: unknown }): string {
     const sender = this.mustAgent(agentId);
+    this.turnAsked.add(agentId);
     const title = str(input.title)?.trim();
     if (!title) return 'error: title is required';
     const kinds: readonly RequestKind[] = this.isSubagent(agentId) ? WORKER_REQUEST_KINDS : REQUEST_KINDS;
@@ -625,6 +632,7 @@ export class ConsoleService {
 
   /** ConsoleHooks: a top-level agent made a tool call. A Write or Edit counts as a file change for the stall rule. */
   onAgentToolCall(agentId: string, name: string, input: Record<string, unknown>): void {
+    this.turnCalls.set(agentId, (this.turnCalls.get(agentId) ?? 0) + 1);
     if (writtenPath(name, input)) this.markTurn(agentId, 'filesChanged');
   }
 
@@ -633,12 +641,16 @@ export class ConsoleService {
    * last-two ring. stallRule: two turns that changed no board item, file or worker (a user message or a worker report counts as a change,
    * so waking up on input is not a stall) earn one STALL_NUDGE. claimGuard: a message that calls the work done while a worker is still
    * working earns one CLAIM_NUDGE. Both go through `nudge`, so each is sent at most once per 10 minutes (keys `stall|id` and `claim|id`).
+   * finishNudge: a working turn of an agent with no workers that ends without `finish`, nothing open and no question, earns one FINISH_NUDGE (key `finish|id`).
    */
   onAgentTurnEnd(agentId: string, text: string): void {
     const summary = this.turnNow.get(agentId) ?? { boardChanged: false, filesChanged: false, workersChanged: false };
     this.turnNow.delete(agentId);
+    const toolCalls = this.turnCalls.get(agentId) ?? 0;
+    this.turnCalls.delete(agentId);
+    const asked = this.turnAsked.delete(agentId);
     const quality = this.quality();
-    if (!quality.stallRule && !quality.claimGuard) {
+    if (!quality.stallRule && !quality.claimGuard && quality.finishNudge !== true) {
       this.turnRing.delete(agentId);
       return;
     }
@@ -653,6 +665,10 @@ export class ConsoleService {
     if (quality.claimGuard) {
       const name = claimCheck(text, (this.agents.teamOf?.(agentId) ?? []).map((e) => ({ name: e.name, status: e.state })));
       if (name) this.nudge({ key: `claim|${agentId}`, to: agentId, text: CLAIM_NUDGE(neutralizeResultText(name).replace(/\s+/g, ' ')) });
+    }
+    // A message that asks the user something gets a question card a moment later (chatQuestion, once the agent is idle): that turn is waiting, not unfinished.
+    if (quality.finishNudge === true && !asked && detectChatQuestion(text) === null && unfinishedCheck({ toolCalls, text, teamSize: (this.agents.teamOf?.(agentId) ?? []).length, openRequests: this.openRequests(agentId).length })) {
+      this.nudge({ key: `finish|${agentId}`, to: agentId, text: FINISH_NUDGE });
     }
   }
 

@@ -245,7 +245,7 @@ export function parseNotifications(value: unknown): NotificationSettings {
 const TEAM_SETTING_KEYS = ['teamActions', 'autoRevive', 'rosterReminders'] as const;
 
 /** Cycle 2 on/off switches (docs/cycle2-plan.md section 2). */
-const CYCLE2_FLAG_KEYS = ['boardAuto', 'textFirstChecks', 'briefSchema', 'reviewWorkers', 'testWriter', 'stallRule', 'claimGuard', 'teamShapes', 'finishWaits', 'reviewerRuns', 'advisorPrompt', 'scalingRules', 'redFirstCheck', 'doneEvidence'] as const;
+const CYCLE2_FLAG_KEYS = ['boardAuto', 'textFirstChecks', 'briefSchema', 'reviewWorkers', 'testWriter', 'stallRule', 'claimGuard', 'teamShapes', 'finishWaits', 'reviewerRuns', 'advisorPrompt', 'scalingRules', 'redFirstCheck', 'doneEvidence', 'finishNudge'] as const;
 
 /** tokenTools must name both switches, so a PATCH replaces the whole object. */
 function parseTokenTools(value: unknown): TokenTools {

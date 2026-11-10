@@ -623,6 +623,9 @@ function SpawnDisciplineSection() {
       <Row label="Done evidence" hint="With the typed report on, a worker's first report must show what it ran and saw for each Done-when bullet; a miss bounces once.">
         <Toggle checked={settings?.doneEvidence ?? false} label="Done evidence" disabled={loading} onChange={(next) => void updateSettings({ doneEvidence: next })} />
       </Row>
+      <Row label="Finish nudge" hint="An agent working alone that stops without calling finish gets one reminder.">
+        <Toggle checked={settings?.finishNudge ?? true} label="Finish nudge" disabled={loading} onChange={(next) => void updateSettings({ finishNudge: next })} />
+      </Row>
       <Row label="Repo digest" hint="Outline puts the files, exports and test command of a non-empty work folder into each worker's brief." stack>
         <Segmented full label="Repo digest" value={settings?.repoDigest ?? 'off'} options={REPO_DIGEST_OPTIONS} onChange={(value) => void updateSettings({ repoDigest: value })} />
       </Row>

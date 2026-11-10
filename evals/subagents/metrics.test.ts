@@ -164,7 +164,7 @@ describe('C: requirements', () => {
   });
 
   it('the scenarios carry 3-6 requirements that the browser checks can judge', () => {
-    const sources = ['scenarios.ts', 'interactions-apps.ts', 'app-check.ts', 'kanban.ts', 'fixit.ts', 'bugfix.ts', 'contract.ts', 'refactor.ts', 'buried.ts'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const sources = ['scenarios.ts', 'interactions-apps.ts', 'app-check.ts', 'kanban.ts', 'fixit.ts', 'bugfix.ts', 'contract.ts', 'refactor.ts', 'buried.ts', 'fixit-live.ts'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     // chain composes its step names ("... (needs: add)"), so they are not literals in the source: take them from the list the check runs
     const composed = new Set(CHAIN_STEPS);
     for (const id of ['todo-steps', 'bakery', 'portfolio', 'cafe-late', 'dice', 'tip']) {

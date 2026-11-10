@@ -706,4 +706,15 @@ describe('the spawn route', () => {
     expect((await call(s, { name: 'x', task: 'y' })).json()).toEqual({ text: 'error: subagents cannot spawn' });
     expect((await app.inject({ method: 'POST', url: '/api/console/spawn', headers: { 'x-agent-id': boss, 'x-agent-token': 'wrong' }, payload: {} })).statusCode).toBe(401);
   });
+
+  it('answers with text when the spawn waits for an outline first (setting repoDigest): the route awaits the promise', async () => {
+    const { rt, svc, boss } = setup();
+    rt.manager.updateSettings({ repoDigest: 'outline' });
+    const app = await buildTestApp(rt);
+    apps.push(app);
+    const res = await app.inject({ method: 'POST', url: '/api/console/spawn', headers: { 'x-agent-id': boss, 'x-agent-token': svc.tokenFor(boss) }, payload: { name: 'scout', task: 'hang', model: 'haiku' } });
+    expect(res.statusCode).toBe(200);
+    expect(typeof res.json().text).toBe('string');
+    expect(res.json().text).toMatch(/^Started scout\./);
+  });
 });

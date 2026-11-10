@@ -207,6 +207,8 @@ export interface Settings {
   redFirstCheck: boolean;
   /** With the typed report on, a report must show one evidence line per `done` bullet; a miss bounces once. Default off. */
   doneEvidence: boolean;
+  /** A top-level agent with no workers that ends a working turn without calling `finish`, with nothing running and no question open, gets one console line asking it to finish or say what it waits for. On by default since cycle 4 (docs/evals/cycle4.md: finish called in 5 of 5 runs against 1 of 6). */
+  finishNudge: boolean;
   /** 'outline': a seeded work folder gets a one-screen outline in the worker's brief. Default 'off'. */
   repoDigest: RepoDigestMode;
   /** Read-only: whether rtk.exe was found at startup. Not accepted by PATCH. */
