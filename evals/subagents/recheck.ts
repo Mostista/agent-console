@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserHost, checkApp } from './app-check.js';
+import { checkParts } from './multi.js';
 import { scenarioById } from './registry.js';
 import type { OutcomeCheck } from './types.js';
 
@@ -18,11 +19,13 @@ async function main(): Promise<void> {
   }
   const run = JSON.parse(fs.readFileSync(runJson, 'utf8')) as { scenario: string };
   const scenario = scenarioById(run.scenario);
-  if (!scenario?.interact) throw new Error(`scenario ${run.scenario} has no interaction check`);
+  if (!scenario?.interact && !scenario?.parts) throw new Error(`scenario ${run.scenario} has no interaction check`);
   const host = new BrowserHost();
   let outcome: OutcomeCheck;
   try {
-    outcome = await checkApp(host, path.join(dir, 'work'), scenario.interact, path.join(dir, 'app.recheck.png'), { minWords: scenario.minWords });
+    outcome = scenario.parts
+      ? await checkParts(host, path.join(dir, 'work'), scenario.parts)
+      : await checkApp(host, path.join(dir, 'work'), scenario.interact as NonNullable<typeof scenario.interact>, path.join(dir, 'app.recheck.png'), { minWords: scenario.minWords });
   } finally {
     await host.close();
   }

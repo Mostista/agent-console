@@ -246,6 +246,12 @@ const CLAIM = new RegExp(
   'i',
 );
 
+/**
+ * "I'm still waiting on the logic worker", "waiting for `client` to report": the message itself says that work is outstanding, so a
+ * "Markup is done." next to it is a progress report, not a claim that the request is done (34 false nudges in 130 runs, 2026-11-10).
+ */
+const STILL_WAITING = /\bwaiting (?:on|for)\b/i;
+
 /** The sentences of `text` that claim completion: statements, not questions, not negated or conditional. */
 function claimSentences(text: string): string[] {
   const out: string[] = [];
@@ -266,6 +272,7 @@ function claimSentences(text: string): string[] {
 export function claimCheck(text: string, roster: ReadonlyArray<{ name: string; status: string }>): string | null {
   const working = roster.filter((w) => w.status === 'working');
   if (working.length === 0) return null;
+  if (STILL_WAITING.test(text)) return null;
   const claims = claimSentences(text);
   if (claims.length === 0) return null;
   const lower = claims.join(' ').toLowerCase();

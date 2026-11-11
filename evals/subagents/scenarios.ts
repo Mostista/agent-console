@@ -24,6 +24,8 @@ export interface Scenario extends ScenarioSpec {
   /** 'app': open work/index.html and run `interact`. 'answer': the final answer must match `answer`. 'files': no outcome check (the interaction criteria judge the files). */
   kind: 'app' | 'answer' | 'files';
   interact?: Interaction;
+  /** A scenario made of several apps, each in its own folder of the work folder and judged by its own interaction (multi.ts). When set, `interact` is not used. */
+  parts?: { folder: string; interact: Interaction }[];
   /**
    * The fewest words of visible text the 'has real content' step of a landing page wants (default 60, DEFAULT_MIN_WORDS). Lower it
    * for a scenario that gives the agent so few facts that an honest page, inventing nothing, is short.
@@ -229,7 +231,7 @@ export const followupInteraction: Interaction = async (page, steps, ctx) => {
 
 // ---------- tip calculator ----------
 
-const tipInteraction: Interaction = async (page, steps) => {
+export const tipInteraction: Interaction = async (page, steps) => {
   const descs = await page.evaluate(() => {
     const out: { index: number; tag: string; type: string; desc: string }[] = [];
     let i = 0;
@@ -298,7 +300,7 @@ const tipInteraction: Interaction = async (page, steps) => {
 
 // ---------- pomodoro ----------
 
-const pomodoroInteraction: Interaction = async (page, steps) => {
+export const pomodoroInteraction: Interaction = async (page, steps) => {
   await steps.run('shows 25:00 at the start', async () => {
     const t = await readClock(page);
     if (t === undefined || clockSeconds(t) !== 1500) throw new Error(`expected 25:00, saw ${t ?? 'no time on the page'}`);
@@ -337,7 +339,7 @@ const pomodoroInteraction: Interaction = async (page, steps) => {
 
 // ---------- colour palette generator ----------
 
-const paletteInteraction: Interaction = async (page, steps) => {
+export const paletteInteraction: Interaction = async (page, steps) => {
   let first: string[] = [];
   await steps.run('generate shows 5 hex codes', async () => {
     const gen = await findButton(page, /generate|new|random|shuffle|refresh|create|palette/i);

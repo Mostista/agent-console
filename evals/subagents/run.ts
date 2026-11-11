@@ -20,6 +20,7 @@ import { MAX_CHAT_ANSWERS, chatItem, nextChatQuestion, plainScript, scorePlainRu
 import { checkAnswer, finalText, scoreRun } from './score.js';
 import { readAgentLogs } from './tokens-folder.js';
 import { slimCliLog } from './tokens.js';
+import { checkParts } from './multi.js';
 import type { OutcomeCheck, RunData, RunResult } from './types.js';
 import { REVISIT_MESSAGE, readyToRevisit, revisitWaitLeftMs } from './revisit.js';
 import { SimulatedUser, type RunEvents, type UserScript } from './user.js';
@@ -100,6 +101,7 @@ export async function checkOutcome(
   let outcome: OutcomeCheck;
   const runCheck = (): Promise<OutcomeCheck> => {
     if (scenario.workCheck) return Promise.resolve(scenario.workCheck(work, seedDir));
+    if (scenario.parts) return checkParts(ctx.browser, work, scenario.parts, dir);
     if (scenario.kind === 'answer') return Promise.resolve(checkAnswer(finalAnswer, scenario.answer as RegExp));
     if (scenario.kind === 'files') return Promise.resolve({ ok: true, detail: 'no outcome check for this scenario', steps: [], consoleErrors: [] });
     return checkApp(ctx.browser, work, scenario.interact as NonNullable<Scenario['interact']>, path.join(dir, 'app.png'), { minWords: scenario.minWords });

@@ -18,8 +18,9 @@ Open, in order of value:
 2. **A team that costs less.** Two workers cost about $0.05 each plus the orchestrator's waiting, reading and re-checking. If teams
    are kept for large work, the per-worker overhead is the lever: what the worker is told, what it reports, what the orchestrator
    re-reads.
-3. **Dead defaults.** `gate=report` needs a `check` in the brief and the default orchestrator wrote none in 54 spawns. Other cycle-2
-   defaults may be just as inert under the cycle-3 orchestrator.
+3. **Dead and noisy defaults** (counted with evals/tools/activations.py, docs/evals/cycle4.md): the report gate ran 0 times in
+   130 runs under the cycle-3 defaults (105 times in 229 runs before them), because the orchestrator writes no `check`; the claim
+   guard fired 34 times in 130 runs, and the one read so far was a progress sentence, each nudge costing a turn.
 4. **Noise.** Worker tokens on one scenario spread from 94k to 410k at baseline; a 20% effect seen at n=3 vanished at n=5. Every
    cost verdict from here on needs a side-by-side baseline and n>=5.
 
@@ -49,9 +50,10 @@ Kill criteria: an arm that loses a step in any run is out; a cost effect under 1
 
 - **M1** the `multi-N` family (section 2): `evals/subagents/multi.ts`, its test on fixtures put together from the existing good
   fixtures, the `parts` branch in `checkOutcome`, registration.
-- **A1** activation counter: `evals/tools/activations.py`, counting per run folder how often each console mechanism fired (gate runs,
-  ownership refusals, board auto-updates, stall and claim nudges, finish waits, finish nudges, typed-report bounces) from the stored
-  transcripts and ws-events. Run it over the cycle-3 and cycle-4 folders before block C spends a token.
+- **A1** done on 2026-11-10: `evals/tools/activations.py` (counts in docs/evals/cycle4.md). Follow-ups for builders, each behind a
+  setting: a playbook line that makes the orchestrator put a `check` in every build brief (`briefCheck`), against a gate that falls
+  back to a default command; a stricter claim detector that ignores a sentence naming a worker that is still working as the subject
+  of "is now" / "is still" (read 10 of the 34 nudged sentences first and fix what they show).
 - **U1** only after block A: if the crossover is above everyday task sizes, log the "what a team costs" hint as a design question
   in docs/DESIGN-QUESTIONS.md with the numbers; build nothing in the UI before the mockup covers it.
 

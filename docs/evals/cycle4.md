@@ -195,6 +195,29 @@ saw no open question, and the nudge was delivered after the agent had finished (
 after it: no nudge for a turn in which the agent called `request`, and none when the final message asks the user something that
 becomes a question card (`detectChatQuestion`). The guards are tested but not re-measured live.
 
+## Which console mechanisms fire (counted after the close, no new runs)
+
+`python evals/tools/activations.py <run folders>` counts the marker text of each mechanism in the stored transcripts.
+
+| mechanism | today, 130 runs, 206 spawn calls (Sonnet low-effort orchestrator; 12 of the runs Opus) | cycles 2-3 folders of 8-9 Nov, 229 runs, 415 spawn calls |
+|---|---|---|
+| report gate ran (`gate=report`) | 0 | 105 |
+| gate bounce | 0 | 10 |
+| typed-report bounce (no Verified section) | 1 | 8 |
+| claim nudge (`claimGuard`) | 34 | 42 |
+| finish answered "waiting" (`finishWaits`) | 11 | 4 |
+| ownership refusal (`ownership=block`) | 5 | 3 |
+| stall nudge | 1 | 4 |
+| idle-team nudge | 0 | 2 |
+| finish nudge (new) | 8 | - |
+
+Two things follow. The report gate is dead under the cycle-3 defaults: it runs the `check` of a brief, and the low-effort Sonnet
+orchestrator writes none (block D), so a default that ran in about half of the earlier runs now never runs. Nothing failed because of
+it today, since every scenario passes without it; it is the first thing to settle in cycle 5 (make the playbook ask for a check line,
+or let the gate fall back to a default command, or drop it). And the claim guard is now the most active mechanism, one nudge in
+every four runs, each costing the orchestrator a turn; the one read so far ("Markup is done. The logic worker is now writing
+app.js.") was a progress report, not a claim that the work was done.
+
 ## Decisions
 
 | setting | verdict | default | deciding numbers | rule |

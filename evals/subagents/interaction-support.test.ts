@@ -130,8 +130,8 @@ describe('categories', () => {
     expect(parseEvalArgs(['--categories', 'approvals,permissions'], {}).scenarios).toEqual(['veto', 'overwrite-ok', 'perm-default']);
     expect(parseEvalArgs(['--categories', 'messaging'], {}).scenarios).toEqual(['msg-peer']);
     expect(parseEvalArgs(['--categories', 'requests', '--scenarios', 'bakery,veto'], {}).scenarios).toEqual(['bakery']);
-    expect(parseEvalArgs(['--categories', 'spawn'], {}).scenarios).toEqual(['todo', 'followup', 'tip', 'pomodoro', 'palette', 'team', 'team-shared', 'revisit', 'control', 'perm-plan', 'kanban', 'fixit', 'chain', 'contract', 'buried', 'fixit-live']);
-    expect(parseEvalArgs(['--categories', 'autonomy'], {}).scenarios).toEqual(['team', 'team-shared', 'kanban', 'fixit', 'bugfix-easy', 'bugfix', 'chain', 'contract', 'refactor', 'buried', 'fixit-live']);
+    expect(parseEvalArgs(['--categories', 'spawn'], {}).scenarios).toEqual(['todo', 'followup', 'tip', 'pomodoro', 'palette', 'team', 'team-shared', 'revisit', 'control', 'perm-plan', 'kanban', 'fixit', 'chain', 'contract', 'buried', 'fixit-live', 'multi-2-team', 'multi-4-team', 'multi-8-team']);
+    expect(parseEvalArgs(['--categories', 'autonomy'], {}).scenarios).toEqual(['team', 'team-shared', 'kanban', 'fixit', 'bugfix-easy', 'bugfix', 'chain', 'contract', 'refactor', 'buried', 'fixit-live', 'multi-2', 'multi-2-team', 'multi-4', 'multi-4-team', 'multi-8', 'multi-8-team']);
     expect(parseEvalArgs(['--categories', 'revisit'], {}).scenarios).toEqual(['revisit']);
     expect(parseEvalArgs(['--categories', 'requests'], {}).categories).toEqual(['requests']);
     expect(() => parseEvalArgs(['--categories', 'nope'], {})).toThrow(/unknown category/);

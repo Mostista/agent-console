@@ -244,6 +244,14 @@ describe('claimCheck', () => {
     expect(claimCheck('The app is done.', [{ name: 'ana', status: 'reported' }, { name: 'ben', status: 'retired' }])).toBeNull();
     expect(claimCheck('The app is done.', [])).toBeNull();
   });
+  it('is null when the message says it is still waiting for a worker (a progress report, taken from real runs)', () => {
+    expect(claimCheck('Markup is done. I\'m still waiting on the logic worker.', roster)).toBeNull();
+    expect(claimCheck('The HTML and CSS are done. I\'m waiting on logic-2\'s `app.js`.', roster)).toBeNull();
+    expect(claimCheck('`markup` is finished and retired. I\'m still waiting on `logic` to report on app.js.', roster)).toBeNull();
+    expect(claimCheck('The markup worker is done and retired. I\'m waiting for `logic` to finish `app.js`.', roster)).toBeNull();
+    // without the waiting sentence the same claim still earns the nudge
+    expect(claimCheck('Markup is done. The app is ready.', roster)).toBe('ben');
+  });
   it('is null for a question', () => {
     expect(claimCheck('Is it done?', roster)).toBeNull();
     expect(claimCheck('Are you done? Is ben finished?', roster)).toBeNull();
