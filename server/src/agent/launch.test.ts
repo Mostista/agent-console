@@ -304,6 +304,31 @@ describe('owns-guard hook (setting ownership)', () => {
   });
 });
 
+describe('long-bash hook (setting longBashFix)', () => {
+  const read = 'C:\\h\\read-guard-hook.mjs';
+  const longBashHook = { script: 'C:\\h\\long-bash-hook.mjs', dir: 'C:\\data\\agents\\a1\\bash' };
+  type Pre = { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }> } };
+
+  it('adds a PreToolUse Bash entry after the read guard, rtk and the owns guard, with forward slashes', () => {
+    const s = buildAgentSettings({ mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, rtkPath: 'C:\\rtk\\rtk.exe', ownsGuardHook: read, longBashHook }) as Pre;
+    expect(s.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', 'Bash', OWNS_GUARD_MATCHER, 'Bash']);
+    expect(s.hooks.PreToolUse[3]).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "C:/h/long-bash-hook.mjs" "C:/data/agents/a1/bash"' }] });
+    const lean = buildAgentSettings({ mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, longBashHook }) as Pre;
+    expect(lean.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', 'Bash']);
+    const off = buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, longBashHook }) as Pre;
+    expect(off.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Bash']);
+  });
+
+  it('without it the settings are exactly what they were', () => {
+    for (const mode of ['off', 'lean', 'ultra'] as const) {
+      const input = { mode, model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, rtkPath: 'C:/rtk.exe', ownsGuardHook: read };
+      expect(buildAgentSettings({ ...input, longBashHook: null }), mode).toEqual(buildAgentSettings(input));
+      expect(JSON.stringify(buildAgentSettings(input)), mode).not.toContain('long-bash-hook');
+    }
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, longBashHook: null })).toBeNull();
+  });
+});
+
 describe('cycle 2 orchestrator levers', () => {
   const lean: LaunchConfig = { ...base, mode: 'lean', effort: null };
   const effortOf = (args: string[]): string | undefined => (args.includes('--effort') ? args[args.indexOf('--effort') + 1] : undefined);

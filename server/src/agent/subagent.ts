@@ -57,12 +57,36 @@ export const TYPED_REPORT_ASK =
 export const EVIDENCE_ASK =
   'Also add an "Evidence:" block with one line per Done-when bullet: the bullet or its number, then what you ran or looked at and what you saw. ';
 
+/** The cycle-5 worker prompt switches (settings workerWriteHint, workerCheckHint, briefReports); all off gives the prompt of cycle 4. */
+export interface WorkerPromptOptions {
+  writeHint?: boolean;
+  checkHint?: boolean;
+  briefReports?: boolean;
+}
+
+/** Setting workerWriteHint (build workers): files go through Write/Edit, never a Bash heredoc (12 of 23 cycle-4 workers lost a long heredoc and wrote the file again). */
+export const WRITE_HINT =
+  'Create and change files with the Write and Edit tools, one file per call; never write a file through a Bash heredoc, echo or cat, because a long command fails and the file has to be written again. ';
+
+/** Setting briefReports (with the typed report): three short headings instead of the five of TYPED_REPORT_ASK; parseReport reads both. */
+export const BRIEF_REPORT_ASK =
+  'Then end with a short report under exactly these headings, one to three lines each: Done; Verified (each command, then its result); Open (what is left, or none). ';
+
 /**
  * The text of the system prompt note of a worker (docs/workers-spec.md, at most 70 words): short and Claude-like. It replaces the
  * console protocol note, because a worker's only console tool is `request` (docs/autonomy-plan.md, T3): the last sentence is the
  * whole guidance for it. `own` is a role prompt the user typed for it (normally empty).
  */
-export function subagentPrompt(own: string, parentName: string | null, terseStyle?: string | null, typedReport = false, kind: SpawnKind = 'build', reviewerRuns = false, doneEvidence = false): string {
+export function subagentPrompt(
+  own: string,
+  parentName: string | null,
+  terseStyle?: string | null,
+  typedReport = false,
+  kind: SpawnKind = 'build',
+  reviewerRuns = false,
+  doneEvidence = false,
+  options: WorkerPromptOptions = {},
+): string {
   const boss = parentName ?? 'its parent';
   const note =
     kind === 'review'
@@ -70,7 +94,9 @@ export function subagentPrompt(own: string, parentName: string | null, terseStyl
       : kind === 'tests'
         ? testWriterNote(boss)
         : `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
-          (typedReport ? TYPED_REPORT_ASK + (doneEvidence ? EVIDENCE_ASK : '') : 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ') +
+          (options.writeHint ? WRITE_HINT : '') +
+          (options.checkHint ? CHECK_HINT : '') +
+          (typedReport ? (options.briefReports ? BRIEF_REPORT_ASK : TYPED_REPORT_ASK) + (doneEvidence ? EVIDENCE_ASK : '') : 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ') +
           `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task. ` +
           'Ask your parent with `request` only when you cannot proceed.';
   const base = own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
@@ -85,6 +111,13 @@ export const REVIEWER_RUNS_ASK = 'Run `node console-check.mjs index.html` (a hea
 /** The helper the server writes into the work folder for reviewers (setting reviewerRuns); its first line carries this marker so the server only overwrites its own copy. */
 export const CHECK_HELPER_NAME = 'console-check.mjs';
 export const CHECK_HELPER_MARKER = '// console-check.mjs: agent console helper';
+
+/** Setting workerCheckHint (build workers): the same helper command reviewers get (REVIEWER_RUNS_ASK), so a worker does not hunt for a browser. */
+export const CHECK_HINT =
+  `To check a web page, run \`node ${CHECK_HELPER_NAME} <file.html>\` in the work folder: it loads the page in a headless browser and prints console and page errors. ` +
+  'For clicks and typing add `--script steps.mjs`, where steps.mjs is `export default async (page) => { ... }` using the Playwright page and returning what you saw; ' +
+  'add `--viewport 375x700` for a phone-sized screen. ' +
+  'Do not install anything, look for a browser or write your own browser launcher. ';
 
 /** The finding the server puts first when a reviewer says PASS without any sign of a run. */
 export const NOTHING_RAN_FINDING = 'nothing was run: PASS requires running the check';

@@ -137,6 +137,8 @@ export interface ConsoleAgents {
   workingDir?(id: string): string;
   /** Setting reviewerRuns: writes the headless check helper (console-check.mjs) into the agent's work folder, once and only over its own copy. Returns false when it could not. */
   installCheckHelper?(id: string): boolean;
+  /** Setting briefAttach: the text of the agent's most recent message from the user (not the console or another agent); null when there is none. */
+  lastUserRequest?(id: string): string | null;
   /**
    * Setting evaluator: runs the one-shot evaluator for the orchestrator's first `finish` (the manager adds the user's request and the file list).
    * Resolves with the outcome (it never rejects); null when it cannot run.
@@ -159,7 +161,7 @@ const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, ro
 
 /** The settings of briefs, reports, gates and the board that this service reads (all off by default). */
 export type QualitySettings = Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit'> &
-  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'repoDigest'>>;
+  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'workerWriteHint' | 'workerCheckHint' | 'briefReports' | 'verifyOnce' | 'lateRetire' | 'reportBatch' | 'briefAttach' | 'leanTeam' | 'repoDigest'>>;
 const QUALITY_OFF: QualitySettings = { briefSchema: false, gate: 'off', gateCommand: '', boardAuto: false, briefLimit: 0 };
 
 /** Setting redFirstCheck: the most time the brief's check may take before the worker starts. */
@@ -259,6 +261,9 @@ const MAX_SAY = 20_000;
 const MAX_OUTCOME = 1500;
 /** Longest `task` a subagent is started with. */
 const MAX_TASK = 20_000;
+/** Setting briefAttach: the heading before the user's request appended to every worker's task, and the most of the request that is kept. */
+export const REQUEST_HEADING = "\n\nThe user's request, word for word (your brief above says which part of it is yours):\n";
+const MAX_ATTACHED_REQUEST = 6000;
 /** Reply to a subagent that somehow calls a console tool other than `request`: it has none. */
 const SUBAGENT_DENIED = 'error: subagents have no console tools';
 const MAX_DECISION = 300;
@@ -785,9 +790,13 @@ export class ConsoleService {
     const capped = this.capRefusal(agentId, quality);
     if (capped) return capped;
     try {
-      const sub = this.agents.spawnSubagent!(agentId, { name: str(input.name)?.trim() ?? '', task: withOutline(clip(ctx.task, MAX_TASK), outline), model: ctx.model, ...(ctx.turns !== undefined ? { maxTurns: ctx.turns } : {}), ...(fields.brief.owns ? { owns: fields.brief.owns } : {}), ...(fields.kind !== 'build' ? { kind: fields.kind } : {}) });
+      // briefAttach: the user's request goes after the brief and the outline. briefLimit is checked on ctx.task (what the orchestrator wrote), not on this.
+      const request = quality.briefAttach === true ? this.agents.lastUserRequest?.(agentId) : null;
+      const attached = typeof request === 'string' && request.trim() !== '' ? REQUEST_HEADING + clip(request, MAX_ATTACHED_REQUEST) : '';
+      const sub = this.agents.spawnSubagent!(agentId, { name: str(input.name)?.trim() ?? '', task: withOutline(clip(ctx.task, MAX_TASK), outline) + attached, model: ctx.model, ...(ctx.turns !== undefined ? { maxTurns: ctx.turns } : {}), ...(fields.brief.owns ? { owns: fields.brief.owns } : {}), ...(fields.kind !== 'build' ? { kind: fields.kind } : {}) });
       this.workers.set(sub.config.id, { check: ctx.ownCheck, kind: fields.kind, written: new Set(), verifiedBounced: false, gateBounced: false, denied: 0, reviewCheck: ctx.reviewCheck, reviewerRuns: ctx.reviewerRuns, done: fields.brief.done ?? [], evidenceBounced: false, delivered: false });
-      if (ctx.reviewerRuns) {
+      // reviewerRuns: reviewers get the check helper; workerCheckHint: so do build workers.
+      if (ctx.reviewerRuns || (quality.workerCheckHint === true && fields.kind === 'build')) {
         try {
           if (this.agents.installCheckHelper?.(agentId) === false) this.log(`could not write the check helper for ${sub.config.name}`);
         } catch (err) {

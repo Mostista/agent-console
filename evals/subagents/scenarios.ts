@@ -645,6 +645,15 @@ export async function exportCsv(page: Page): Promise<string> {
   await page.evaluate(CSV_CAPTURE);
   const control = (await findButton(page, /export|download/i)) ?? (await findButton(page, /\bcsv\b/i));
   if (!control) throw new Error('no Export / Download control on the page');
+  // What the text areas and <pre> blocks hold before the click: CSV shown on the page counts only when the click changed it (or made it appear).
+  await page.evaluate(() => {
+    const w = window as unknown as { __csvShownBefore?: Map<Element, string> };
+    w.__csvShownBefore = new Map();
+    for (const e of Array.from(document.querySelectorAll('textarea, pre, code'))) {
+      const visible = e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+      w.__csvShownBefore.set(e, visible ? ((e as HTMLTextAreaElement).value ?? e.textContent ?? '') : '\u0000hidden');
+    }
+  });
   const download = page.waitForEvent('download', { timeout: 2500 }).catch(() => null);
   await control.click();
   const deadline = Date.now() + 2500;
@@ -660,7 +669,19 @@ export async function exportCsv(page: Page): Promise<string> {
     for await (const c of stream) chunks.push(Buffer.from(c as Uint8Array));
     return Buffer.concat(chunks).toString('utf8');
   }
-  const shown = await page.evaluate(() => Array.from(document.querySelectorAll('textarea, pre, code')).map((e) => ((e as HTMLTextAreaElement).value ?? e.textContent ?? '')).find((t) => t.includes(',') && t.includes('\n')) ?? '');
+  // CSV shown on the page: a visible text area or <pre> whose content the click changed (or that appeared with it) and that has a header and
+  // at least one row, comma or not (a one-column CSV has none); else, as before, any text area / <pre> / <code> holding comma-separated lines.
+  // (a string, not a function: tsx adds a `__name` helper to named functions that does not exist in the page)
+  const shown = (await page.evaluate(`(() => {
+    const before = window.__csvShownBefore || new Map();
+    const all = Array.from(document.querySelectorAll('textarea, pre, code'));
+    const text = (e) => (e.value !== undefined ? e.value : e.textContent) || '';
+    const visible = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+    const lines = (t) => t.split('\\n').filter((l) => l.trim() !== '').length;
+    const changed = all.find((e) => (e.tagName === 'TEXTAREA' || e.tagName === 'PRE') && visible(e) && lines(text(e)) >= 2 && before.get(e) !== text(e));
+    if (changed) return text(changed);
+    return all.map(text).find((t) => t.includes(',') && t.includes('\\n')) || '';
+  })()`)) as string;
   if (shown !== '') return shown;
   throw new Error('clicking Export produced no download, blob / data link or visible CSV text');
 }

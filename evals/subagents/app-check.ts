@@ -124,6 +124,9 @@ export async function checkApp(host: BrowserHost, workDir: string, interact: Int
     page.on('console', (msg) => {
       if (msg.type() === 'error') consoleErrors.push(`console: ${msg.text().slice(0, 200)}`);
     });
+    // A user who clicks Delete answers "OK" to "Delete this card?": accept confirm/alert dialogs instead of Playwright's default dismiss
+    // (a kanban that confirms before deleting failed the delete step on 2026-11-11 although it deletes).
+    page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
     page.on('pageerror', (err) => consoleErrors.push(`pageerror: ${String(err.message).slice(0, 200)}`));
     page.on('requestfailed', (req) => consoleErrors.push(`request failed: ${req.url().slice(-80)}`));
     const steps = new Steps();

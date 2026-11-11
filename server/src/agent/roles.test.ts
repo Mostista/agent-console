@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ADVISOR_RULE, ORCHESTRATOR_PLAYBOOK, OWNERSHIP_RULE, REVIEW_RULE, ROLE_PROMPTS, TESTS_RULE, TEAM_SHAPES_RULE, TEAM_SIZE_RULE, TEXT_FIRST_RULE, effectiveRolePrompt, orchestratorPlaybook } from './roles.js';
+import { CHECK_HELPER_NAME } from './subagent.js';
+import { ADVISOR_RULE, BRIEF_ATTACH_RULE, CHECK_RULE,LATE_RETIRE_RULE, LEAN_SIZE_RULE, SIZE_RULE,ORCHESTRATOR_PLAYBOOK, OWNERSHIP_RULE, RETIRE_RULE, REVIEW_RULE, ROLE_PROMPTS, SCALING_RULE, TESTS_RULE, VERIFY_ONCE_RULE, VERIFY_RULE, TEAM_SHAPES_RULE, TEAM_SIZE_RULE, TEXT_FIRST_RULE, effectiveRolePrompt, orchestratorPlaybook } from './roles.js';
 
 /**
  * The orchestrator's playbook (docs/autonomy-plan.md, T3). The brief lists the points it must make and a budget of 400 tokens; the
@@ -104,5 +105,100 @@ describe('advisor rule (cycle 3, A1)', () => {
     expect(orchestratorPlaybook({ advisorPrompt: true })).toBe(ORCHESTRATOR_PLAYBOOK + ADVISOR_RULE);
     expect(orchestratorPlaybook({ advisorPrompt: false })).toBe(ORCHESTRATOR_PLAYBOOK);
     expect(ADVISOR_RULE).toContain('ask your advisor once for the biggest risk you are missing');
+  });
+});
+
+describe('cycle 5 playbook switches (verifyOnce, lateRetire, briefAttach)', () => {
+  it('leaves the default text unchanged with all three off', () => {
+    const text = orchestratorPlaybook({ verifyOnce: false, lateRetire: false, briefAttach: false });
+    expect(text).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(orchestratorPlaybook()).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(text).toContain(VERIFY_RULE);
+    expect(text).toContain(RETIRE_RULE);
+    expect(text).not.toContain(BRIEF_ATTACH_RULE);
+    expect(ROLE_PROMPTS.orchestrator).toBe(ORCHESTRATOR_PLAYBOOK);
+  });
+
+  it('verifyOnce replaces exactly the verify sentence', () => {
+    const text = orchestratorPlaybook({ verifyOnce: true });
+    expect(text).toBe(ORCHESTRATOR_PLAYBOOK.replace(VERIFY_RULE, VERIFY_ONCE_RULE));
+    expect(text).not.toContain(VERIFY_RULE);
+    expect(text).toContain(VERIFY_ONCE_RULE);
+    expect(text).toContain(RETIRE_RULE);
+    expect(text).not.toContain(BRIEF_ATTACH_RULE);
+    expect(VERIFY_ONCE_RULE).toContain("do not re-read or re-run what a worker's report already lists under Verified");
+  });
+
+  it('lateRetire replaces exactly the retire sentence', () => {
+    const text = orchestratorPlaybook({ lateRetire: true });
+    expect(text).toBe(ORCHESTRATOR_PLAYBOOK.replace(RETIRE_RULE, LATE_RETIRE_RULE));
+    expect(text).not.toContain(RETIRE_RULE);
+    expect(text).toContain(LATE_RETIRE_RULE);
+    expect(text).toContain(VERIFY_RULE);
+    expect(LATE_RETIRE_RULE).toContain('Retire nobody before `finish` unless you need the worker slot.');
+  });
+
+  it('briefAttach appends exactly its rule', () => {
+    expect(orchestratorPlaybook({ briefAttach: true })).toBe(ORCHESTRATOR_PLAYBOOK + BRIEF_ATTACH_RULE);
+    expect(BRIEF_ATTACH_RULE.startsWith(' ')).toBe(true);
+    expect(BRIEF_ATTACH_RULE.endsWith(' ')).toBe(false);
+  });
+
+  it('all three together', () => {
+    const text = orchestratorPlaybook({ verifyOnce: true, lateRetire: true, briefAttach: true });
+    expect(text).toBe(ORCHESTRATOR_PLAYBOOK.replace(VERIFY_RULE, VERIFY_ONCE_RULE).replace(RETIRE_RULE, LATE_RETIRE_RULE) + BRIEF_ATTACH_RULE);
+    expect(text).not.toContain(VERIFY_RULE);
+    expect(text).not.toContain(RETIRE_RULE);
+  });
+
+  it('keeps the older optional lines after the brief rule', () => {
+    const text = orchestratorPlaybook({ briefAttach: true, textFirstChecks: true, scalingRules: true });
+    expect(text).toBe(ORCHESTRATOR_PLAYBOOK + BRIEF_ATTACH_RULE + TEXT_FIRST_RULE + SCALING_RULE);
+  });
+
+  it('leanTeam swaps only the sizing sentence', () => {
+    expect(ORCHESTRATOR_PLAYBOOK).toContain(SIZE_RULE);
+    const text = orchestratorPlaybook({ leanTeam: true });
+    expect(text).toBe(ORCHESTRATOR_PLAYBOOK.replace(SIZE_RULE, LEAN_SIZE_RULE));
+    expect(text).not.toContain('one worker per independent piece');
+    expect(text).toContain(TEAM_SIZE_RULE);
+    expect(orchestratorPlaybook({ leanTeam: false })).toBe(ORCHESTRATOR_PLAYBOOK);
+  });
+
+  it('a user-typed system prompt ignores all three', () => {
+    const all = { verifyOnce: true, lateRetire: true, briefAttach: true };
+    expect(effectiveRolePrompt({ role: 'orchestrator', systemPrompt: 'Mine.' }, all)).toBe('Mine.');
+    expect(effectiveRolePrompt({ role: 'worker', systemPrompt: '' }, all)).toBe(ROLE_PROMPTS.worker);
+    expect(effectiveRolePrompt({ role: 'orchestrator', systemPrompt: '' }, all)).toBe(orchestratorPlaybook(all));
+  });
+});
+
+describe('check rule (setting workerCheckHint, cycle 5)', () => {
+  it('is off by default: the playbook is unchanged', () => {
+    expect(orchestratorPlaybook()).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(orchestratorPlaybook({ checkHint: false })).toBe(ORCHESTRATOR_PLAYBOOK);
+    expect(ORCHESTRATOR_PLAYBOOK).not.toContain(CHECK_RULE);
+  });
+
+  it('names the helper the server installs, with its two options; leading space, no trailing space', () => {
+    expect(CHECK_RULE).toBe(
+      ' For your own check of a page, run `node console-check.mjs <file.html>` in the work folder (it is there once a build worker has started): ' +
+        'add `--script steps.mjs` with `export default async (page) => { ... }` for clicks and typing and `--viewport 375x700` for a phone-sized screen; ' +
+        'do not look for a browser or write your own launcher.',
+    );
+    expect(CHECK_RULE).toContain(`node ${CHECK_HELPER_NAME} `);
+    expect(CHECK_RULE.startsWith(' ')).toBe(true);
+    expect(CHECK_RULE.endsWith(' ')).toBe(false);
+  });
+
+  it('on: appended after the brief rule and the text-first rule, before the rest', () => {
+    expect(orchestratorPlaybook({ checkHint: true })).toBe(ORCHESTRATOR_PLAYBOOK + CHECK_RULE);
+    expect(orchestratorPlaybook({ checkHint: true, textFirstChecks: true })).toBe(ORCHESTRATOR_PLAYBOOK + TEXT_FIRST_RULE + CHECK_RULE);
+    expect(orchestratorPlaybook({ checkHint: true, briefAttach: true, teamShapes: true, scalingRules: true })).toBe(
+      ORCHESTRATOR_PLAYBOOK + BRIEF_ATTACH_RULE + CHECK_RULE + TEAM_SHAPES_RULE + SCALING_RULE,
+    );
+    expect(orchestratorPlaybook({ checkHint: true, briefAttach: true, textFirstChecks: true, teamShapes: true, scalingRules: true })).toBe(
+      ORCHESTRATOR_PLAYBOOK + BRIEF_ATTACH_RULE + TEXT_FIRST_RULE + CHECK_RULE + TEAM_SHAPES_RULE + SCALING_RULE,
+    );
   });
 });

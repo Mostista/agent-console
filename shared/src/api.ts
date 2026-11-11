@@ -209,6 +209,24 @@ export interface Settings {
   doneEvidence: boolean;
   /** A top-level agent with no workers that ends a working turn without calling `finish`, with nothing running and no question open, gets one console line asking it to finish or say what it waits for. On by default since cycle 4 (docs/evals/cycle4.md: finish called in 5 of 5 runs against 1 of 6). */
   finishNudge: boolean;
+  /** Workers are told to create files with the Write tool, never through a Bash heredoc (long heredocs fail and the file is written twice). Off by default (cycle 5). */
+  workerWriteHint: boolean;
+  /** Build workers get the console's page check helper in the work folder and are told to use it instead of looking for a browser or writing test scripts. Off by default (cycle 5). */
+  workerCheckHint: boolean;
+  /** Workers end with a short report (what was done, what was verified, what is open) instead of the five-heading one. Off by default (cycle 5). */
+  briefReports: boolean;
+  /** The playbook tells the orchestrator to check the finished whole once and not to re-check what a worker reported as verified. Off by default (cycle 5). */
+  verifyOnce: boolean;
+  /** The playbook tells the orchestrator to retire its workers in one `team` call at the end instead of one by one as they report. Off by default (cycle 5). */
+  lateRetire: boolean;
+  /** Worker reports are held until every running worker of the same parent has reported, then delivered as one message, so the parent wakes once. Off by default (cycle 5). */
+  reportBatch: boolean;
+  /** The console appends the user's request to every brief, and the playbook tells the orchestrator to write only what is specific to the worker's piece. Off by default (cycle 5). */
+  briefAttach: boolean;
+  /** The playbook tells the orchestrator to group the pieces into as few workers as keeps their files disjoint (two for up to eight small pieces, at most three) instead of one worker per piece. Off by default (cycle 5). */
+  leanTeam: boolean;
+  /** A Bash command too long for Git Bash on Windows (its runtime cuts a quoted argument at 8,186 characters, so the command fails and is sent again) is moved into a file by a PreToolUse hook and sourced from there. Off by default (cycle 5). */
+  longBashFix: boolean;
   /** 'outline': a seeded work folder gets a one-screen outline in the worker's brief. Default 'off'. */
   repoDigest: RepoDigestMode;
   /** Read-only: whether rtk.exe was found at startup. Not accepted by PATCH. */

@@ -151,7 +151,7 @@ describe('the evaluator process', () => {
     expect(await runEvaluator('EVAL_ERROR', opts)).toMatchObject({ verdict: 'unknown', status: 'error' });
     expect(await runEvaluator('x', { ...opts, exe: path.join(os.tmpdir(), 'no-such-claude.exe'), exePrefixArgs: [] })).toMatchObject({ verdict: 'unknown', status: 'error' });
     expect(await runEvaluator('EVAL_HANG', { ...opts, timeoutMs: 300 })).toMatchObject({ verdict: 'unknown', status: 'timeout' });
-  });
+  }, 20_000); // six node processes started one after another plus a taskkill: well over the 5 s default on a busy machine
 });
 
 // ---- through the service and the real manager (the fake CLI also stands in for the evaluator) ----

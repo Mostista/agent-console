@@ -5,6 +5,19 @@ import { describe, expect, it } from 'vitest';
 import { MAX_RESULT_CHARS } from '@console/shared';
 import { PROTOCOL_NOTE, PROTOCOL_VARIANT_ENV, activeProtocolNote, composePrompt } from '../console/protocol.js';
 import {
+  BRIEF_REPORT_ASK,
+  CHECK_HINT,
+  EVIDENCE_ASK,
+  TYPED_REPORT_ASK,
+  WRITE_HINT,
+  claimedNotOnDisk,
+  missingEvidence,
+  parseEvidence,
+  parseFilesList,
+  parseReport,
+  reviewerNote,
+  siblingsFirst,
+  testWriterNote,
   capResult,
   cleanSubagentName,
   formatFailureMessage,
@@ -76,6 +89,79 @@ describe('worker note', () => {
     // T8 adds the worker `board` tool (update the items the parent assigned; ceiling 300 characters of JSON = 120 tokens, pinned in the same
     // test), so the fixed overhead of a worker is now under 420 tokens; T12 measures it again with the new note.
     expect(Math.ceil(note.length * 0.32) + 152 + 120).toBeLessThan(420);
+  });
+});
+
+describe('worker prompt switches (settings workerWriteHint, workerCheckHint, briefReports)', () => {
+  const HEAD = 'You are a worker for boss. Do the task below completely: build it, test it yourself, fix what fails. ';
+  const TAIL = 'That reply goes to boss, who may send follow-ups; treat each as more work on the same task. Ask your parent with `request` only when you cannot proceed.';
+  const typed = (o = {}, evidence = false): string => subagentPrompt('', 'boss', null, true, 'build', false, evidence, o);
+
+  it('all off or absent gives the cycle-4 note for every kind', () => {
+    expect(typed()).toBe(HEAD + TYPED_REPORT_ASK + TAIL);
+    expect(typed({ writeHint: false, checkHint: false, briefReports: false })).toBe(HEAD + TYPED_REPORT_ASK + TAIL);
+    expect(subagentPrompt('', 'boss', null, false, 'build', false, false, {})).toBe(subagentPrompt('', 'boss'));
+    expect(subagentPrompt('', 'boss', null, true, 'review', true)).toBe(reviewerNote('boss', true));
+    expect(subagentPrompt('', 'boss', null, true, 'tests')).toBe(testWriterNote('boss'));
+  });
+
+  it('the hints use the reviewer helper command', () => {
+    expect(CHECK_HINT).toBe(
+      'To check a web page, run `node console-check.mjs <file.html>` in the work folder: it loads the page in a headless browser and prints console and page errors. ' +
+        'For clicks and typing add `--script steps.mjs`, where steps.mjs is `export default async (page) => { ... }` using the Playwright page and returning what you saw; ' +
+        'add `--viewport 375x700` for a phone-sized screen. ' +
+        'Do not install anything, look for a browser or write your own browser launcher. ',
+    );
+    expect(reviewerNote('boss', true)).toContain('`node console-check.mjs ');
+  });
+
+  it('each switch alone inserts exactly its constant at its place', () => {
+    expect(typed({ writeHint: true })).toBe(HEAD + WRITE_HINT + TYPED_REPORT_ASK + TAIL);
+    expect(typed({ checkHint: true })).toBe(HEAD + CHECK_HINT + TYPED_REPORT_ASK + TAIL);
+    expect(typed({ briefReports: true })).toBe(HEAD + BRIEF_REPORT_ASK + TAIL);
+    const free = 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ';
+    expect(subagentPrompt('', 'boss', null, false, 'build', false, false, { writeHint: true })).toBe(HEAD + WRITE_HINT + free + TAIL);
+  });
+
+  it('all three together, and evidence still follows the brief report', () => {
+    const all = { writeHint: true, checkHint: true, briefReports: true };
+    expect(typed(all)).toBe(HEAD + WRITE_HINT + CHECK_HINT + BRIEF_REPORT_ASK + TAIL);
+    expect(typed(all, true)).toBe(HEAD + WRITE_HINT + CHECK_HINT + BRIEF_REPORT_ASK + EVIDENCE_ASK + TAIL);
+  });
+
+  it('briefReports without the typed report changes nothing', () => {
+    expect(subagentPrompt('', 'boss', null, false, 'build', false, false, { briefReports: true })).toBe(subagentPrompt('', 'boss'));
+  });
+
+  it('review and tests kinds ignore all three', () => {
+    const all = { writeHint: true, checkHint: true, briefReports: true };
+    for (const runs of [false, true]) {
+      expect(subagentPrompt('', 'boss', null, true, 'review', runs, true, all)).toBe(subagentPrompt('', 'boss', null, true, 'review', runs, true));
+    }
+    expect(subagentPrompt('', 'boss', null, true, 'tests', false, true, all)).toBe(subagentPrompt('', 'boss', null, true, 'tests', false, true));
+  });
+});
+
+describe('a three-heading report (setting briefReports)', () => {
+  const REPORT = 'Done: built the page\nVerified:\n- node console-check.mjs index.html -> {"ok":true}\nOpen: none';
+
+  it('parseReport returns Done, Verified and Open, with Files and For siblings null', () => {
+    expect(parseReport(REPORT)).toEqual({
+      done: 'built the page',
+      verified: '- node console-check.mjs index.html -> {"ok":true}',
+      files: null,
+      open: 'none',
+      forSiblings: null,
+    });
+  });
+
+  it('its consumers treat the missing sections as empty, not malformed', () => {
+    const s = parseReport(REPORT);
+    expect(parseFilesList(s.files)).toEqual([]);
+    expect(claimedNotOnDisk(parseFilesList(s.files), os.tmpdir(), () => false)).toEqual([]);
+    expect(siblingsFirst(REPORT)).toBe(REPORT);
+    expect(parseEvidence(REPORT)).toBeNull();
+    expect(missingEvidence(parseEvidence(`${REPORT}\nEvidence:\n1. ran the check, ok true`), ['page loads'])).toEqual([]);
   });
 });
 

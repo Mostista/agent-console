@@ -633,6 +633,45 @@ function SpawnDisciplineSection() {
   );
 }
 
+// ---------- Team cost ----------
+
+function TeamCostSection() {
+  const settings = useStore((s) => s.settings);
+  const updateSettings = useStore((s) => s.updateSettings);
+  const loading = settings === null;
+  return (
+    <Section title="Team cost">
+      <Row label="Workers write with Write" hint="Workers are told to create files with the Write tool, not through a Bash heredoc.">
+        <Toggle checked={settings?.workerWriteHint ?? false} label="Workers write with Write" disabled={loading} onChange={(next) => void updateSettings({ workerWriteHint: next })} />
+      </Row>
+      <Row label="Workers use the check helper" hint="Build workers get the console's page check and are told to use it instead of finding a browser.">
+        <Toggle checked={settings?.workerCheckHint ?? false} label="Workers use the check helper" disabled={loading} onChange={(next) => void updateSettings({ workerCheckHint: next })} />
+      </Row>
+      <Row label="Short worker reports" hint="Workers report what was done, what was verified and what is open, in a few lines.">
+        <Toggle checked={settings?.briefReports ?? false} label="Short worker reports" disabled={loading} onChange={(next) => void updateSettings({ briefReports: next })} />
+      </Row>
+      <Row label="Verify once" hint="The orchestrator checks the finished whole once and does not re-check what a worker verified.">
+        <Toggle checked={settings?.verifyOnce ?? false} label="Verify once" disabled={loading} onChange={(next) => void updateSettings({ verifyOnce: next })} />
+      </Row>
+      <Row label="Retire at the end" hint="The orchestrator retires its workers in one call at the end, not one by one.">
+        <Toggle checked={settings?.lateRetire ?? false} label="Retire at the end" disabled={loading} onChange={(next) => void updateSettings({ lateRetire: next })} />
+      </Row>
+      <Row label="Batch worker reports" hint="Reports are held until every running worker has reported, then delivered together.">
+        <Toggle checked={settings?.reportBatch ?? false} label="Batch worker reports" disabled={loading} onChange={(next) => void updateSettings({ reportBatch: next })} />
+      </Row>
+      <Row label="Attach the request to briefs" hint="The console appends the user's request to each brief, so the orchestrator writes only the piece.">
+        <Toggle checked={settings?.briefAttach ?? false} label="Attach the request to briefs" disabled={loading} onChange={(next) => void updateSettings({ briefAttach: next })} />
+      </Row>
+      <Row label="Lean team" hint="The orchestrator groups the pieces into as few workers as keeps their files disjoint, instead of one worker per piece.">
+        <Toggle checked={settings?.leanTeam ?? false} label="Lean team" disabled={loading} onChange={(next) => void updateSettings({ leanTeam: next })} />
+      </Row>
+      <Row label="Long Bash commands" hint="A command too long for Git Bash on Windows is moved into a file and run from there, instead of failing and being sent again.">
+        <Toggle checked={settings?.longBashFix ?? false} label="Long Bash commands" disabled={loading} onChange={(next) => void updateSettings({ longBashFix: next })} />
+      </Row>
+    </Section>
+  );
+}
+
 // ---------- Permissions ----------
 
 function PermissionsSection() {
@@ -673,6 +712,7 @@ export function GlobalSettings() {
           <TeamSection />
           <QualityGatesSection />
           <SpawnDisciplineSection />
+          <TeamCostSection />
           <TokenSaversSection />
           <PermissionsSection />
         </div>

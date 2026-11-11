@@ -6,7 +6,7 @@
  * calls of that turn summed). The finer grain, one entry per API call, is only in the CLI's own stream-json log, which the console
  * server keeps in `<run folder>/data/logs/<agentId>/<sessionId>.jsonl` (run.ts now also copies a slim version next to each
  * transcript, see `slimCliLog`). That log is what `parseCliLog` reads:
- *   - `stream_event` message_start: input_tokens, cache_creation_input_tokens, cache_read_input_tokens of the call
+ *   - `stream_event` message_start: input_tokens, cache_creation_input_tokens (and its 5m/1h split, `cache_creation`), cache_read_input_tokens of the call
  *   - `stream_event` message_delta: the FINAL output_tokens (the `assistant` events carry only the count at block start)
  *   - `assistant` events: the content blocks (tool_use with name and input, text, thinking); several events share one message.id
  *   - `user` events: tool results (full text) and the messages the console injects (`[console] ...`, `[result from ...]`)
@@ -20,15 +20,31 @@ import type { TranscriptItem } from '@console/shared';
 export interface Usage {
   /** Uncached input. */
   input: number;
-  /** cache_creation_input_tokens. */
+  /** cache_creation_input_tokens: the total, whatever the TTL. */
   cacheWrite: number;
+  /**
+   * The part of `cacheWrite` written with the 5-minute / 1-hour TTL (`cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens`),
+   * present only when the log carried the breakdown. Whatever `cacheWrite` holds beyond the two has an unknown TTL (see `listUsd`).
+   */
+  cacheWrite5m?: number;
+  cacheWrite1h?: number;
   cacheRead: number;
   output: number;
 }
 
 export const zeroUsage = (): Usage => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0 });
+/** The cache-write fields of a usage (total plus the TTL breakdown when it has one), to copy into another usage. */
+export function cacheWriteOf(u: Usage): Pick<Usage, 'cacheWrite' | 'cacheWrite5m' | 'cacheWrite1h'> {
+  const out: Pick<Usage, 'cacheWrite' | 'cacheWrite5m' | 'cacheWrite1h'> = { cacheWrite: u.cacheWrite };
+  if (u.cacheWrite5m !== undefined) out.cacheWrite5m = u.cacheWrite5m;
+  if (u.cacheWrite1h !== undefined) out.cacheWrite1h = u.cacheWrite1h;
+  return out;
+}
 export function addUsage(a: Usage, b: Usage): Usage {
-  return { input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output };
+  const out: Usage = { input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output };
+  if (a.cacheWrite5m !== undefined || b.cacheWrite5m !== undefined) out.cacheWrite5m = (a.cacheWrite5m ?? 0) + (b.cacheWrite5m ?? 0);
+  if (a.cacheWrite1h !== undefined || b.cacheWrite1h !== undefined) out.cacheWrite1h = (a.cacheWrite1h ?? 0) + (b.cacheWrite1h ?? 0);
+  return out;
 }
 export const totalUsage = (u: Usage): number => u.input + u.cacheWrite + u.cacheRead + u.output;
 /** The "tokens" of the earlier reports: everything the model reads (uncached + cache write + cache read). */
@@ -38,7 +54,9 @@ export const inputSide = (u: Usage): number => u.input + u.cacheWrite + u.cacheR
  * List prices in USD per million tokens, per model id: [uncached input, cache write, cache read, output]. NOT from a price page: fitted
  * to the `costUsd` of the CLI's own result events across all stored turns (Sonnet and Opus fit exactly, residual 0; Haiku 5.5 fits
  * exactly in the early folders and runs about 1.5x higher in a few later ones, so per-agent costs are always scaled to the CLI's
- * total, see `accountAgent`). Used only to split an agent's CLI cost over its API calls.
+ * total, see `accountAgent`). Used only to split an agent's CLI cost over its API calls. The `cacheWrite` column is the price of a write
+ * whose TTL is unknown (the fit came from 1-hour writes for Sonnet/Opus/Haiku: 2x input); writes with a known TTL are priced by
+ * `CACHE_WRITE_FACTOR` instead.
  */
 const LIST_PRICES: Record<string, Usage> = {
   'claude-haiku-5-5': { input: 5, cacheWrite: 10, cacheRead: 0.5, output: 25 },
@@ -47,11 +65,30 @@ const LIST_PRICES: Record<string, Usage> = {
   'claude-fable-5-1': { input: 10, cacheWrite: 12.5, cacheRead: 0.25, output: 50 },
 };
 
-export function listUsd(model: string, u: Usage): number {
+/** Cache-write price as a multiple of the uncached input price, per TTL (the API's list: 5 minutes 1.25x, 1 hour 2x). */
+export const CACHE_WRITE_FACTOR = { '5m': 1.25, '1h': 2 } as const;
+export type CacheTtl = keyof typeof CACHE_WRITE_FACTOR;
+
+/**
+ * List price of a usage. Cache writes with a known TTL (`cacheWrite5m`, `cacheWrite1h`) are priced at 1.25x / 2x input; the rest of
+ * `cacheWrite` (no breakdown in the log) at `unknownTtl`'s rate when given, else at the table's `cacheWrite` price.
+ */
+export function listUsd(model: string, u: Usage, unknownTtl?: CacheTtl): number {
   const p = LIST_PRICES[model] ?? LIST_PRICES['claude-sonnet-5-5'];
   if (!p) return 0;
-  return (u.input * p.input + u.cacheWrite * p.cacheWrite + u.cacheRead * p.cacheRead + u.output * p.output) / 1e6;
+  const w5 = u.cacheWrite5m ?? 0;
+  const w1 = u.cacheWrite1h ?? 0;
+  const rest = Math.max(0, u.cacheWrite - w5 - w1);
+  const restPrice = unknownTtl ? p.input * CACHE_WRITE_FACTOR[unknownTtl] : p.cacheWrite;
+  const write = w5 * p.input * CACHE_WRITE_FACTOR['5m'] + w1 * p.input * CACHE_WRITE_FACTOR['1h'] + rest * restPrice;
+  return (u.input * p.input + write + u.cacheRead * p.cacheRead + u.output * p.output) / 1e6;
 }
+
+/**
+ * The TTL assumed for cache writes the log gives no breakdown for: workers (subagents) run with the 5-minute cache; the rest keep the
+ * table's `cacheWrite` price (undefined), which is the 1-hour rate for every model but Fable.
+ */
+export const fallbackTtl = (role: AgentRole): CacheTtl | undefined => (role === 'subagent' ? '5m' : undefined);
 
 // ---------------------------------------------------------------------------------------------------------------- log parsing
 
@@ -124,9 +161,19 @@ interface RawUsage {
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
   output_tokens?: number;
+  /** The write split by TTL (CLI 2.x logs carry it on message_start, assistant and result usage). */
+  cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number };
 }
 const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-const fromRaw = (u: RawUsage | undefined): Usage => ({ input: n(u?.input_tokens), cacheWrite: n(u?.cache_creation_input_tokens), cacheRead: n(u?.cache_read_input_tokens), output: n(u?.output_tokens) });
+function fromRaw(u: RawUsage | undefined): Usage {
+  const out: Usage = { input: n(u?.input_tokens), cacheWrite: n(u?.cache_creation_input_tokens), cacheRead: n(u?.cache_read_input_tokens), output: n(u?.output_tokens) };
+  const cc = u?.cache_creation;
+  if (cc && typeof cc === 'object') {
+    out.cacheWrite5m = n(cc.ephemeral_5m_input_tokens);
+    out.cacheWrite1h = n(cc.ephemeral_1h_input_tokens);
+  }
+  return out;
+}
 
 export function messageKind(text: string): MessageKind {
   const t = text.trimStart();
@@ -276,7 +323,8 @@ function message(text: string, beforeTurn: number): LogMessage {
 
 /**
  * A log without the bulk: drops every stream_event except message_start and message_delta (the per-character deltas are ~90% of the
- * file). What `parseCliLog` needs survives. run.ts writes this next to each transcript so a run folder is self-contained.
+ * file). What `parseCliLog` needs survives, kept line by line (so the usage's `cache_creation` 5m/1h breakdown stays). run.ts writes this
+ * next to each transcript so a run folder is self-contained.
  */
 export function slimCliLog(text: string): string {
   const out: string[] = [];
@@ -484,11 +532,13 @@ export function accountAgent(meta: AgentMeta, log: ParsedLog): AgentAccount {
   acc.firstCall = turns[0]?.usage ?? zeroUsage();
   acc.wakeTurnTokens = wakeTurnTokens(turns);
   acc.advisor = advisorUsage(log.results, meta.model);
-  const list = listUsd(meta.model, acc.usage);
+  // Cache writes are priced by their TTL: the log's 5m/1h breakdown when it has one, else the role's fallback (see `fallbackTtl`).
+  const ttl = fallbackTtl(meta.role);
+  const list = listUsd(meta.model, acc.usage, ttl);
   acc.usd = acc.costUsd ?? list;
   // Each call's share of the agent's cost: list price of the call, scaled so the calls add up to the CLI's total.
   const scale = acc.costUsd !== null && list > 0 ? acc.costUsd / list : 1;
-  const usdOf = (u: Usage): number => listUsd(meta.model, u) * scale;
+  const usdOf = (u: Usage): number => listUsd(meta.model, u, ttl) * scale;
   const later = (i: number): number => turns.length - 1 - i;
 
   const seen = new Set<string>();
@@ -497,8 +547,8 @@ export function accountAgent(meta: AgentMeta, log: ParsedLog): AgentAccount {
     // write of what it added to the context (its output and the tool results it provoked), which the API bills on the NEXT call. The
     // first call of a session is split: its input side is the fixed prefix, only its output and the next write are its own.
     const next = turns[t.index + 1];
-    const nextWrite = next && next.session === t.session ? next.usage.cacheWrite : 0;
-    const body: Usage = { input: t.firstOfSession ? 0 : t.usage.input, cacheWrite: nextWrite, cacheRead: t.firstOfSession ? 0 : t.usage.cacheRead, output: t.usage.output };
+    const nextWrite = next && next.session === t.session ? cacheWriteOf(next.usage) : { cacheWrite: 0 };
+    const body: Usage = { input: t.firstOfSession ? 0 : t.usage.input, ...nextWrite, cacheRead: t.firstOfSession ? 0 : t.usage.cacheRead, output: t.usage.output };
     const usd = usdOf(body);
     if (t.firstOfSession) {
       const prefixPart: Usage = { ...t.usage, output: 0 };
@@ -618,7 +668,7 @@ export function accountFromTranscript(meta: AgentMeta, items: readonly Transcrip
   }
   acc.apiTurns += acc.cliTurns;
   acc.costUsd = meta.costUsd ?? (cost > 0 ? cost : null);
-  acc.usd = acc.costUsd ?? listUsd(meta.model, acc.usage);
+  acc.usd = acc.costUsd ?? listUsd(meta.model, acc.usage, fallbackTtl(meta.role));
   return acc;
 }
 

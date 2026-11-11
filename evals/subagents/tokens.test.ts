@@ -46,9 +46,10 @@ class Log {
     return this;
   }
   /** One API call: message_start (input side), one `assistant` event per block (stale output), message_delta (final output). */
-  call(u: { input?: number; write?: number; read?: number; output: number }, blocks: Block[], opts: { stream?: boolean; id?: string } = {}): this {
+  call(u: { input?: number; write?: number; read?: number; output: number; w5?: number; w1?: number }, blocks: Block[], opts: { stream?: boolean; id?: string } = {}): this {
     const id = opts.id ?? `msg_${++Log.ids}`;
-    const usage = { input_tokens: u.input ?? 2, cache_creation_input_tokens: u.write ?? 0, cache_read_input_tokens: u.read ?? 0 };
+    const ttl = u.w5 !== undefined || u.w1 !== undefined ? { cache_creation: { ephemeral_5m_input_tokens: u.w5 ?? 0, ephemeral_1h_input_tokens: u.w1 ?? 0 } } : {};
+    const usage = { input_tokens: u.input ?? 2, cache_creation_input_tokens: u.write ?? 0, cache_read_input_tokens: u.read ?? 0, ...ttl };
     if (opts.stream !== false) this.push({ type: 'stream_event', event: { type: 'message_start', message: { id, usage: { ...usage, output_tokens: 3 } } } });
     for (const b of blocks) this.push({ type: 'assistant', timestamp: '2026-10-31T10:00:00Z', message: { id, content: [b], usage: { ...usage, output_tokens: 3 } } });
     if (opts.stream !== false) this.push({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { ...usage, output_tokens: u.output } } });
@@ -353,6 +354,81 @@ describe('sumAccounts and accountRun', () => {
     const a: AgentAccount = { ...orch, turnEndUsage: { input: 1, cacheWrite: 2, cacheRead: 3, output: 4 } };
     expect(sumAccounts([a, a], 'x').turnEndUsage).toEqual({ input: 2, cacheWrite: 4, cacheRead: 6, output: 8 });
     expect(sumAccounts([a, { ...worker, turnEndUsage: null }], 'x').turnEndUsage).toBeNull();
+  });
+});
+
+describe('cache writes priced by TTL', () => {
+  const S = 'claude-sonnet-5-5'; // input $2/M: 5m write $2.5/M, 1h write $4/M
+  it('listUsd prices the 5m and 1h parts at 1.25x and 2x input, the rest at the table or the given fallback', () => {
+    expect(listUsd(S, { input: 0, cacheWrite: 1e6, cacheWrite5m: 1e6, cacheWrite1h: 0, cacheRead: 0, output: 0 })).toBeCloseTo(2.5, 9);
+    expect(listUsd(S, { input: 0, cacheWrite: 1e6, cacheWrite5m: 0, cacheWrite1h: 1e6, cacheRead: 0, output: 0 })).toBeCloseTo(4, 9);
+    expect(listUsd(S, { input: 0, cacheWrite: 3e6, cacheWrite5m: 1e6, cacheWrite1h: 1e6, cacheRead: 0, output: 0 })).toBeCloseTo(2.5 + 4 + 4, 9);
+    expect(listUsd(S, { input: 0, cacheWrite: 1e6, cacheRead: 0, output: 0 }, '5m')).toBeCloseTo(2.5, 9);
+    expect(listUsd(S, { input: 0, cacheWrite: 1e6, cacheRead: 0, output: 0 })).toBeCloseTo(4, 9);
+  });
+
+  it('parseCliLog reads the breakdown, slimming keeps it, and addUsage sums it', () => {
+    const raw = new Log().call({ write: 900, w5: 900, output: 5 }, [tool('a', 'Write')]).delta().result('a', 'ok').call({ write: 300, w1: 300, read: 900, output: 5 }, [text('x')]).text();
+    const p = parseCliLog(raw);
+    expect(p.turns[0]?.usage).toEqual({ input: 2, cacheWrite: 900, cacheWrite5m: 900, cacheWrite1h: 0, cacheRead: 0, output: 5 });
+    expect(p.turns[1]?.usage).toMatchObject({ cacheWrite: 300, cacheWrite5m: 0, cacheWrite1h: 300 });
+    const slim = slimCliLog(raw);
+    expect(slim).toContain('"ephemeral_5m_input_tokens":900');
+    expect(parseCliLog(slim).turns).toEqual(p.turns);
+    const sum = p.turns.reduce((u, t) => addUsage(u, t.usage), zeroUsage());
+    expect(sum).toMatchObject({ cacheWrite: 1200, cacheWrite5m: 900, cacheWrite1h: 300 });
+  });
+
+  /** One output-only call, then one that writes 1M tokens to the cache: the first call owns the write (see accountAgent). */
+  const writeLog = (ttl: { w5?: number; w1?: number }): string =>
+    new Log().call({ input: 0, output: 1e6 }, [tool('a', 'Write')]).result('a', 'ok').call({ input: 0, write: 1e6, ...ttl, output: 0 }, [text('x')]).text();
+  const workUsd = (role: AgentMeta['role'], log: string): { work: number; total: number } => {
+    const a = accountAgent(meta({ role, costUsd: 1 }), parseCliLog(log));
+    const parts = [a.prefix, a.consoleTurns, tinyBucket(a), a.work];
+    return { work: a.work.usd, total: parts.reduce((s, b) => s + b.usd, 0) };
+  };
+
+  it('a call with the breakdown is priced at its own TTL whatever the role', () => {
+    // output $10 + 5m write $2.5 (scaled to $1): the work call holds both, the prefix call holds nothing (no input, no write)
+    const a = accountAgent(meta({ role: 'orchestrator', costUsd: 1 }), parseCliLog(writeLog({ w5: 1e6 })));
+    expect(a.work.usage).toMatchObject({ output: 1e6, cacheWrite: 1e6, cacheWrite5m: 1e6 });
+    expect(listUsd(S, a.work.usage)).toBeCloseTo(12.5, 9);
+    const b = accountAgent(meta({ role: 'subagent', costUsd: 1 }), parseCliLog(writeLog({ w1: 1e6 })));
+    expect(listUsd(S, b.work.usage, '5m')).toBeCloseTo(14, 9);
+  });
+
+  it('without the breakdown a worker log uses the 5m rate and an orchestrator log the 1h rate', () => {
+    const noTtl = writeLog({});
+    // the closing tiny call has no output and no next write: all USD sits in the work call either way, so compare the unscaled list prices
+    const worker = accountAgent(meta({ role: 'subagent' }), parseCliLog(noTtl));
+    const orch = accountAgent(meta({ role: 'orchestrator' }), parseCliLog(noTtl));
+    expect(worker.usd).toBeCloseTo(10 + 2.5, 9);
+    expect(orch.usd).toBeCloseTo(10 + 4, 9);
+    expect(worker.work.usd).toBeCloseTo(12.5, 9);
+  });
+
+  it('the split moves with the TTL, the buckets still add up to the agent total, and the agents to the run total', () => {
+    // three calls: the middle one's output and the write it caused belong to it; its split between output and write follows the TTL
+    const log = (ttl: { w5?: number; w1?: number }): string =>
+      new Log()
+        .call({ write: 5000, ...ttl, output: 100 }, [tool('a', 'Write')])
+        .result('a', 'ok')
+        .call({ write: 2000, ...(ttl.w5 !== undefined ? { w5: 2000 } : ttl.w1 !== undefined ? { w1: 2000 } : {}), read: 5000, output: 4000 }, [tool('b', 'Write')])
+        .result('b', 'ok')
+        .call({ write: 4100, ...(ttl.w5 !== undefined ? { w5: 4100 } : ttl.w1 !== undefined ? { w1: 4100 } : {}), read: 7000, output: 60 }, [text('done')])
+        .text();
+    const w5 = workUsd('subagent', log({ w5: 5000 }));
+    const w1 = workUsd('subagent', log({ w1: 5000 }));
+    const fb = workUsd('subagent', log({}));
+    for (const r of [w5, w1, fb]) expect(r.total).toBeCloseTo(1, 9);
+    expect(w5.work).toBeCloseTo(fb.work, 9); // the worker fallback is the 5m rate
+    expect(w1.work).not.toBeCloseTo(w5.work, 3);
+    const accs = [accountAgent(meta({ role: 'subagent', costUsd: 0.3 }), parseCliLog(log({ w5: 5000 }))), accountAgent(meta({ agentId: 'o', costUsd: 0.7 }), parseCliLog(log({ w1: 5000 })))];
+    for (const a of accs) expect([a.prefix, a.consoleTurns, tinyBucket(a), a.work].reduce((s, b) => s + b.usd, 0)).toBeCloseTo(a.usd, 9);
+    const run = accountRun({ dir: 'x/sonnet-1', scenario: 'x', model: S }, accs);
+    expect(run.total.usd).toBeCloseTo(1, 9);
+    expect(run.total.usage.cacheWrite5m).toBe(11100);
+    expect(run.total.usage.cacheWrite1h).toBe(11100);
   });
 });
 

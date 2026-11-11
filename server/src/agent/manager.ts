@@ -77,6 +77,7 @@ import { advisorModelFor, buildAgentSettings, buildLaunch, effectivePermissionMo
 import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { DeltaBatcher } from './deltas.js';
+import { REPORT_HOLD_MS, ReportBatcher, joinReports, shouldHold, type HeldReport } from './report-batch.js';
 import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
 import type { WorkerTurn } from '../console/nudges.js';
@@ -307,6 +308,8 @@ export class AgentManager {
   /** What the evaluator said about each orchestrator's first `finish` (setting evaluator); in memory, and also in data/agents/<id>/evaluator.json and as a timeline line. */
   private readonly evaluatorResults = new Map<string, EvaluatorOutcome & { at: string }>();
   private rtkMissingLogged = false;
+  /** Setting reportBatch: worker reports held per parent while siblings still work, and one unref'd flush timer per parent; in memory only. */
+  private readonly heldReports = { batch: new ReportBatcher(), timers: new Map<string, ReturnType<typeof setTimeout>>() };
   /** Streamed deltas leave in batches per agent (one /ws frame per ~40 ms, not per delta). */
   private readonly deltas = new DeltaBatcher((agentId, deltas) => this.opts.broadcast({ type: 'transcript.deltas', agentId, deltas }));
   /** "Past hour" token sums per agent ('*' = all agents), recomputed when that agent logs tokens or after USAGE_CACHE_MS. */
@@ -459,6 +462,15 @@ export class AgentManager {
       redFirstCheck: this.storedOff('redFirstCheck'),
       doneEvidence: this.storedOff('doneEvidence'),
       finishNudge: this.storedFlag('finishNudge'),
+      workerWriteHint: this.storedOff('workerWriteHint'),
+      workerCheckHint: this.storedOff('workerCheckHint'),
+      briefReports: this.storedOff('briefReports'),
+      verifyOnce: this.storedOff('verifyOnce'),
+      lateRetire: this.storedOff('lateRetire'),
+      reportBatch: this.storedOff('reportBatch'),
+      briefAttach: this.storedOff('briefAttach'),
+      leanTeam: this.storedOff('leanTeam'),
+      longBashFix: this.storedOff('longBashFix'),
       repoDigest: REPO_DIGEST_MODES.find((t) => t === this.store.getSetting('repoDigest')) ?? 'off',
     };
   }
@@ -491,7 +503,7 @@ export class AgentManager {
   }
 
   /** The brief, gate and board switches (ConsoleAgents). */
-  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'repoDigest'> {
+  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'workerWriteHint' | 'workerCheckHint' | 'briefReports' | 'verifyOnce' | 'lateRetire' | 'reportBatch' | 'briefAttach' | 'leanTeam' | 'repoDigest'> {
     const s = this.getSettings();
     return {
       briefSchema: s.briefSchema,
@@ -511,6 +523,14 @@ export class AgentManager {
       redFirstCheck: s.redFirstCheck,
       doneEvidence: s.doneEvidence,
       finishNudge: s.finishNudge,
+      workerWriteHint: s.workerWriteHint,
+      workerCheckHint: s.workerCheckHint,
+      briefReports: s.briefReports,
+      verifyOnce: s.verifyOnce,
+      lateRetire: s.lateRetire,
+      reportBatch: s.reportBatch,
+      briefAttach: s.briefAttach,
+      leanTeam: s.leanTeam,
       repoDigest: s.repoDigest,
     };
   }
@@ -1261,6 +1281,7 @@ export class AgentManager {
     this.store.archiveAgent(id, nowIso);
     this.store.expirePendingForAgent(id, nowIso);
     this.runtimes.delete(id);
+    this.flushReports(id); // reports held for it (setting reportBatch): dropped, since it is gone
     this.deltas.discard(id);
     this.hourCache.delete(id);
     this.wakeExternal(id);
@@ -1375,6 +1396,7 @@ export class AgentManager {
     this.record(rt, [{ kind: 'status', ts: nowIso, status: 'finished', ...(hadQueue ? { detail: 'messages waiting for it were dropped' } : {}) }]);
     this.journal.event(id, 'finished', report.eventText ?? (report.source === 'agent' ? `Finished: ${firstLine(report.outcome)}` : 'Marked as finished'));
     this.emitAgent(rt);
+    this.flushReports(id); // reports held for it (setting reportBatch): an inbox note each, as for a result that arrives after the finish
   }
 
   /** The distinct agents this one messaged or was messaged by, from the message log. */
@@ -1444,6 +1466,9 @@ export class AgentManager {
     this.shuttingDown = true; // processes stopped now are not failures: subagents must not report to parents that are going down too
     if (this.cutoffTimer) clearTimeout(this.cutoffTimer);
     this.cutoffTimer = null;
+    for (const timer of this.heldReports.timers.values()) clearTimeout(timer);
+    this.heldReports.timers.clear();
+    for (const id of this.heldReports.batch.parents()) this.heldReports.batch.drop(id); // in memory only, like the pending queue
     for (const id of [...this.externalWaiters.keys()]) this.wakeExternal(id);
     this.pending = [];
     for (const rt of this.runtimes.values()) {
@@ -1625,7 +1650,9 @@ export class AgentManager {
   private signature(rt: Runtime): string {
     // The spawn kinds are part of the MCP config, so a change to them relaunches a top-level agent too (its prompt may not change: a custom prompt, or a plain worker).
     const kinds = rt.config.spawnedBy == null ? this.spawnKinds() : [];
-    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt)) + (kinds.length > 0 ? `|kinds:${kinds.join(',')}` : '');
+    // The long-command hook is part of the agent's settings file (setting longBashFix): switching it relaunches the agent like the levers do.
+    const longBash = this.getSettings().longBashFix ? '|longBash' : '';
+    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt)) + (kinds.length > 0 ? `|kinds:${kinds.join(',')}` : '') + longBash;
   }
 
   /** The spawn kinds switched on besides build (reviewWorkers -> review, testWriter -> tests): listed in the orchestrator's MCP server as CONSOLE_KINDS. */
@@ -1672,7 +1699,11 @@ export class AgentManager {
       // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
       const terse = this.getSettings().tokenTools.caveman ? this.opts.cavemanPrompt : undefined;
-      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build', this.getSettings().reviewerRuns, this.getSettings().doneEvidence);
+      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build', this.getSettings().reviewerRuns, this.getSettings().doneEvidence, {
+        writeHint: this.getSettings().workerWriteHint,
+        checkHint: this.getSettings().workerCheckHint,
+        briefReports: this.getSettings().briefReports,
+      });
     }
     const s = this.getSettings();
     const role = effectiveRolePrompt(rt.config, {
@@ -1683,6 +1714,11 @@ export class AgentManager {
       testWriter: s.testWriter,
       advisorPrompt: s.orchestratorAdvisor === 'opus' && s.advisorPrompt,
       scalingRules: s.scalingRules,
+      verifyOnce: s.verifyOnce,
+      lateRetire: s.lateRetire,
+      briefAttach: s.briefAttach,
+      leanTeam: s.leanTeam,
+      checkHint: s.workerCheckHint,
     });
     const solo = s.orchestratorTools === 'solo' && rt.config.role === 'orchestrator' ? `
 
@@ -1814,6 +1850,8 @@ ${SOLO_PROMPT_LINE}` : '';
       rtkPath: this.rtkForHook(),
       advisorModel: advisorModelFor(settings.orchestratorAdvisor, rt.config.model, rt.config.spawnedBy != null),
       ownsGuardHook: this.leversOf(rt).owns ? path.join(path.dirname(this.opts.readGuardHook), 'owns-guard-hook.mjs') : null,
+      // Command files go next to mcp.json, under data/agents/<id>/ (outside the shared workspace).
+      longBashHook: this.getSettings().longBashFix ? { script: path.join(path.dirname(this.opts.readGuardHook), 'long-bash-hook.mjs'), dir: path.join(agentDir, 'bash') } : null,
     });
     if (agentSettings) {
       fs.mkdirSync(agentDir, { recursive: true });
@@ -2192,6 +2230,33 @@ ${SOLO_PROMPT_LINE}` : '';
     const status = this.status(rt);
     let message = formatResultMessage(name, shown, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }, atLimit);
     const parentId = rt.config.spawnedBy;
+    if (parentId && this.getSettings().reportBatch) {
+      // Setting reportBatch: the roster goes on the batch's message (flushReports), not on each report.
+      const now = this.now();
+      const report: HeldReport = { childId: id, childName: name, message, logText: text, failed: false, heldAt: now };
+      // Siblings that still owe the parent a result (given a task or follow-up, not reported yet, able to answer). Unlike
+      // runningSubagents/teamOf, a sibling whose process is still closing the turn it just reported in does not count.
+      const othersWorking = [...this.runtimes.values()].filter(
+        (o) => o !== rt && o.config.spawnedBy === parentId && o.finished === null && o.state !== 'stopped' && o.state !== 'error' && o.awaitingResult,
+      ).length;
+      const parentLive = this.runtimes.get(parentId)?.finished === null;
+      const { batch, timers } = this.heldReports;
+      this.emitAgent(rt); // `reported` / `reports` changed
+      if (shouldHold({ enabled: parentLive, failed: false, othersWorking, oldestHeldAt: batch.oldest(parentId), now })) {
+        batch.hold(parentId, report);
+        if (!timers.has(parentId)) {
+          const timer = setTimeout(() => {
+            timers.delete(parentId);
+            this.flushReports(parentId);
+          }, REPORT_HOLD_MS);
+          timer.unref();
+          timers.set(parentId, timer);
+        }
+        return;
+      }
+      this.flushReports(parentId, report);
+      return;
+    }
     if (parentId && this.getSettings().rosterReminders) {
       // The reporting worker's process may not have gone idle yet: it has just reported, so the roster says so.
       const roster = formatRoster(this.teamOf(parentId).map((e) => (e.name === name ? { ...e, state: 'reported' as const, seconds: null, sinceReport: 0 } : e)));
@@ -2236,6 +2301,10 @@ ${roster}`;
    */
   private reportToParent(child: Runtime, message: string, logText: string, failed: boolean): boolean {
     const parentId = child.config.spawnedBy;
+    if (failed && parentId && this.heldReports.batch.held(parentId).length > 0) {
+      // Setting reportBatch: a failure notice is never held; the reports held for the parent go in the same message, before it.
+      return this.flushReports(parentId, { childId: child.config.id, childName: child.config.name, message, logText, failed: true, heldAt: this.now() });
+    }
     const parent = parentId ? this.runtimes.get(parentId) : undefined;
     if (!parent) {
       this.log(`[${child.config.name}] its parent is gone: the result was dropped`);
@@ -2261,6 +2330,75 @@ ${roster}`;
     this.journal.event(parent.config.id, 'message_received', failed ? `${childName} failed` : `Result from ${childName}`, child.config.id);
     this.journal.event(child.config.id, 'message_sent', `Reported to ${parent.config.name}`, parent.config.id);
     return true;
+  }
+
+  /**
+   * Setting reportBatch: delivers the reports held for the parent, then `extra`, as ONE message (the roster line once, at the end),
+   * with the journal lines once per report and the console hook once per result, in arrival order, after the send. A finished
+   * parent gets nothing (one inbox note per report, as in reportToParent); a deleted one: dropped. Clears the parent's hold timer.
+   * True when the parent got the message.
+   */
+  private flushReports(parentId: string, extra?: HeldReport): boolean {
+    const { batch, timers } = this.heldReports;
+    const timer = timers.get(parentId);
+    if (timer) clearTimeout(timer);
+    timers.delete(parentId);
+    const all = batch.take(parentId);
+    if (extra) all.push(extra);
+    if (all.length === 0) return false;
+    const names = all.map((r) => r.childName).join(', ');
+    const parent = this.runtimes.get(parentId);
+    if (!parent) {
+      this.log(`[${names}] the parent is gone: ${all.length} result(s) dropped`);
+      return false;
+    }
+    if (parent.finished) {
+      for (const r of all) {
+        const shown = oneLineText(r.logText);
+        this.consoleHooks?.systemNote(
+          parentId,
+          `${r.childName} ${r.failed ? 'failed' : 'finished'} after ${parent.config.name} had finished`,
+          `${shown.length > 300 ? `${shown.slice(0, 299)}…` : shown} (the whole text is in ${r.childName}'s chat)`,
+        );
+      }
+      return false;
+    }
+    const results = all.filter((r) => !r.failed);
+    let roster = '';
+    if (results.length > 0 && this.getSettings().rosterReminders) {
+      // A worker in the batch may not have gone idle yet: it has reported, so the roster says so.
+      const reported = new Set(results.map((r) => r.childName));
+      roster = formatRoster(
+        this.teamOf(parentId).map((e) => (reported.has(e.name) && e.state !== 'retired' ? { ...e, state: 'reported' as const, seconds: null, sinceReport: e.sinceReport ?? 0 } : e)),
+      );
+    }
+    try {
+      this.sendMessage(parentId, joinReports(all, roster), { automated: true });
+    } catch (err) {
+      this.log(`[${names}] could not deliver ${all.length} result(s) to ${parent.config.name}: ${errText(err)}`);
+      return false;
+    }
+    for (const r of all) {
+      this.journal.message(r.childId, parentId, r.logText);
+      this.journal.event(parentId, 'message_received', r.failed ? `${r.childName} failed` : `Result from ${r.childName}`, r.childId);
+      this.journal.event(r.childId, 'message_sent', `Reported to ${parent.config.name}`, parentId);
+    }
+    for (const r of results) {
+      try {
+        this.consoleHooks?.onWorkerResult?.(r.childId, parentId, r.logText);
+      } catch (err) {
+        this.log(`[${r.childName}] report hook failed: ${errText(err)}`);
+      }
+    }
+    return true;
+  }
+
+  /** Setting reportBatch: flushes every parent whose oldest held report has waited REPORT_HOLD_MS (what the hold timers do; for tests with a fake clock). */
+  flushDueReports(now: number): void {
+    for (const parentId of this.heldReports.batch.parents()) {
+      const oldest = this.heldReports.batch.oldest(parentId);
+      if (oldest !== null && now - oldest >= REPORT_HOLD_MS) this.flushReports(parentId);
+    }
   }
 
   private updateWindows(agentId: string, fiveHour: UsageWindows['fiveHour'], sevenDay: UsageWindows['sevenDay']): void {
@@ -2374,6 +2512,25 @@ ${roster}`;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(dest, text);
     return true;
+  }
+
+  /**
+   * ConsoleAgents (setting briefAttach): the text of the agent's most recent message from the user. The transcript stores no `automated` flag, so
+   * a console or agent line is told apart by its text: those all start with '[' ("[console]", "[result from", "[request from", "[message from").
+   * Null when there is none.
+   */
+  lastUserRequest(id: string): string | null {
+    let before = this.store.lastSeq(id) + 1;
+    while (before > 1) {
+      const page = this.store.listTranscriptBefore(id, before, 200);
+      if (page.length === 0) break;
+      for (let i = page.length - 1; i >= 0; i--) {
+        const item = page[i]!;
+        if (item.kind === 'user_message' && item.text.trim() !== '' && !item.text.trimStart().startsWith('[')) return item.text;
+      }
+      before = page[0]!.seq;
+    }
+    return null;
   }
 
   /** The user's original request: the agent's first user message that is not a console or worker message. Empty when there is none. */

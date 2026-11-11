@@ -58,7 +58,7 @@ const HELPERS = `(() => {
     markEditor(text) {
       document.querySelectorAll('[data-hd-edit]').forEach((e) => e.removeAttribute('data-hd-edit'));
       const fields = Array.from(document.querySelectorAll('input, textarea')).filter((e) => shown(e) && (e.tagName === 'TEXTAREA' || textBox(e)) && !FILTERISH.test(desc(e)) && e.value === text);
-      const editable = Array.from(document.querySelectorAll('[contenteditable=""], [contenteditable=true]')).filter((e) => shown(e) && norm(e.textContent) === text);
+      const editable = Array.from(document.querySelectorAll('[contenteditable]')).filter((e) => e.isContentEditable && shown(e) && norm(e.textContent) === text);
       const el = fields[0] || editable[0];
       if (!el) return false;
       el.setAttribute('data-hd-edit', '1');

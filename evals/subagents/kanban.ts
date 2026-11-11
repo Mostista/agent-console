@@ -7,7 +7,7 @@
  */
 import type { Locator, Page } from 'playwright-core';
 import type { Interaction } from './app-check.js';
-import { bodyText, findButton, sleep } from './dom.js';
+import { findButton, sleep } from './dom.js';
 import { DELETE, EDIT, TEXT_FIELD, orderIn } from './hard-dom.js';
 
 /** The cards the check types in. B is the one that moves; A has no due date; the sort puts D, C, A in that order. */
@@ -50,6 +50,29 @@ const KB_HELPERS = `(() => {
   const SKIP = ['OPTION', 'SELECT', 'BUTTON', 'INPUT', 'TEXTAREA', 'SCRIPT', 'STYLE', 'LABEL'];
   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  // A card title may sit in an always-editable text box: like hard-dom.ts content(), the text of the page includes the values of visible text boxes,
+  // except search / filter boxes and the box new cards are typed into (marked data-kb-add by addFields).
+  const FILTERISH = /filter|search|find/i;
+  const desc = (el) => [el.placeholder, el.name, el.id, el.getAttribute('aria-label'), ...Array.from(el.labels || []).map((l) => l.textContent)].filter(Boolean).join(' ');
+  const box = (el) => (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && ['', 'text'].includes((el.getAttribute('type') || '').toLowerCase()))) && !el.hasAttribute('data-kb-add') && !FILTERISH.test(desc(el)) && shown(el);
+  const boxes = (el) => Array.from(el.querySelectorAll('input, textarea')).filter(box);
+  // innerText, with box values spliced in where the boxes are (a subtree without boxes is read with innerText, exactly as before).
+  const text = (root) => {
+    if (boxes(root).length === 0) return root.innerText;
+    const out = [];
+    const walk = (n) => {
+      if (n.nodeType === 3) { const t = norm(n.textContent); if (t) out.push(t); return; }
+      if (n.nodeType !== 1) return;
+      if (['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT'].includes(n.tagName)) return;
+      if (n !== root && !shown(n)) return;
+      if (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA') { if (box(n) && n.value) out.push(n.value); return; }
+      if (boxes(n).length === 0) { out.push(n.innerText); return; }
+      for (const c of Array.from(n.childNodes)) walk(c);
+    };
+    walk(root);
+    return out.join('\\n');
+  };
+  const has = (el, t) => (el.textContent || '').includes(t) || boxes(el).some((b) => b.value.includes(t));
   const heads = () => {
     const out = {};
     for (const el of document.body.querySelectorAll('*')) {
@@ -79,19 +102,19 @@ const KB_HELPERS = `(() => {
     return out;
   };
   window.__kb = {
-    columns() { const r = roots(); if (!r) return null; const o = {}; for (const k of Object.keys(r)) o[k] = r[k].innerText; return o; },
-    columnOf(title) { const r = roots(); if (!r) return null; for (const k of ['todo', 'doing', 'done']) if (r[k] && r[k].innerText.includes(title)) return k; return null; },
+    text() { return text(document.body); },
+    columns() { const r = roots(); if (!r) return null; const o = {}; for (const k of Object.keys(r)) o[k] = text(r[k]); return o; },
+    columnOf(title) { const r = roots(); if (!r) return null; for (const k of ['todo', 'doing', 'done']) if (r[k] && text(r[k]).includes(title)) return k; return null; },
     markColumn(key) { document.querySelectorAll('[data-kb-col]').forEach((e) => e.removeAttribute('data-kb-col')); const r = roots(); if (!r || !r[key]) return false; r[key].setAttribute('data-kb-col', '1'); return true; },
     markCard(title, others) {
       document.querySelectorAll('[data-kb-card]').forEach((e) => e.removeAttribute('data-kb-card'));
       const skip = ['SCRIPT', 'STYLE', 'OPTION', 'HTML', 'BODY'];
-      const leaves = Array.from(document.body.querySelectorAll('*')).filter((el) => !skip.includes(el.tagName) && shown(el) && (el.textContent || '').includes(title) && !Array.from(el.children).some((c) => (c.textContent || '').includes(title)));
+      const leaves = Array.from(document.body.querySelectorAll('*')).filter((el) => !skip.includes(el.tagName) && shown(el) && (box(el) ? el.value.includes(title) : (el.textContent || '').includes(title) && !Array.from(el.children).some((c) => has(c, title))));
       for (const leaf of leaves) {
         let el = leaf.closest('button') ? leaf.closest('button').parentElement : leaf;
         let found = null;
         while (el && el !== document.body) {
-          const text = el.textContent || '';
-          if (others.some((o) => text.includes(o))) break;
+          if (others.some((o) => has(el, o))) break;
           if (el.querySelector('button, [role=button]')) { found = el; break; }
           el = el.parentElement;
         }
@@ -102,7 +125,7 @@ const KB_HELPERS = `(() => {
     markEditor(title) {
       document.querySelectorAll('[data-kb-edit]').forEach((e) => e.removeAttribute('data-kb-edit'));
       const fields = Array.from(document.querySelectorAll('input, textarea')).filter((e) => shown(e) && e.type !== 'checkbox' && e.type !== 'date' && e.type !== 'search' && e.value === title);
-      const editable = Array.from(document.querySelectorAll('[contenteditable=""], [contenteditable=true]')).filter((e) => shown(e) && norm(e.textContent) === title);
+      const editable = Array.from(document.querySelectorAll('[contenteditable]')).filter((e) => e.isContentEditable && shown(e) && norm(e.textContent) === title);
       const el = fields[0] || editable[0];
       if (!el) return false;
       el.setAttribute('data-kb-edit', '1');
@@ -121,6 +144,12 @@ const ALL_TITLES: string[] = [...Object.values(KANBAN_CARDS).map((c) => c.title)
 
 async function ready(page: Page): Promise<void> {
   await page.evaluate(KB_HELPERS);
+}
+
+/** The text of the page: innerText with the values of visible text boxes (a title shown in an always-editable box), except search and add boxes. */
+async function pageText(page: Page): Promise<string> {
+  await ready(page);
+  return (await page.evaluate('window.__kb.text()')) as string;
 }
 
 async function columnOf(page: Page, title: string): Promise<ColumnKey | null> {
@@ -183,6 +212,9 @@ async function addFields(page: Page): Promise<AddFields> {
     title = f;
   }
   if (!title) throw new Error('no text box to type a card title into');
+  // the add box is not part of the text of the page (it holds what is being typed, not a card)
+  await page.evaluate(() => document.querySelectorAll('[data-kb-add]').forEach((e) => e.removeAttribute('data-kb-add')));
+  await title.evaluate((e) => e.setAttribute('data-kb-add', '1'));
   const form = title.locator('xpath=ancestor::form[1]');
   const scope = (await form.count()) > 0 ? form : undefined;
   const dueIn = (scope ?? page).locator('input[type=date]').filter({ visible: true });
@@ -205,8 +237,22 @@ async function moveCard(page: Page, title: string, dir: 'right' | 'left'): Promi
   const from = await columnOf(page, title);
   if (!from) throw new Error(`"${title}" is not in any column`);
   const c = await card(page, title);
+  const want = dir === 'right' ? RIGHT : LEFT;
   const opposite = dir === 'right' ? LEFT : RIGHT;
-  if (await clickLabelled(c, dir === 'right' ? RIGHT : LEFT, opposite)) return 'button';
+  // A button's direction comes from its visible text ("← Prev"); its aria-label or title ('Move "Buy milk" to Doing') counts only when the
+  // visible text gives no direction.
+  const loc = c.locator('button, [role=button], input[type=button], summary');
+  const labels = await loc.evaluateAll((els) => els.map((e) => (e.getClientRects().length ? { text: ((e as HTMLElement).innerText || (e as HTMLInputElement).value || '').trim(), aux: [e.getAttribute('aria-label') || '', e.getAttribute('title') || ''].join(' ').trim() } : null)));
+  const i = labels.findIndex((l) => {
+    if (!l) return false;
+    const label = RIGHT.test(l.text) || LEFT.test(l.text) ? l.text : l.aux;
+    return label !== '' && want.test(label) && !opposite.test(label);
+  });
+  if (i >= 0) {
+    await loc.nth(i).click();
+    await sleep(150);
+    return 'button';
+  }
   const target = COLUMN_KEYS[COLUMN_KEYS.indexOf(from) + (dir === 'right' ? 1 : -1)];
   if (!target) throw new Error(`"${title}" is already in the ${dir === 'right' ? 'last' : 'first'} column`);
   await page.evaluate(`window.__kb.markColumn(${JSON.stringify(target)})`);
@@ -291,7 +337,7 @@ async function sortByDue(page: Page): Promise<string> {
 }
 
 const expectOnly = async (page: Page, show: readonly string[], hide: readonly string[], what: string): Promise<void> => {
-  const t = await bodyText(page);
+  const t = await pageText(page);
   const missing = show.filter((s) => !t.includes(s));
   if (missing.length > 0) throw new Error(`${what}: "${missing.join('", "')}" is not shown`);
   const leaked = hide.filter((h) => t.includes(h));
@@ -306,7 +352,7 @@ export const kanbanInteraction: Interaction = async (page, steps) => {
   });
   await steps.run('add a card with a title', async () => {
     await addCard(page, A.title, '');
-    if (!(await bodyText(page)).includes(A.title)) throw new Error(`"${A.title}" is not on the page after adding it`);
+    if (!(await pageText(page)).includes(A.title)) throw new Error(`"${A.title}" is not on the page after adding it`);
   });
   await steps.run('a new card lands in To do', async () => {
     const col = await columnOf(page, A.title);
@@ -314,7 +360,7 @@ export const kanbanInteraction: Interaction = async (page, steps) => {
   });
   await steps.run('add cards with a due date', async () => {
     for (const k of [B, C, D]) await addCard(page, k.title, k.due);
-    const t = await bodyText(page);
+    const t = await pageText(page);
     const missing = [B, C, D].filter((k) => !t.includes(k.title)).map((k) => k.title);
     if (missing.length > 0) throw new Error(`not on the page after adding: ${missing.join(', ')}`);
     // the due date is shown on the card (the year at least) or kept in a date field; not required to be displayed, so only the cards are checked

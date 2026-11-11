@@ -280,6 +280,12 @@ export interface AgentSettingsInput {
   advisorModel?: string | null;
   /** owns-guard hook script: adds the PreToolUse Write/Edit hook. Null or omitted: none (ownership off, or the agent is not a worker with `owns`). */
   ownsGuardHook?: string | null;
+  /**
+   * long-bash hook (hooks/long-bash-hook.mjs, setting longBashFix): adds a PreToolUse Bash hook that writes a command too long for
+   * Git Bash's -c argument (MSYS2 cuts it at 8,186 characters) to a file in `dir` and runs `source '<file>'` instead. The hook itself
+   * acts only on Windows in bypassPermissions mode. Null or omitted: no hook.
+   */
+  longBashHook?: { script: string; dir: string } | null;
 }
 
 /** The PreToolUse hook that lets rtk rewrite Bash commands (`rtk hook claude` prints JSON with hookSpecificOutput.updatedInput.command). */
@@ -295,6 +301,12 @@ export function buildOwnsGuardHookEntry(hookScriptPath: string): { matcher: stri
   return { matcher: OWNS_GUARD_MATCHER, hooks: [{ type: 'command', command: `node "${hookScriptPath.split('\\').join('/')}"` }] };
 }
 
+/** The PreToolUse hook that moves a too-long Bash command into a file (hooks/long-bash-hook.mjs; `dir` holds the command files). */
+export function buildLongBashHookEntry(script: string, dir: string): { matcher: string; hooks: Array<{ type: 'command'; command: string }> } {
+  const fwd = (p: string): string => p.split('\\').join('/');
+  return { matcher: 'Bash', hooks: [{ type: 'command', command: `node "${fwd(script)}" "${fwd(dir)}"` }] };
+}
+
 /**
  * Contents of the per-agent --settings file, or null when the agent needs none (off mode without fast mode).
  * `fastMode` only takes effect for models that support it, so it is never written for the others.
@@ -307,6 +319,8 @@ export function buildAgentSettings(input: AgentSettingsInput): Record<string, un
   // PreToolUse already holds the read guard in lean and ultra: append, never replace.
   if (input.rtkPath) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildRtkHookEntry(input.rtkPath)];
   if (input.ownsGuardHook) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildOwnsGuardHookEntry(input.ownsGuardHook)];
+  // Matching hooks run in parallel on the original input, so the order of these entries does not change what each one sees.
+  if (input.longBashHook) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildLongBashHookEntry(input.longBashHook.script, input.longBashHook.dir)];
   if (Object.keys(hooks).length > 0) settings.hooks = hooks;
   if (input.fastMode && supportsFastMode(input.model)) settings.fastMode = true;
   if (input.advisorModel) settings.advisorModel = input.advisorModel;

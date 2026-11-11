@@ -19,6 +19,8 @@ export const EVALUATOR_MODEL = 'claude-sonnet-5-5';
 export const EVALUATOR_TOOLS = 'Read,Glob,Grep,Bash';
 export const EVALUATOR_MAX_TURNS = 12;
 export const EVALUATOR_TIMEOUT_MS = 120_000;
+/** After a timeout kill, how long to wait for the process to exit before reporting the timeout anyway (only reached if the kill fails). */
+export const EVALUATOR_KILL_FALLBACK_MS = 10_000;
 /** The most files the prompt lists. */
 export const EVALUATOR_MAX_FILES = 60;
 
@@ -250,11 +252,16 @@ export function runEvaluator(prompt: string, options: EvaluatorRunOptions, now: 
       resolve(outcome('error'));
       return;
     }
+    // On a timeout the outcome is reported only once the killed process has exited ('exit' below), so it no longer runs in (and locks) the
+    // work folder: taskkill is asynchronous and takes well over 500 ms on a busy machine. The fallback only covers a kill that never lands.
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child.pid);
-      setTimeout(() => finish(outcome('timeout')), 500).unref();
+      setTimeout(() => finish(outcome('timeout')), EVALUATOR_KILL_FALLBACK_MS).unref();
     }, timeoutMs);
+    child.on('exit', () => {
+      if (timedOut) finish(outcome('timeout'));
+    });
     child.stdout?.on('data', (c: Buffer) => {
       if (stdout.length < 2_000_000) stdout += c.toString('utf8');
     });

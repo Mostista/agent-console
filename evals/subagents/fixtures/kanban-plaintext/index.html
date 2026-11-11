@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Kanban</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="styles.css"></head>
+<body>
+<h1>Kanban</h1>
+<form id="add">
+  <input id="title" placeholder="Card title" aria-label="Title">
+  <input id="due" type="date" aria-label="Due date">
+  <button type="submit">Add card</button>
+</form>
+<div id="tools">
+  <input id="search" type="search" placeholder="Search" aria-label="Search">
+  <label><input type="checkbox" id="sort"> Sort by due date</label>
+</div>
+<div id="board"></div>
+<script src="app.js"></script>
+</body></html>

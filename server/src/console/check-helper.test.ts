@@ -20,10 +20,12 @@ interface Summary {
   missing?: string[];
   note?: string;
   error?: string;
+  viewport?: { width: number; height: number };
+  script?: { ok: boolean; result?: unknown; error?: string };
 }
 
-function run(cwd: string, file = 'index.html', script = HELPER): { code: number | null; summary: Summary } {
-  const r = spawnSync(process.execPath, [script, file], { cwd, encoding: 'utf8', timeout: 60_000 });
+function run(cwd: string, file = 'index.html', script = HELPER, extra: string[] = []): { code: number | null; summary: Summary } {
+  const r = spawnSync(process.execPath, [script, file, ...extra], { cwd, encoding: 'utf8', timeout: 90_000 });
   return { code: r.status, summary: JSON.parse(r.stdout.trim().split('\n').pop()!) as Summary };
 }
 
@@ -60,6 +62,64 @@ describe('server/hooks/console-check.mjs', () => {
     const { code, summary } = run(dir, 'nope.html');
     expect(code).toBe(1);
     expect(summary).toMatchObject({ ok: false, error: 'file not found' });
+  });
+
+  describe('--viewport and --script', () => {
+    it('--viewport 375x700 opens the page at that size (read back by a --script), options before the file', () => {
+      fs.writeFileSync(path.join(dir, 'width.mjs'), 'export default async (page) => ({ w: await page.evaluate(() => window.innerWidth) });\n');
+      const r = spawnSync(process.execPath, [HELPER, '--viewport', '375x700', '--script', path.join(dir, 'width.mjs'), 'index.html'], { cwd: GOOD_APP, encoding: 'utf8', timeout: 90_000 });
+      const summary = JSON.parse(r.stdout.trim().split('\n').pop()!) as Summary;
+      expect(summary).toMatchObject({ ok: true, mode: 'playwright', title: 'Shared notes', viewport: { width: 375, height: 700 }, script: { ok: true, result: { w: 375 } } });
+      expect(r.status).toBe(0);
+    }, 90_000);
+
+    it('a script that types and clicks returns what it saw, exit 0 (script path relative to the current folder)', () => {
+      for (const f of fs.readdirSync(GOOD_APP)) fs.copyFileSync(path.join(GOOD_APP, f), path.join(dir, f));
+      fs.writeFileSync(
+        path.join(dir, 'steps.mjs'),
+        [
+          'export default async (page, { url, viewport }) => {',
+          "  await page.fill('#title', 'Buy milk');",
+          "  await page.fill('#tags', 'home');",
+          "  await page.click('#add-form button[type=submit]');",
+          "  const text = await page.textContent('#notes');",
+          '  return { added: text.includes(\'Buy milk\'), url: typeof url, viewport };',
+          '};',
+          '',
+        ].join('\n'),
+      );
+      const { code, summary } = run(dir, 'index.html', HELPER, ['--script', 'steps.mjs']);
+      expect(summary).toMatchObject({ ok: true, mode: 'playwright', consoleErrors: [], pageErrors: [], script: { ok: true, result: { added: true, url: 'string', viewport: null } } });
+      expect(summary.viewport).toBeUndefined();
+      expect(code).toBe(0);
+    }, 90_000);
+
+    it('a script that throws: script.ok false with its message, ok false, exit 1', () => {
+      fs.writeFileSync(path.join(dir, 'bad.mjs'), "export default async (page) => { await page.title(); throw new Error('no Add button found'); };\n");
+      const { code, summary } = run(GOOD_APP, 'index.html', HELPER, ['--script', path.join(dir, 'bad.mjs')]);
+      expect(code).toBe(1);
+      expect(summary).toMatchObject({ ok: false, mode: 'playwright', consoleErrors: [], pageErrors: [], script: { ok: false } });
+      expect(summary.script!.error).toContain('no Add button found');
+    }, 90_000);
+
+    it('an invalid --viewport is a usage error, exit 2', () => {
+      for (const bad of [['--viewport', '375'], ['--viewport', 'wide'], ['--viewport']]) {
+        const { code, summary } = run(GOOD_APP, 'index.html', HELPER, bad);
+        expect(code).toBe(2);
+        expect(summary.ok).toBe(false);
+        expect(summary.error).toContain('usage: node console-check.mjs <file.html>');
+      }
+    });
+
+    it('without a browser a --script is not run: script.ok false, exit 1', () => {
+      fs.writeFileSync(path.join(dir, 'index.html'), '<title>Plain</title><script>var a = 1;</script>');
+      fs.writeFileSync(path.join(dir, 'steps.mjs'), 'export default async () => 1;\n');
+      const copy = path.join(dir, 'console-check.mjs');
+      fs.copyFileSync(HELPER, copy);
+      const { code, summary } = run(dir, 'index.html', copy, ['--script', 'steps.mjs']);
+      expect(code).toBe(1);
+      expect(summary).toMatchObject({ ok: false, mode: 'syntax-only', syntaxErrors: [], script: { ok: false, error: 'no browser: the script was not run' } });
+    });
   });
 
   describe('without Playwright (a copy outside the repo and outside any node_modules)', () => {

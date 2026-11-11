@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>List</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="styles.css"></head>
+<body><h1>List</h1>
+<form id="add"><input id="text" placeholder="New item" aria-label="New item">
+<button type="submit">Add</button></form>
+<div><input id="filter" placeholder="Filter" aria-label="Filter">
+<button id="undo" type="button">Undo</button>
+<button id="export" type="button">Export CSV</button></div>
+<ul id="items"></ul>
+<textarea id="csv" rows="6" readonly hidden aria-label="CSV"></textarea>
+<script src="app.js"></script></body></html>

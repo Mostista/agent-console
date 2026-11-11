@@ -45,7 +45,8 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
     async cleanup() {
       await runtime.manager.shutdown();
       runtime.store.close();
-      // a child that was just killed can hold the folder for a moment on Windows (EPERM): retry instead of failing the test
+      // Every child must have exited before this: on Windows a live process whose cwd is inside dataDir makes rmSync throw EPERM at once
+      // (Node 24 does not retry that error, maxRetries only covers EBUSY-like ones), so a remove failure here points at a process leak.
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };

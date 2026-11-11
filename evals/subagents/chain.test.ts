@@ -132,6 +132,14 @@ describe.skipIf(!haveChrome)('chain in headless Chrome', () => {
     expect(failed(o)).toEqual(names(CHAIN_IDS.filter((id) => down.has(id))));
   }, 240_000);
 
+  // Regression fixture (.tmp/c5/multi-failures.md A1): a list app from a multi-4 run that shows its export as a one-column CSV in a text area
+  // (header `text`, no comma in the edited, filtered view); the check used to reject it for having no comma.
+  it('a list app that shows a one-column CSV in a text area passes every step', async () => {
+    const o = await run(path.join(FIXTURES_DIR, 'chain-onecol'));
+    expect(o.steps.filter((s) => !s.ok)).toEqual([]);
+    expect(o.ok).toBe(true);
+  }, 240_000);
+
   it('a page that is not a list fails at the first step without throwing', async () => {
     const o = await run(path.join(FIXTURES_DIR, 'landing-good'));
     expect(o.ok).toBe(false);
