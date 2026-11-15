@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
-// (tool_use + tool_result), "fail" (a turn that ends with is_error), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
+// (tool_use + tool_result), "fail" (a turn that ends with is_error), "failall" (that turn and every later turn of the process fail),
+// "limit" / "limitweekly" (a turn the plan refuses: the real session-limit / weekly-limit result text, is_error), "longtool" (a Bash call
+// with a 30 min time-out that never returns), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
 // The console's handoff ask ("[console] ... handoff_note ..." / "... handoff note ...") takes 300 ms, so a test can save a note before the turn ends.
 // A worker's task carries the user's request after the brief (service.ts REQUEST_HEADING): the special texts are matched on the brief alone.
 // Context: every turn reports about 1.2k + 100 per turn (cache_read grows with the turn count), so a threshold of 1000 is past from the first turn.
@@ -34,6 +36,13 @@ let closed = false;
 let merging = false;
 let endMerge = null;
 const merged = [];
+/** Set by "failall": every turn of this process from then on ends with is_error. */
+let failAll = false;
+/** The plan's refusal, as the real CLI words it (two variants: the session window and the weekly one). */
+const LIMIT_TEXT = {
+  limit: "You've hit your session limit · resets 10:50am (Asia/Dubai) (error type rate_limit, HTTP 429, request_id req_011CVfake)",
+  limitweekly: "You've hit your weekly limit · resets Nov 20, 9am (Asia/Dubai)",
+};
 /** The heading the console puts before the user's request in a worker's task (server/src/console/service.ts REQUEST_HEADING). */
 const USER_REQUEST = "\n\nThe user's request, word for word";
 
@@ -110,14 +119,31 @@ async function handle(full, content = full) {
     if (text === 'busy') return new Promise(() => {}); // mid-turn for good: a silent worker
   }
 
-  if (text === 'fail') {
+  if (text === 'longtool') {
+    // A Bash call with its own 30 minute time-out that never returns: silent, but inside its declared time.
+    out({ type: 'assistant', message: { id: mid + 'a', model, role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${uid()}`, name: 'Bash', input: { command: 'npm test', timeout: 1_800_000 } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    return new Promise(() => {});
+  }
+
+  if (text === 'failall') failAll = true;
+  const limitText = LIMIT_TEXT[text];
+  if (limitText) {
+    // The plan refused: a warning-level rate_limit_event first (never a limit on its own), then the error result.
+    out({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'allowed_warning', unifiedWindows: { five_hour: { utilization: 0.99, resetsAt: 1793320200 }, seven_day: { utilization: 0.6, resetsAt: 1793793600 } } },
+      session_id: sessionId,
+    });
+  }
+
+  if (text === 'fail' || failAll || limitText) {
     tokens += 1104 + ctxBase;
     cost += 0.01;
     out({
       type: 'result',
-      subtype: 'error_during_execution',
+      subtype: limitText ? 'success' : 'error_during_execution',
       is_error: true,
-      result: 'boom: simulated failure\nsecond line',
+      result: limitText ?? 'boom: simulated failure\nsecond line',
       num_turns: 1,
       duration_ms: 50,
       session_id: sessionId,

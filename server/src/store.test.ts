@@ -65,10 +65,65 @@ describe('Store runtime tables', () => {
     store.insertAgent(config, 't');
     store.createSession({ agentId: 'a1', gen: 1, sessionId: 'sid', startedAt: 't', model: null });
     store.setAgentState('a1', 'working', null);
-    expect(store.recoverAfterCrash('now')).toEqual(['a1']);
+    expect(store.recoverAfterCrash('now')).toEqual({ recovered: ['a1'], interrupted: ['a1'] });
+    expect(store.getAgent('a1')).toMatchObject({ interrupted: 'restart', interruptedDoing: 'working' });
     expect(store.getAgent('a1')?.state).toBe('stopped');
     expect(store.latestSession('a1')).toMatchObject({ endedAt: 'now', reason: 'server_restart' });
-    expect(store.recoverAfterCrash('later')).toEqual([]);
+    expect(store.recoverAfterCrash('later')).toEqual({ recovered: [], interrupted: [] });
+    store.close();
+  });
+
+  it('migration 15: the message queue keeps rows in arrival order, per agent, and archiving deletes them', () => {
+    const store = new Store(':memory:');
+    store.insertAgent(config, 't');
+    store.insertAgent({ ...config, id: 'a2' }, 't');
+    const img = [{ mediaType: 'image/png', data: 'AAAA' }] as never;
+    const one = store.enqueue({ agentId: 'a1', at: 't1', origin: 'user', fromId: null, text: 'one', images: img });
+    const two = store.enqueue({ agentId: 'a2', at: 't2', origin: 'parent', fromId: 'a1', text: 'two', images: null });
+    const three = store.enqueue({ agentId: 'a1', at: 't3', origin: 'console', fromId: null, text: 'three', images: null });
+    expect(one < two && two < three).toBe(true);
+    expect(store.listQueue('a1')).toEqual([
+      { id: one, agentId: 'a1', at: 't1', origin: 'user', fromId: null, text: 'one', images: img },
+      { id: three, agentId: 'a1', at: 't3', origin: 'console', fromId: null, text: 'three', images: null },
+    ]);
+    expect(store.listAllQueues().map((r) => r.text)).toEqual(['one', 'two', 'three']);
+    store.deleteQueued(one);
+    expect(store.listQueue('a1').map((r) => r.text)).toEqual(['three']);
+    store.archiveAgent('a1', 'later');
+    expect(store.listQueue('a1')).toEqual([]);
+    store.clearQueue('a2');
+    expect(store.listAllQueues()).toEqual([]);
+    store.close();
+  });
+
+  it('migration 15: pause, interrupted, owns, user requests, asked parent and nudged_at are stored and read back', () => {
+    const store = new Store(':memory:');
+    store.insertAgent(config, 't');
+    expect(store.getAgent('a1')).toMatchObject({ paused: false, interrupted: null, interruptedDoing: null, owns: null, userRequests: [], askedParent: false });
+    store.setPaused('a1', true);
+    store.setInterrupted('a1', 'stall', 'Bash: npm test');
+    store.setOwns('a1', ['src/a.ts']);
+    store.setUserRequests('a1', ['build it', 'and test it']);
+    store.setAskedParent('a1', true);
+    expect(store.getAgent('a1')).toMatchObject({ paused: true, interrupted: 'stall', interruptedDoing: 'Bash: npm test', owns: ['src/a.ts'], userRequests: ['build it', 'and test it'], askedParent: true });
+    store.setInterrupted('a1', null, 'ignored');
+    expect(store.getAgent('a1')).toMatchObject({ interrupted: null, interruptedDoing: null });
+    // an agent already marked keeps its own cause at crash recovery
+    store.setInterrupted('a1', 'pause', 'thinking');
+    store.setAgentState('a1', 'working', null);
+    expect(store.recoverAfterCrash('now').interrupted).toEqual([]);
+    expect(store.getAgent('a1')).toMatchObject({ interrupted: 'pause', state: 'stopped' });
+    const item: InboxItem = {
+      id: 'q1', agentId: 'a1', kind: 'question', title: 'q', detail: null, tool: null, status: 'pending', comment: null, createdAt: 't', resolvedAt: null,
+      blocking: false, agentSays: null, longInput: false, deliveryFailed: false,
+    };
+    store.insertInboxItem(item);
+    expect(store.nudgedAt('q1')).toBeNull();
+    store.setNudgedAt('q1', 'n1');
+    expect(store.nudgedAt('q1')).toBe('n1');
+    store.setSetting('teamPaused', 'true');
+    store.deleteSetting('teamPaused');
+    expect(store.getSetting('teamPaused')).toBeUndefined();
     store.close();
   });
 

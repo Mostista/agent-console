@@ -120,8 +120,13 @@ export function formatResultMessage(name: string, text: string, usage?: WorkerUs
 /** One worker as the `team` tool lists it. */
 export interface TeamEntry {
   name: string;
-  /** working: owes a result; reported: delivered at least one and idle; retired: on the shelf; failed: errored or stopped without a report. */
-  state: 'working' | 'reported' | 'retired' | 'failed';
+  /**
+   * working: on its task or a follow-up; queued: its task waits (a worker slot, a usage limit); paused: the user paused it or the team;
+   * interrupted: its turn was cut short and the console continues it; asking: waits for the parent's answer to its question;
+   * reported: delivered its result and owes none; idle: never given a task; failed: errored or stopped by the user without reporting;
+   * retired: on the shelf.
+   */
+  state: 'working' | 'queued' | 'paused' | 'interrupted' | 'asking' | 'reported' | 'idle' | 'failed' | 'retired';
   reports: number;
   tokens: number;
   /** Seconds since the task or follow-up the worker is on was sent; null when it is not working. */

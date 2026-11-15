@@ -1,12 +1,17 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ServerMessage, WorkState } from '@console/shared';
 import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 
-// One pause model: every agent has a `paused` flag and one `held` queue. Pause-all pauses every agent; a pause from the
-// menu pauses one. See AgentManager.pauseAll / resumeAll / pause / resume.
+// C2: pause has one meaning, for one agent or the whole team: stop now, keep everything, continue on resume.
+// C3: a turn cut short by a pause is continued on the same session; the parent is not told it failed.
 
 const runtimes: TestRuntime[] = [];
-function setup(): TestRuntime {
-  const rt = makeRuntime();
+function setup(options: Parameters<typeof makeRuntime>[0] = {}): TestRuntime {
+  process.env.LOG_LEVEL = 'silent';
+  const rt = makeRuntime(options);
   runtimes.push(rt);
   return rt;
 }
@@ -14,90 +19,152 @@ afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((r) => r.cleanup()));
 });
 
-const mk = (rt: TestRuntime, name: string) => rt.manager.createAgent({ name, model: 'claude-haiku-5-5' }).config.id;
+const mk = (rt: TestRuntime, name: string, extra: Record<string, unknown> = {}) => rt.manager.createAgent({ name, model: 'claude-haiku-5-5', ...extra }).config.id;
 const status = (rt: TestRuntime, id: string) => rt.manager.getAgent(id).status;
 const userTexts = (rt: TestRuntime, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
+/** The fake's 'busy' turn has run its one tool call: it is mid-turn with no tool open. */
+const toolDone = (rt: TestRuntime, id: string) => rt.manager.transcript(id, 0, 100).items.some((i) => i.kind === 'tool_result');
+const byName = (rt: TestRuntime, name: string) => rt.manager.listAgents().find((a) => a.config.name === name)!.config.id;
+const PAUSED_LINE = (doing: string) =>
+  `[console] You were interrupted (the user paused you) while ${doing}. Commands that were running are gone, including background ones. Check that the last file you were writing is complete, then continue where you left off.`;
+/** Work states broadcast between two message indexes. */
+const worksBetween = (msgs: ServerMessage[], from: number, to: number): WorkState[] =>
+  msgs.slice(from, to).flatMap((m) => (m.type === 'agent.updated' ? [m.agent.status.work] : []));
 
-describe('pause-all and per-agent pause share one queue', () => {
-  it('pause-all pauses every agent, holds agent messages in order, and a user message to anyone delivers them', async () => {
+describe('C2: pause all and resume all', () => {
+  it('pause all stops every running turn as interrupted; resume of one agent is a 409; resume all continues every one of them; nothing shows working while paused', async () => {
+    const rt = setup();
+    rt.manager.updateSettings({ maxConcurrentAgents: 1 });
+    const boss = mk(rt, 'boss', { role: 'orchestrator' });
+    const solo = mk(rt, 'solo');
+    rt.manager.sendMessage(boss, 'busy', { origin: 'user' });
+    rt.manager.sendMessage(solo, 'busy', { origin: 'user' });
+    expect(rt.console.spawn(boss, { name: 'w1', task: 'busy' })).toMatch(/^Started w1\./);
+    // Spawned before the pause, its task waits for the worker slot.
+    expect(rt.console.spawn(boss, { name: 'w2', task: 'hello' })).toMatch(/^Queued w2: it starts when a worker slot is free \(1 working, cap 1\)\./);
+    const w1 = byName(rt, 'w1');
+    const w2 = byName(rt, 'w2');
+    await until(() => [boss, solo, w1].every((id) => status(rt, id).state === 'working' && toolDone(rt, id)));
+
+    const mark = rt.messages.length;
+    const res = await rt.manager.pauseAll();
+    expect([...res.names].sort()).toEqual(['boss', 'solo', 'w1']);
+    expect(res.stopped).toBe(3);
+    for (const id of [boss, solo, w1]) expect(status(rt, id)).toMatchObject({ state: 'stopped', interrupted: 'pause', work: 'paused', paused: false });
+    expect(rt.manager.inspect(w1).pid).toBeUndefined();
+    expect(status(rt, w2)).toMatchObject({ work: 'paused', queued: 1, state: 'idle' });
+    expect(rt.manager.usage().teamPaused).toBe(true);
+    expect(rt.store.getSetting('teamPaused')).toBe('true');
+
+    // Resuming one agent while the team is paused: refused, nothing moves.
+    expect(() => rt.manager.resume(boss)).toThrow(/the team is paused: use Resume all/);
+    // A spawn from a turn that was still running when the pause began is refused.
+    expect(rt.console.spawn(boss, { name: 'late', task: 'x' })).toBe('error: the user paused the team; end your turn');
+    // Messages meanwhile are stored and wait.
+    expect(rt.manager.sendMessage(solo, 'while paused', { origin: 'user' }).queued).toBe(true);
+    expect(rt.manager.transcript(solo, 0, 100).items.some((i) => i.kind === 'status' && i.status === 'held' && i.detail === 'team paused')).toBe(true);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(rt.manager.listAgents().every((a) => a.status.state !== 'working' && a.status.state !== 'starting')).toBe(true);
+    // No parent was told anything failed.
+    expect(userTexts(rt, boss).some((t) => t.includes('failed'))).toBe(false);
+    expect(worksBetween(rt.messages, mark, rt.messages.length)).not.toContain('working');
+
+    expect(rt.manager.resumeAll()).toBeGreaterThanOrEqual(1);
+    expect(rt.manager.usage().teamPaused).toBe(false);
+    expect(rt.store.getSetting('teamPaused')).toBeUndefined();
+    await until(() => userTexts(rt, solo).includes(PAUSED_LINE('thinking')) && userTexts(rt, solo).includes('while paused'));
+    await until(() => userTexts(rt, boss).includes(PAUSED_LINE('thinking')) && userTexts(rt, w1).includes(PAUSED_LINE('thinking')));
+    // w1 continues its own turn and reports; then the slot frees and w2's task starts.
+    await until(() => userTexts(rt, w2).includes('hello'), 10_000);
+    await until(() => userTexts(rt, boss).some((t) => t.includes('[result from w1]')) && userTexts(rt, boss).some((t) => t.includes('[result from w2]')), 10_000);
+    expect(userTexts(rt, boss).some((t) => t.includes('failed'))).toBe(false);
+    expect(status(rt, solo).interrupted).toBeNull();
+  }, 30_000);
+
+  it('C1: a team pause survives a server restart, with the messages stored meanwhile', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-pause-'));
+    const dbFile = path.join(dataDir, 'console.db');
+    const first = setup({ dbFile, dataDir });
+    const a = mk(first, 'a');
+    await first.manager.pauseAll();
+    expect(first.manager.sendMessage(a, 'stored before the restart', { origin: 'user' }).queued).toBe(true);
+    await first.manager.shutdown();
+    first.store.close();
+    runtimes.splice(runtimes.indexOf(first), 1);
+
+    const second = setup({ dbFile, dataDir });
+    expect(second.manager.usage().teamPaused).toBe(true);
+    expect(status(second, a)).toMatchObject({ queued: 1, work: 'paused' });
+    expect(second.store.listQueue(a).map((r) => r.text)).toEqual(['stored before the restart']);
+    second.manager.resumeAll();
+    await until(() => userTexts(second, a).includes('stored before the restart'));
+    await until(() => status(second, a).queued === 0);
+    expect(second.store.listQueue(a)).toEqual([]);
+  });
+});
+
+describe('C2/C3: pausing one agent', () => {
+  it('pause mid-turn stops the worker as interrupted; resume continues it on the same session with the interrupted line; its reply reaches the parent as its result, not as a failure', async () => {
+    const rt = setup();
+    const boss = mk(rt, 'boss', { role: 'orchestrator' });
+    expect(rt.console.spawn(boss, { name: 'w', task: 'busy' })).toMatch(/^Started w\./);
+    const w = byName(rt, 'w');
+    await until(() => status(rt, w).state === 'working' && toolDone(rt, w));
+    const sessionId = status(rt, w).sessionId;
+
+    const paused = await rt.manager.pause(w);
+    expect(paused.status).toMatchObject({ paused: true, interrupted: 'pause', work: 'paused', state: 'stopped' });
+    expect(rt.store.getAgent(w)).toMatchObject({ paused: true, interrupted: 'pause' });
+    expect(await rt.manager.pause(w)).toMatchObject({ status: { paused: true } }); // idempotent
+    await new Promise((r) => setTimeout(r, 150));
+    expect(userTexts(rt, boss)).toEqual([]); // the parent hears nothing
+    expect(rt.manager.teamOf(boss)[0]!.state).toBe('paused');
+    expect(rt.manager.runningSubagents(boss)).toEqual(['w']);
+
+    rt.manager.resume(w);
+    await until(() => userTexts(rt, w).includes(PAUSED_LINE('thinking')));
+    const launch = rt.manager.inspect(w).launch!;
+    expect(launch.args[launch.args.indexOf('--resume') + 1]).toBe(sessionId);
+    await until(() => userTexts(rt, boss).length >= 1);
+    expect(userTexts(rt, boss)[0]).toMatch(/^\[result from w\]\necho: \[console\] You were interrupted \(the user paused you\)/);
+    expect(status(rt, w)).toMatchObject({ paused: false, interrupted: null });
+  }, 20_000);
+
+  it("a paused agent that is idle is not stopped; the user's message is stored, shown as held, and delivered on resume", async () => {
     const rt = setup();
     const a = mk(rt, 'alpha');
-    const b = mk(rt, 'beta');
-    await rt.manager.pauseAll();
-    expect(rt.manager.listAgents().every((x) => x.status.paused)).toBe(true);
-    expect(rt.manager.isPaused).toBe(true);
-
-    rt.manager.sendMessage(a, 'one', { automated: true });
-    rt.manager.sendMessage(a, 'two', { automated: true });
-    expect(status(rt, a).queued).toBe(2);
-    expect(status(rt, a).state).toBe('idle'); // not woken up
-
-    rt.manager.sendMessage(b, 'hello'); // the user spoke: the pause-all is over for everyone
-    expect(rt.manager.isPaused).toBe(false);
-    expect(rt.manager.listAgents().every((x) => !x.status.paused)).toBe(true);
-    await until(() => userTexts(rt, a).length === 2 && userTexts(rt, b).length === 1);
-    expect(userTexts(rt, a)).toEqual(['one', 'two']);
+    await rt.manager.pause(a);
+    expect(rt.manager.sendMessage(a, 'hi', { origin: 'user' }).queued).toBe(true);
+    expect(status(rt, a)).toMatchObject({ paused: true, queued: 1, state: 'idle', work: 'paused', interrupted: null });
+    expect(rt.manager.transcript(a, 0, 100).items.some((i) => i.kind === 'status' && i.status === 'held' && i.detail === 'paused')).toBe(true);
+    rt.manager.resume(a);
+    await until(() => userTexts(rt, a).includes('hi'));
+    expect(userTexts(rt, a)).toEqual(['hi']); // nothing was interrupted, so no interrupted line
   });
 
-  it('an agent paused on its own stays paused (and keeps its held messages) when a pause-all ends', async () => {
+  it('an agent paused on its own stays paused when Resume all ends the team pause', async () => {
     const rt = setup();
     const a = mk(rt, 'alpha');
     const b = mk(rt, 'beta');
-    rt.manager.pause(a);
-    rt.manager.sendMessage(a, 'held before'); // a user message to a paused agent is held, not delivered
+    await rt.manager.pause(a);
+    rt.manager.sendMessage(a, 'held before', { origin: 'user' });
     await rt.manager.pauseAll();
-    expect(status(rt, a).queued).toBe(1); // pause-all did not drop it
-    expect(rt.manager.resumeAll()).toBe(0); // only b was paused by the pause-all
-    expect(status(rt, a).paused).toBe(true);
-    expect(status(rt, a).queued).toBe(1);
-    expect(status(rt, b).paused).toBe(false);
+    rt.manager.sendMessage(b, 'held for b', { origin: 'agent' });
+    expect(rt.manager.resumeAll()).toBe(1); // b's message
+    expect(status(rt, a)).toMatchObject({ paused: true, queued: 1, work: 'paused' });
+    await until(() => userTexts(rt, b).includes('held for b'));
     rt.manager.resume(a);
     await until(() => userTexts(rt, a).includes('held before'));
   });
 
-  it('a user message to a menu-paused agent is held; it does not end anything else', async () => {
-    const rt = setup();
-    const a = mk(rt, 'alpha');
-    rt.manager.pause(a);
-    expect(rt.manager.sendMessage(a, 'hi').queued).toBe(true);
-    expect(status(rt, a)).toMatchObject({ paused: true, queued: 1, state: 'idle' });
-    expect(rt.manager.transcript(a, 0, 100).items.some((i) => i.kind === 'status' && i.status === 'held')).toBe(true);
-    rt.manager.resume(a);
-    await until(() => userTexts(rt, a).includes('hi'));
-  });
-
-  it('resuming agents one by one ends the pause-all with the last one', async () => {
+  it('Stop drops what a pause held, a fresh session keeps it', async () => {
     const rt = setup();
     const a = mk(rt, 'alpha');
     const b = mk(rt, 'beta');
-    await rt.manager.pauseAll();
-    rt.manager.resume(a);
-    expect(rt.manager.isPaused).toBe(true);
-    expect(status(rt, b).paused).toBe(true);
-    rt.manager.resume(b);
-    expect(rt.manager.isPaused).toBe(false);
-  });
-
-  it('an agent created during a pause-all is paused too', async () => {
-    const rt = setup();
-    mk(rt, 'alpha');
-    await rt.manager.pauseAll();
-    const late = mk(rt, 'late');
-    expect(status(rt, late).paused).toBe(true);
-    rt.manager.sendMessage(late, 'x', { automated: true });
-    expect(status(rt, late).state).toBe('idle');
-    expect(rt.manager.resumeAll()).toBe(1);
-    await until(() => userTexts(rt, late).includes('x'));
-  });
-
-  it('Stop drops what a pause held, but a fresh session keeps it', async () => {
-    const rt = setup();
-    const a = mk(rt, 'alpha');
-    const b = mk(rt, 'beta');
-    rt.manager.pause(a);
-    rt.manager.pause(b);
-    rt.manager.sendMessage(a, 'x');
-    rt.manager.sendMessage(b, 'y');
+    await rt.manager.pause(a);
+    await rt.manager.pause(b);
+    rt.manager.sendMessage(a, 'x', { origin: 'user' });
+    rt.manager.sendMessage(b, 'y', { origin: 'user' });
     await rt.manager.stop(a);
     expect(status(rt, a).queued).toBe(0);
     await rt.manager.freshSession(b);

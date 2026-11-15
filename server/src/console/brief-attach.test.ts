@@ -26,7 +26,7 @@ const taskOf = async (rt: TestRuntime, name: string): Promise<string> => {
 };
 /** The user's own chat message to the boss, waited for until it is in the transcript. */
 const userSays = async (rt: TestRuntime, boss: string, text: string): Promise<void> => {
-  rt.manager.sendMessage(boss, text);
+  rt.manager.sendMessage(boss, text, { origin: 'user' });
   await until(() => userTexts(rt, boss).includes(text));
 };
 
@@ -42,8 +42,8 @@ describe("the user's request in every brief", () => {
 
   it('the boss has only console-written messages: nothing is appended', async () => {
     const { rt, svc, boss } = setup();
-    rt.manager.sendMessage(boss, '[console] a note from the console', { automated: true });
-    rt.manager.sendMessage(boss, '[result from x]\nDone: something', { automated: true });
+    rt.manager.sendMessage(boss, '[console] a note from the console', { origin: 'console' });
+    rt.manager.sendMessage(boss, '[result from x]\nDone: something', { origin: 'console' });
     await until(() => userTexts(rt, boss).length >= 2);
     expect(rt.manager.lastUserRequest(boss)).toBeNull();
     svc.spawn(boss, { name: 'w', task: 'Write app.js' });
@@ -54,7 +54,7 @@ describe("the user's request in every brief", () => {
     const { rt, boss } = setup();
     await userSays(rt, boss, 'First request.');
     await userSays(rt, boss, 'Second request.');
-    rt.manager.sendMessage(boss, '[console] later note', { automated: true });
+    rt.manager.sendMessage(boss, '[console] later note', { origin: 'console' });
     await until(() => userTexts(rt, boss).length >= 3);
     expect(rt.manager.lastUserRequest(boss)).toBe('Second request.');
   });

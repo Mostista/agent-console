@@ -35,34 +35,33 @@ const stateOf = (id: string) => rt.manager.getAgent(id).status.state;
 const userTexts = (id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
 
 describe('pause / resume', () => {
-  it('lets the current turn finish, holds every incoming message in order, and delivers them on resume', async () => {
+  it('stops the running turn (interrupted), stores every incoming message in order, and on resume continues the turn, then delivers them', async () => {
     const id = mk('w');
-    rt.manager.sendMessage(id, 'slow');
+    rt.manager.sendMessage(id, 'slow', { origin: 'user' });
     await until(() => stateOf(id) === 'working');
 
     const paused = await post<AgentSummary>(`/api/agents/${id}/pause`);
-    expect(paused.status.paused).toBe(true);
+    expect(paused.status).toMatchObject({ paused: true, interrupted: 'pause', state: 'stopped', work: 'paused' });
     // user and agent messages both go through sendMessage
-    rt.manager.sendMessage(id, 'one');
-    rt.manager.sendMessage(id, 'two');
+    rt.manager.sendMessage(id, 'one', { origin: 'user' });
+    rt.manager.sendMessage(id, 'two', { origin: 'user' });
     expect(rt.manager.getAgent(id).status.queued).toBe(2);
 
-    await until(() => stateOf(id) === 'waiting'); // the running turn completed
     await new Promise((r) => setTimeout(r, 150));
     expect(userTexts(id)).toEqual(['slow']); // nothing was delivered
-    expect(stateOf(id)).toBe('waiting');
+    expect(stateOf(id)).toBe('stopped');
 
     const resumed = await post<AgentSummary>(`/api/agents/${id}/resume`);
     expect(resumed.status.paused).toBe(false);
-    await until(() => userTexts(id).length === 3 && stateOf(id) === 'waiting');
-    expect(userTexts(id)).toEqual(['slow', 'one', 'two']);
+    await until(() => userTexts(id).length === 4 && stateOf(id) === 'waiting');
+    expect(userTexts(id)).toEqual(['slow', '[console] You were interrupted (the user paused you) while thinking. Commands that were running are gone, including background ones. Check that the last file you were writing is complete, then continue where you left off.', 'one', 'two']);
     expect(rt.manager.getAgent(id).status.queued).toBe(0);
   });
 
   it('pausing an idle agent holds its first message; messages that were queued for a slot are held too', async () => {
     const id = mk('w');
     rt.manager.pause(id);
-    expect(rt.manager.sendMessage(id, 'hello').queued).toBe(true);
+    expect(rt.manager.sendMessage(id, 'hello', { origin: 'user' }).queued).toBe(true);
     expect(rt.manager.getAgent(id).status.state).toBe('idle'); // no process was started
     rt.manager.resume(id);
     await until(() => userTexts(id).includes('hello'));
@@ -82,7 +81,7 @@ describe('pause / resume', () => {
 describe('fresh session', () => {
   it('stops the process and starts a new session: no memory, settings stay, the old transcript stays readable', async () => {
     const id = mk('w', { effort: 'high' });
-    rt.manager.sendMessage(id, 'remember me');
+    rt.manager.sendMessage(id, 'remember me', { origin: 'user' });
     await until(() => stateOf(id) === 'waiting');
     const before = rt.manager.getAgent(id);
     expect(before.status.contextTokens).toBeGreaterThan(0);
@@ -96,7 +95,7 @@ describe('fresh session', () => {
     const sessions = rt.store.listSessions(id);
     expect(sessions.map((s) => [s.gen, s.reason])).toEqual([[1, 'fresh'], [2, null]]);
 
-    rt.manager.sendMessage(id, 'again');
+    rt.manager.sendMessage(id, 'again', { origin: 'user' });
     await until(() => userTexts(id).includes('again') && stateOf(id) === 'waiting');
     const args = rt.manager.inspect(id).launch!.args;
     expect(args).toContain('--session-id'); // a brand-new conversation, not --resume
@@ -115,7 +114,7 @@ describe('duplicate', () => {
   it('copies the config under a unique "<name> 2", with an empty chat', async () => {
     const boss = mk('boss', { role: 'orchestrator' });
     const id = mk('coder', { reportsTo: boss, effort: 'high', systemPrompt: 'be brief' });
-    rt.manager.sendMessage(id, 'hi');
+    rt.manager.sendMessage(id, 'hi', { origin: 'user' });
     await until(() => stateOf(id) === 'waiting');
     rt.manager.setCwd(id, tmp);
 
@@ -138,7 +137,7 @@ describe('delete (archive)', () => {
   it('stops the process, hides the agent, keeps its rows, expires its requests and frees its team', async () => {
     const boss = mk('boss', { role: 'orchestrator' });
     const worker = mk('worker', { reportsTo: boss });
-    rt.manager.sendMessage(boss, 'hello');
+    rt.manager.sendMessage(boss, 'hello', { origin: 'user' });
     await until(() => stateOf(boss) === 'waiting');
     const pid = rt.manager.inspect(boss).pid;
     expect(pid).toBeGreaterThan(0);
@@ -204,7 +203,7 @@ describe('working folders', () => {
     expect(fs.existsSync(target)).toBe(false);
     expect((await call('POST', `/api/agents/${id}/cwd`, { path: 'nope' })).statusCode).toBe(400);
 
-    rt.manager.sendMessage(id, 'one');
+    rt.manager.sendMessage(id, 'one', { origin: 'user' });
     await until(() => stateOf(id) === 'waiting');
     expect(rt.manager.inspect(id).launch!.cwd).toBe(rt.manager.getSettings().workspaceDir);
     const pid = rt.manager.inspect(id).pid;
@@ -215,7 +214,7 @@ describe('working folders', () => {
     expect(set.appliesOnNextMessage).toBe(true);
     expect(rt.manager.inspect(id).pid).toBe(pid); // nothing happens until the next message
 
-    rt.manager.sendMessage(id, 'two');
+    rt.manager.sendMessage(id, 'two', { origin: 'user' });
     await until(() => userTexts(id).includes('two') && stateOf(id) === 'waiting');
     expect(rt.manager.inspect(id).pid).not.toBe(pid);
     expect(rt.manager.inspect(id).launch!.cwd).toBe(path.normalize(target));

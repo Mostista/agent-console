@@ -21,6 +21,7 @@ import type { Hub } from './hub.js';
 import { registerAgentActions } from './routes/agent-actions.js';
 import { registerGraphRoutes } from './routes/graph.js';
 import { registerFileRoutes, type OpenCommand } from './routes/files.js';
+import { registerStatic } from './static.js';
 import {
   parseInboxQuery,
   parseResolve,
@@ -43,6 +44,8 @@ export interface AppDeps {
   sprites: readonly string[];
   /** Ports and secret for the user-side API checks. Default: this server's and the web app's configured ports, random secret. */
   auth?: UserAuthOptions;
+  /** The built web app (web/dist) to serve on this port, after every API route (`--serve-web`). Omitted: API only. */
+  webRoot?: string;
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -120,9 +123,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // ---- agents ----
   app.get('/api/agents', async () => manager.listAgents());
   app.post('/api/agents', async (req, reply) => reply.status(201).send(manager.createAgent(parseCreateAgent(req.body, sprites))));
-  // Registered before the :id routes. Stops every working, starting or queued agent.
+  // Registered before the :id routes. Pauses the team: every turn that is running is stopped and continued on Resume all.
   app.post('/api/agents/pause-all', async (): Promise<PauseAllResponse> => manager.pauseAll());
-  // Ends a pause-all without sending a message: messages agents sent meanwhile are delivered.
+  // Resume all: ends the team pause; interrupted turns continue and stored messages are delivered.
   app.post('/api/agents/resume', async (): Promise<ResumeResponse> => ({ released: manager.resumeAll() }));
   app.get<{ Params: { id: string } }>('/api/agents/:id', async (req) => manager.getAgent(req.params.id));
   app.patch<{ Params: { id: string } }>('/api/agents/:id', async (req) =>
@@ -131,7 +134,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // Images ride along as base64 (up to 6 x 5 MB), so this route takes a bigger body than the 1 MB default.
   app.post<{ Params: { id: string } }>('/api/agents/:id/messages', { bodyLimit: MESSAGE_BODY_LIMIT }, async (req, reply) => {
     const { text, images } = parseUserMessage(req.body);
-    const result: SendMessageResponse = manager.sendMessage(req.params.id, text, { images });
+    const result: SendMessageResponse = manager.sendMessage(req.params.id, text, { origin: 'user', images });
     consoleSvc.noteUserMessage(req.params.id);
     return reply.status(202).send(result);
   });
@@ -210,6 +213,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       usage: manager.usage(),
     });
   });
+
+  // Last: the web app's files and its index for every other GET path.
+  if (deps.webRoot) registerStatic(app, deps.webRoot);
 
   return app;
 }

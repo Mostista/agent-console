@@ -75,7 +75,7 @@ describe('batched reports in the manager', () => {
     await until(() => reported(rt, a) && mergeOpen(rt, b));
     await new Promise((r) => setTimeout(r, 200));
     expect(resultTexts(rt, boss)).toEqual([]);
-    rt.manager.sendMessage(b, 'x', { automated: true });
+    rt.manager.sendMessage(b, 'x', { origin: 'console' });
     await until(() => resultTexts(rt, boss).length === 1);
     const [msg] = resultTexts(rt, boss);
     expect(msg).toMatch(/^\[result from a\]\necho: hello\n\(a: [^\n]+\)\n\n\[result from b\]\necho: merge\+x\n\(b: [^\n]+\)\nteam: [^\n]+$/);

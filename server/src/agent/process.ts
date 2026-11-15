@@ -36,6 +36,28 @@ export interface AgentProcessOptions {
   log?: (message: string) => void;
 }
 
+/** How long a tool call may run when its input names no time-out of its own: Bash 2 minutes (the CLI's default), anything else 10 minutes. */
+export const DEFAULT_TOOL_MS: { Bash: number; other: number } = { Bash: 120_000, other: 600_000 };
+/** Added to every tool call's own time before a silent process counts as stalled. */
+export const TOOL_SLACK_MS = 120_000;
+
+/** A tool call that has started and not returned yet. */
+interface OpenTool {
+  name: string;
+  /** One line for "interrupted while <doing>": `Bash: npm test`. */
+  label: string;
+  /** Until when it may be silent (ms on the process clock). */
+  deadline: number;
+}
+
+/** "Bash: npm test" / "Edit: src/app.ts" / "Read": what an open tool call is doing, in one short line. */
+export function toolLabel(name: string, input: Record<string, unknown>): string {
+  const detail = [input.command, input.file_path, input.path, input.pattern, input.url].find((v): v is string => typeof v === 'string' && v.trim() !== '');
+  if (detail === undefined) return name;
+  const line = detail.replace(/\s+/g, ' ').trim();
+  return `${name}: ${line.length > 80 ? `${line.slice(0, 79)}…` : line}`;
+}
+
 /** The CLI prints this on stderr for models newer than the CLI itself. Harmless (CLAUDE.md). */
 const HARMLESS_STDERR = /\[claude-code:unrecognized_model\]/;
 const STDERR_TAIL_LINES = 30;
@@ -104,10 +126,15 @@ export class AgentProcess {
   private stopRequested = false;
   private exited = false;
   private exitPromise: Promise<ProcessExit>;
+  /** When the process last printed a line or was sent a message (ms, this.now). */
+  private lastEventAt: number;
+  /** Tool calls that started and have not returned yet, by tool_use id, in start order. */
+  private readonly openTools = new Map<string, OpenTool>();
 
   constructor(options: AgentProcessOptions) {
     this.handlers = options.handlers;
     this.now = options.now ?? Date.now;
+    this.lastEventAt = this.now();
     this.log = options.log ?? (() => undefined);
     this.parser = new EventParser({ baseline: options.baseline ?? null, log: this.log });
 
@@ -165,7 +192,25 @@ export class AgentProcess {
     const line = buildUserLine(text, images);
     this.child.stdin.write(line);
     this.unanswered++;
+    this.lastEventAt = this.now();
     this.setStatus('working');
+  }
+
+  /** How long the process has printed nothing (and been sent nothing). */
+  idleFor(now: number): number {
+    return Math.max(0, now - this.lastEventAt);
+  }
+
+  /** True while a tool call that started is still inside its own time (its time-out or the default, plus TOOL_SLACK_MS). */
+  hasOpenTool(now: number): boolean {
+    for (const t of this.openTools.values()) if (t.deadline > now) return true;
+    return false;
+  }
+
+  /** What the turn is doing right now, in one line: the latest tool call still open (`Bash: npm test`), else `thinking`. */
+  doing(): string {
+    const open = [...this.openTools.values()];
+    return open.length > 0 ? open[open.length - 1]!.label : 'thinking';
   }
 
   /** Closes stdin so the CLI exits by itself; kills the process tree if it has not exited after `graceMs`. */
@@ -197,7 +242,19 @@ export class AgentProcess {
   private handleLine(line: string): void {
     if (!line.trim()) return;
     this.stdoutLog.write(line + '\n');
-    const output = this.parser.feed(line, this.now());
+    const now = this.now();
+    this.lastEventAt = now;
+    const output = this.parser.feed(line, now);
+    for (const item of output.items) {
+      if (item.kind === 'tool_call') {
+        const own = item.input.timeout;
+        const limit = typeof own === 'number' && own > 0 ? own : item.name === 'Bash' ? DEFAULT_TOOL_MS.Bash : DEFAULT_TOOL_MS.other;
+        this.openTools.set(item.toolUseId, { name: item.name, label: toolLabel(item.name, item.input), deadline: now + limit + TOOL_SLACK_MS });
+      } else if (item.kind === 'tool_result') {
+        this.openTools.delete(item.toolUseId);
+      }
+    }
+    if (output.turnEnded) this.openTools.clear();
     // Output first, status second: the turn_end item is stored before listeners see "waiting".
     this.handlers.onOutput(output, line);
     if (this.currentStatus === 'starting' && this.unanswered === 0) this.setStatus('waiting');

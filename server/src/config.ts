@@ -19,6 +19,10 @@ export const config = {
   readGuardHook: path.join(repoRoot, 'server', 'hooks', 'read-guard-hook.mjs'),
   /** PostToolUse hook that ends an agent's turn right after an accepted `finish` (no closing-line API call). */
   finishStopHook: path.join(repoRoot, 'server', 'hooks', 'finish-stop-hook.mjs'),
+  /** PreToolUse Bash hook that refuses shell writes into project files and starting another Claude (every agent, every mode). */
+  writeGuardHook: path.join(repoRoot, 'server', 'hooks', 'write-guard-hook.mjs'),
+  /** The built web app, served by `--serve-web` (npm start) on the API port. */
+  webDist: path.join(repoRoot, 'web', 'dist'),
   /** The headless page check the prompts tell agents to run, by absolute path (it finds Playwright in this repo). */
   checkHelper: path.join(repoRoot, 'server', 'hooks', 'console-check.mjs'),
   spritesFile: path.join(repoRoot, 'assets', 'sprites.json'),

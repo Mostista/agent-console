@@ -180,7 +180,7 @@ describe('a prompt that arrives while Bypass is set', () => {
 describe('the running process picks Bypass up at a turn boundary', () => {
   it('a turn in progress is never cut; the next message restarts it on the same session without the prompt tool', async () => {
     const { rt, a } = setup();
-    rt.manager.sendMessage(a, 'slow');
+    rt.manager.sendMessage(a, 'slow', { origin: 'user' });
     await until(() => stateOf(rt, a) === 'working');
     const pid = rt.manager.inspect(a).pid;
     const session = rt.manager.getAgent(a).status.sessionId;
@@ -193,7 +193,7 @@ describe('the running process picks Bypass up at a turn boundary', () => {
     expect(rt.manager.inspect(a).pid).toBe(pid); // the turn finished on it, and an idle agent is not relaunched for nothing
     expect(rt.manager.getAgent(a).status.sessionId).toBe(session);
 
-    rt.manager.sendMessage(a, 'next');
+    rt.manager.sendMessage(a, 'next', { origin: 'user' });
     await until(() => rt.manager.inspect(a).pid !== pid && stateOf(rt, a) === 'waiting');
     const args = rt.manager.inspect(a).launch!.args;
     expect(argOf(rt, a, '--permission-mode')).toBe('bypassPermissions');
@@ -204,11 +204,11 @@ describe('the running process picks Bypass up at a turn boundary', () => {
 
   it('a message sent mid-turn waits for the turn to end, then goes to the restarted process', async () => {
     const { rt, a } = setup();
-    rt.manager.sendMessage(a, 'slow');
-    await until(() => stateOf(rt, a) === 'working');
+    rt.manager.sendMessage(a, 'slow', { origin: 'user' });
+    await until(() => stateOf(rt, a) === 'working' && rt.manager.getAgent(a).status.queued === 0); // taken up
     const pid = rt.manager.inspect(a).pid;
     rt.manager.updateSettings({ permissionMode: 'bypassPermissions' });
-    rt.manager.sendMessage(a, 'after');
+    rt.manager.sendMessage(a, 'after', { origin: 'user' });
     expect(rt.manager.inspect(a).pid).toBe(pid);
     expect(rt.manager.getAgent(a).status.queued).toBe(1);
     await until(() => rt.manager.inspect(a).pid !== pid && userTexts(rt, a).includes('after') && stateOf(rt, a) === 'waiting');
@@ -218,7 +218,7 @@ describe('the running process picks Bypass up at a turn boundary', () => {
 
   it('a turn blocked on a prompt is released by the switch and then ends on the old process', async () => {
     const { rt, svc, a } = setup();
-    rt.manager.sendMessage(a, 'slow');
+    rt.manager.sendMessage(a, 'slow', { origin: 'user' });
     await until(() => stateOf(rt, a) === 'working');
     const pid = rt.manager.inspect(a).pid;
     const id = svc.approveStart(a, { tool_name: 'Bash', input: { command: 'ls' } }).id;
@@ -235,12 +235,12 @@ describe('the running process picks Bypass up at a turn boundary', () => {
 
   it('a paused agent picks it up when it is resumed', async () => {
     const { rt, a } = setup();
-    rt.manager.sendMessage(a, 'first');
+    rt.manager.sendMessage(a, 'first', { origin: 'user' });
     await until(() => stateOf(rt, a) === 'waiting');
     const pid = rt.manager.inspect(a).pid;
     rt.manager.pause(a);
     rt.manager.updateSettings({ permissionMode: 'bypassPermissions' });
-    rt.manager.sendMessage(a, 'held message');
+    rt.manager.sendMessage(a, 'held message', { origin: 'user' });
     expect(rt.manager.inspect(a).pid).toBe(pid);
     rt.manager.resume(a);
     await until(() => userTexts(rt, a).includes('held message') && stateOf(rt, a) === 'waiting');

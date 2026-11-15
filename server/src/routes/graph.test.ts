@@ -27,7 +27,7 @@ async function setup() {
 const stateOf = (rt: TestRuntime, id: string) => rt.manager.getAgent(id).status.state;
 const finishedOf = (rt: TestRuntime, id: string) => rt.manager.getAgent(id).finished;
 const idle = async (rt: TestRuntime, id: string, text = 'hi') => {
-  rt.manager.sendMessage(id, text);
+  rt.manager.sendMessage(id, text, { origin: 'user' });
   await until(() => stateOf(rt, id) === 'waiting');
 };
 const timelineKinds = (rt: TestRuntime, id: string) => rt.manager.timeline(id, 100).map((e) => e.kind);
@@ -66,7 +66,7 @@ describe('PATCH /api/agents/:id position', () => {
     expect(res.json()).toMatchObject({ appliesOnNextMessage: false, agent: { config: { position: { x: 120.5, y: -30 } } } });
     expect(rt.store.getAgent(w1)!.config.position).toEqual({ x: 120.5, y: -30 }); // persisted
 
-    rt.manager.sendMessage(w1, 'again');
+    rt.manager.sendMessage(w1, 'again', { origin: 'user' });
     await until(() => rt.manager.transcript(w1, 0, 1000).items.some((i) => i.kind === 'assistant_text' && i.text === 'echo: again'));
     expect(rt.manager.inspect(w1).pid).toBe(pid); // same process: no restart
     expect(rt.manager.inspect(w1).launch).toBe(sig);
@@ -150,7 +150,7 @@ describe('POST /api/agents/:id/finish (mark as finished)', () => {
 
   it('409s for a working agent without force; with force it stops the turn and finishes', async () => {
     const { rt, app, w1 } = await setup();
-    rt.manager.sendMessage(w1, 'hang');
+    rt.manager.sendMessage(w1, 'hang', { origin: 'user' });
     await until(() => stateOf(rt, w1) === 'working');
 
     const refused = await app.inject({ method: 'POST', url: `/api/agents/${w1}/finish` });
@@ -178,8 +178,8 @@ describe('POST /api/agents/:id/finish (mark as finished)', () => {
 
   it('a crashed agent can be marked finished (it did not finish by itself)', async () => {
     const { rt, app, w1 } = await setup();
-    rt.manager.sendMessage(w1, 'crash');
-    await until(() => stateOf(rt, w1) === 'error');
+    rt.manager.sendMessage(w1, 'crash', { origin: 'user' });
+    await until(() => rt.manager.getAgent(w1).status.interrupted === 'error' && stateOf(rt, w1) === 'stopped'); // crashed mid-turn, retried later
     expect(finishedOf(rt, w1)).toBeNull(); // a crash never auto-finishes
     expect(timelineKinds(rt, w1)).toContain('error');
     const res = await app.inject({ method: 'POST', url: `/api/agents/${w1}/finish` });
@@ -189,14 +189,15 @@ describe('POST /api/agents/:id/finish (mark as finished)', () => {
 });
 
 describe('what finishing does to the agent', () => {
-  it('stops the process, frees its concurrency slot, drops queued messages and expires its open requests', async () => {
+  it('stops the process, drops its stored messages and expires its open requests', async () => {
     const { rt, app, w1, w2, boss } = await setup();
     rt.manager.updateSettings({ maxConcurrentAgents: 1 });
-    rt.manager.sendMessage(w1, 'hang');
+    rt.manager.sendMessage(w1, 'hang', { origin: 'user' });
     await until(() => stateOf(rt, w1) === 'working');
-    // w2 has to wait for a slot; w1 has an open request
-    expect(rt.manager.sendMessage(w2, 'later').queued).toBe(true);
-    expect(rt.manager.sendMessage(w1, 'queued-for-w1-behind-the-turn').queued).toBe(false);
+    // agents the user made are top-level: the worker cap does not hold them back; w1 has a message behind its turn and an open request
+    expect(rt.manager.sendMessage(w2, 'later', { origin: 'user' }).queued).toBe(false);
+    expect(rt.manager.sendMessage(w1, 'queued-for-w1-behind-the-turn', { origin: 'user' }).queued).toBe(false);
+    expect(rt.manager.getAgent(w1).status.queued).toBe(2); // written to the process, not taken up yet
     const requestId = rt.console.request(boss, { title: 'Pick one', kind: 'question' }).split(' ')[1]!;
     const reqOfW1 = rt.console.request(w1, { title: 'Open from w1', kind: 'question' });
     expect(reqOfW1).toMatch(/sent to boss/); // routed to the orchestrator, not the inbox
@@ -210,26 +211,27 @@ describe('what finishing does to the agent', () => {
     expect(rt.store.getInboxItem(w1Request)!.status).toBe('expired');
     expect(rt.store.getInboxItem(requestId)!.status).toBe('pending'); // other agents' items stay
     expect(rt.messages.some((m) => m.type === 'inbox.updated' && m.item.id === w1Request && m.item.status === 'expired')).toBe(true);
-    // the slot is free: w2's queued message went through
     await until(() => rt.manager.transcript(w2, 0, 100).items.some((i) => i.kind === 'assistant_text' && i.text === 'echo: later'));
     expect(rt.manager.getAgent(w1).status.queued).toBe(0);
     const statuses = rt.manager.transcript(w1, 0, 1000).items.flatMap((i) => (i.kind === 'status' ? [i.status] : []));
     expect(statuses).toContain('finished');
   });
 
-  it('refuses messages: the user gets a 409 telling the UI to revive first, agents get a short error', async () => {
+  it('refuses messages from agents with a short error; the user\'s own message revives it and is delivered', async () => {
     const { rt, app, w1, w2 } = await setup();
     await app.inject({ method: 'POST', url: `/api/agents/${w1}/finish` });
 
-    const user = await app.inject({ method: 'POST', url: `/api/agents/${w1}/messages`, payload: { text: 'are you there' } });
-    expect(user.statusCode).toBe(409);
-    expect(user.json()).toMatchObject({ error: { code: 'finished' } });
-    expect(user.json().error.message).toMatch(/revive/i);
-
     expect(rt.console.message(w2, { to: 'scraper', text: 'ping' })).toBe('error: scraper has finished');
+    expect(() => rt.manager.sendMessage(w1, 'from the console', { origin: 'console' })).toThrow(/scraper has finished/);
     expect(rt.manager.inspect(w1).pid).toBeUndefined(); // nothing woke it up
     expect(rt.manager.transcript(w1, 0, 100).items.some((i) => i.kind === 'user_message')).toBe(false);
     expect(rt.manager.listAgents().find((a) => a.config.id === w1)!.status.queued).toBe(0);
+
+    const user = await app.inject({ method: 'POST', url: `/api/agents/${w1}/messages`, payload: { text: 'are you there' } });
+    expect(user.statusCode).toBe(202);
+    expect(finishedOf(rt, w1)).toBeNull();
+    expect(timelineKinds(rt, w1)).toContain('revived');
+    await until(() => rt.manager.transcript(w1, 0, 100).items.some((i) => i.kind === 'assistant_text' && i.text === 'echo: are you there'));
   });
 
   it('a request from a worker whose orchestrator finished goes to the user inbox instead', async () => {
@@ -243,9 +245,9 @@ describe('what finishing does to the agent', () => {
   it('a finished agent is skipped by pause-all', async () => {
     const { rt, app, w1, w2 } = await setup();
     await app.inject({ method: 'POST', url: `/api/agents/${w1}/finish` });
-    await rt.manager.pauseAll();
-    expect(rt.manager.getAgent(w1).status.paused).toBe(false);
-    expect(rt.manager.getAgent(w2).status.paused).toBe(true);
+    expect(await rt.manager.pauseAll()).toEqual({ stopped: 0, names: [] });
+    expect(rt.manager.getAgent(w1).status).toMatchObject({ paused: false, work: 'finished' });
+    expect(rt.manager.getAgent(w2).status).toMatchObject({ paused: false, work: 'paused' }); // the team pause, not its own flag
   });
 });
 
@@ -266,7 +268,7 @@ describe('POST /api/agents/:id/revive', () => {
     expect(rt.store.getAgent(w1)!.finished).toBeNull();
     expect(timelineKinds(rt, w1)).toContain('revived');
 
-    rt.manager.sendMessage(w1, 'welcome back');
+    rt.manager.sendMessage(w1, 'welcome back', { origin: 'user' });
     await until(() => rt.manager.transcript(w1, 0, 1000).items.some((i) => i.kind === 'assistant_text' && i.text === 'echo: welcome back'));
     expect(argOf(rt, w1, '--resume')).toBe(sessionId);
     expect(rt.manager.inspect(w1).launch!.args).not.toContain('--session-id');
@@ -410,12 +412,12 @@ describe('timeline', () => {
     const { rt, w1 } = await setup();
     await idle(rt, w1);
     rt.manager.updateAgent(w1, { effort: 'high' });
-    rt.manager.sendMessage(w1, 'after change');
+    rt.manager.sendMessage(w1, 'after change', { origin: 'user' });
     await until(() => rt.manager.transcript(w1, 0, 1000).items.some((i) => i.kind === 'assistant_text' && i.text === 'echo: after change'));
     expect(timelineKinds(rt, w1).filter((k) => k === 'started')).toHaveLength(1);
-    rt.manager.sendMessage(w1, 'crash');
-    await until(() => stateOf(rt, w1) === 'error');
-    const err = rt.manager.timeline(w1, 10).find((e) => e.kind === 'error')!;
+    rt.manager.sendMessage(w1, 'crash', { origin: 'user' });
+    await until(() => rt.manager.getAgent(w1).status.interrupted === 'error');
+    const err = rt.manager.timeline(w1, 10).filter((e) => e.kind === 'error').at(-1)!;
     expect(err.text).toMatch(/^Crashed: /);
   });
 });

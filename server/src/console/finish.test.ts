@@ -31,7 +31,7 @@ describe('the finish tool (console service)', () => {
     const { rt, svc, boss, w } = setup();
     svc.message(boss, { to: 'writer', text: 'start please' }); // boss and writer have talked
     await until(() => stateOf(rt, w) === 'waiting');
-    rt.manager.sendMessage(w, 'slow'); // a 400 ms turn
+    rt.manager.sendMessage(w, 'slow', { origin: 'user' }); // a 400 ms turn
     await until(() => stateOf(rt, w) === 'working');
     const pid = rt.manager.inspect(w).pid;
 
@@ -79,7 +79,7 @@ describe('the finish tool (console service)', () => {
 
   it('an agent that is not in a turn finishes at once', async () => {
     const { rt, svc, w } = setup();
-    rt.manager.sendMessage(w, 'hi');
+    rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
     expect(svc.finish(w, { outcome: 'All done' })).toMatch(/^ok/);
     await until(() => finishedOf(rt, w) !== null);
@@ -114,14 +114,14 @@ describe('the finish tool (console service)', () => {
 
   it('does nothing when the process is stopped before the turn ends (a crash or stop never finishes an agent)', async () => {
     const { rt, svc, w } = setup();
-    rt.manager.sendMessage(w, 'hang');
+    rt.manager.sendMessage(w, 'hang', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'working');
     expect(svc.finish(w, { outcome: 'x' })).toMatch(/^ok/);
     await rt.manager.stop(w);
     expect(finishedOf(rt, w)).toBeNull();
     expect(stateOf(rt, w)).toBe('stopped');
     // the stale request did not survive: the next turn ending does not finish it
-    rt.manager.sendMessage(w, 'hi again');
+    rt.manager.sendMessage(w, 'hi again', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
     expect(finishedOf(rt, w)).toBeNull();
   });
@@ -132,7 +132,7 @@ describe('the finish tool (console service)', () => {
     // (a suggestion does not hold up `finish`; an unanswered question or approval does, see the guard test below)
     const id = svc.request(w, { title: 'Idea for the user', kind: 'suggestion' }).split(' ')[1]!;
     rt.manager.pause(w);
-    rt.manager.sendMessage(w, 'held message', { automated: true });
+    rt.manager.sendMessage(w, 'held message', { origin: 'console' });
     expect(rt.manager.getAgent(w).status.queued).toBe(1);
     svc.finish(w, { outcome: 'Done early' });
     await until(() => finishedOf(rt, w) !== null);

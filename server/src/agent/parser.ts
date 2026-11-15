@@ -68,6 +68,18 @@ export interface TurnSummary {
   cumulativeIncludesPrior: boolean;
 }
 
+/** What the CLI's result text says when the plan refused a request ("You've hit your session limit · resets 10:50am ..."). */
+const USAGE_LIMIT_TEXT = /hit your (session |weekly |usage )?limit|usage limit reached|error type rate_limit|HTTP 429/i;
+
+/**
+ * The kind of plan limit an error turn reports, or null when its text is not a usage limit. A rate_limit_event status alone
+ * (`allowed`, `allowed_warning`) never is one: only a refused request.
+ */
+export function usageLimitKind(resultText: string): 'five_hour' | 'weekly' | null {
+  if (!USAGE_LIMIT_TEXT.test(resultText)) return null;
+  return /weekly/i.test(resultText) ? 'weekly' : 'five_hour';
+}
+
 export interface RateLimitWindows {
   fiveHour: UsageWindow | null;
   sevenDay: UsageWindow | null;

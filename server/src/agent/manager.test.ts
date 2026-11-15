@@ -6,6 +6,7 @@ import { DEFAULT_MAX_CONCURRENT, type ServerMessage } from '@console/shared';
 import { FINISH_NUDGE } from '../console/nudges.js';
 import { makeRuntime, statesOf, until, FAKE_CLAUDE, type TestRuntime } from '../../test/helpers.js';
 import { createRuntime, seedDefaultAgent } from '../runtime.js';
+import { ERROR_RETRY_MS, RESTART_GRACE_MS } from './manager.js';
 
 const runtimes: TestRuntime[] = [];
 function setup(options: Parameters<typeof makeRuntime>[0] = {}): TestRuntime {
@@ -53,7 +54,7 @@ describe('AgentManager', () => {
     const rt = setup();
     const { config } = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5' });
     expect(rt.manager.inspect(config.id).pid).toBeUndefined();
-    expect(rt.manager.sendMessage(config.id, 'bash').queued).toBe(false);
+    expect(rt.manager.sendMessage(config.id, 'bash', { origin: 'user' }).queued).toBe(false);
     // A working turn that ends without `finish` earns the finish nudge: a second turn follows.
     await until(() => stateOf(rt, config.id) === 'waiting' && rt.manager.transcript(config.id, 0, 100).items.filter((i) => i.kind === 'turn_end').length === 2);
 
@@ -82,7 +83,7 @@ describe('AgentManager', () => {
   it('broadcasts transcript.appended and, with partial messages, coalesced transcript.deltas', async () => {
     const rt = setup();
     const { config } = rt.manager.createAgent({ name: 'w' });
-    rt.manager.sendMessage(config.id, 'hello');
+    rt.manager.sendMessage(config.id, 'hello', { origin: 'user' });
     await until(() => stateOf(rt, config.id) === 'waiting');
     const appended = rt.messages.filter((m): m is Extract<ServerMessage, { type: 'transcript.appended' }> => m.type === 'transcript.appended');
     expect(appended.flatMap((m) => m.items).some((i) => i.kind === 'turn_end')).toBe(true);
@@ -94,7 +95,7 @@ describe('AgentManager', () => {
   it('stops, then resumes the same session with --resume and keeps counting from the same generation', async () => {
     const rt = setup();
     const { config } = rt.manager.createAgent({ name: 'w' });
-    rt.manager.sendMessage(config.id, 'one');
+    rt.manager.sendMessage(config.id, 'one', { origin: 'user' });
     await until(() => stateOf(rt, config.id) === 'waiting');
     const first = rt.manager.getAgent(config.id).status;
     const firstLaunch = rt.manager.inspect(config.id).launch;
@@ -105,7 +106,7 @@ describe('AgentManager', () => {
     expect(stopped.status.state).toBe('stopped');
     expect(rt.manager.inspect(config.id).pid).toBeUndefined();
 
-    rt.manager.sendMessage(config.id, 'two');
+    rt.manager.sendMessage(config.id, 'two', { origin: 'user' });
     await until(() => stateOf(rt, config.id) === 'waiting');
     const launch = rt.manager.inspect(config.id).launch;
     expect(launch?.args).toContain('--resume');
@@ -123,8 +124,8 @@ describe('AgentManager', () => {
     const rt = setup();
     const lean = rt.manager.createAgent({ name: 'lean', mode: 'lean' }).config;
     const off = rt.manager.createAgent({ name: 'off', mode: 'off' }).config;
-    rt.manager.sendMessage(lean.id, 'x');
-    rt.manager.sendMessage(off.id, 'x');
+    rt.manager.sendMessage(lean.id, 'x', { origin: 'user' });
+    rt.manager.sendMessage(off.id, 'x', { origin: 'user' });
     await until(() => stateOf(rt, lean.id) === 'waiting' && stateOf(rt, off.id) === 'waiting');
 
     const leanLaunch = rt.manager.inspect(lean.id).launch;
@@ -145,7 +146,7 @@ describe('AgentManager', () => {
   it('applies config changes on the next process start, but name/threshold immediately', async () => {
     const rt = setup();
     const { config } = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5' });
-    rt.manager.sendMessage(config.id, 'x');
+    rt.manager.sendMessage(config.id, 'x', { origin: 'user' });
     await until(() => stateOf(rt, config.id) === 'waiting');
 
     const r1 = rt.manager.updateAgent(config.id, { model: 'claude-sonnet-5-5', handoffThreshold: 50_000, name: 'renamed' });
@@ -161,61 +162,65 @@ describe('AgentManager', () => {
     rt.manager.updateAgent(config.id, { model: 'claude-sonnet-5-5' });
 
     await rt.manager.stop(config.id);
-    rt.manager.sendMessage(config.id, 'y');
+    rt.manager.sendMessage(config.id, 'y', { origin: 'user' });
     await until(() => stateOf(rt, config.id) === 'waiting');
     const next = rt.manager.inspect(config.id).launch;
     expect(next?.args[(next?.args.indexOf('--model') ?? -2) + 1]).toBe('claude-sonnet-5-5');
   });
 
-  it('queues sends beyond the concurrency cap and runs them when a slot frees', async () => {
+  it('the concurrency cap is on workers only: top-level agents always run, a worker beyond the cap waits for a slot', async () => {
     const rt = setup();
     rt.manager.updateSettings({ maxConcurrentAgents: 1 });
     const a = rt.manager.createAgent({ name: 'a' }).config;
     const b = rt.manager.createAgent({ name: 'b' }).config;
-    expect(rt.manager.sendMessage(a.id, 'slow').queued).toBe(false);
-    const queued = rt.manager.sendMessage(b.id, 'hi');
-    expect(queued.queued).toBe(true);
-    expect(queued.agent.status.queued).toBe(1);
-    expect(stateOf(rt, b.id)).toBe('idle');
-    expect(rt.manager.inspect(b.id).pid).toBeUndefined();
+    expect(rt.manager.sendMessage(a.id, 'slow', { origin: 'user' }).queued).toBe(false);
+    expect(rt.manager.sendMessage(b.id, 'slow', { origin: 'user' }).queued).toBe(false); // top-level: no cap
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config;
+    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow' }).config;
+    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi' });
+    expect(rt.manager.spawnWait(w1.id)).toBeNull();
+    expect(rt.manager.spawnWait(w2.config.id)).toBe('it starts when a worker slot is free (1 working, cap 1)');
+    expect(w2.status).toMatchObject({ queued: 1, work: 'queued', state: 'idle' });
+    expect(rt.manager.inspect(w2.config.id).pid).toBeUndefined();
 
-    // A message to the already-working agent bypasses the cap (the CLI queues it).
-    expect(rt.manager.sendMessage(a.id, 'more').queued).toBe(false);
-
-    await until(() => stateOf(rt, b.id) === 'waiting');
-    expect(rt.manager.getAgent(b.id).status.queued).toBe(0);
-    const bText = rt.manager.transcript(b.id, 0, 100).items.find((i) => i.kind === 'assistant_text');
-    expect(bText && bText.kind === 'assistant_text' && bText.text).toBe('echo: hi');
-    // a's turns finished before b started
-    const aEnds = rt.manager.transcript(a.id, 0, 100).items.filter((i) => i.kind === 'turn_end');
-    expect(aEnds).toHaveLength(2);
+    await until(() => stateOf(rt, w2.config.id) === 'waiting');
+    expect(rt.manager.getAgent(w2.config.id).status.queued).toBe(0);
+    const text = rt.manager.transcript(w2.config.id, 0, 100).items.find((i) => i.kind === 'assistant_text');
+    expect(text && text.kind === 'assistant_text' && text.text).toBe('echo: hi');
+    // w1's turn finished before w2 started
+    expect(rt.manager.transcript(w1.id, 0, 100).items.some((i) => i.kind === 'turn_end')).toBe(true);
   });
 
-  it('stop drops queued messages', async () => {
+  it("stop drops the agent's stored messages", async () => {
     const rt = setup();
     rt.manager.updateSettings({ maxConcurrentAgents: 1 });
-    const a = rt.manager.createAgent({ name: 'a' }).config;
-    const b = rt.manager.createAgent({ name: 'b' }).config;
-    rt.manager.sendMessage(a.id, 'slow');
-    rt.manager.sendMessage(b.id, 'hi');
-    const s = await rt.manager.stop(b.id);
-    expect(s.status.queued).toBe(0);
-    await until(() => stateOf(rt, a.id) === 'waiting');
-    expect(stateOf(rt, b.id)).toBe('idle');
-    expect(rt.manager.transcript(b.id, 0, 10).items).toEqual([]);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config;
+    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow' }).config;
+    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi' }).config;
+    const s = await rt.manager.stop(w2.id);
+    expect(s.status).toMatchObject({ queued: 0, work: 'stopped' });
+    expect(rt.store.listQueue(w2.id)).toEqual([]);
+    await until(() => stateOf(rt, w1.id) === 'waiting');
+    expect(rt.manager.transcript(w2.id, 0, 10).items.some((i) => i.kind === 'user_message')).toBe(false);
   });
 
-  it('a crash puts the agent in error with the stderr tail, and the next send starts a new process', async () => {
-    const rt = setup();
+  it('a crash mid-turn is tried again after a minute on the same session; a second crash puts the agent in error with the stderr tail', async () => {
+    let t = Date.now();
+    const rt = setup({ now: () => t });
     const { config } = rt.manager.createAgent({ name: 'w' });
-    rt.manager.sendMessage(config.id, 'crash');
+    rt.manager.sendMessage(config.id, 'crash', { origin: 'user' });
+    await until(() => rt.manager.getAgent(config.id).status.interrupted === 'error' && stateOf(rt, config.id) === 'stopped');
+    expect(rt.manager.getAgent(config.id).status).toMatchObject({ work: 'interrupted', queued: 1, error: null }); // the message was never taken up
+    t += ERROR_RETRY_MS;
+    rt.manager.tick(t);
     await until(() => stateOf(rt, config.id) === 'error');
     const status = rt.manager.getAgent(config.id).status;
     expect(status.error).toContain('simulated crash');
+    expect(status).toMatchObject({ work: 'error', interrupted: null, queued: 0 }); // the message that crashed it twice is dropped
     const items = rt.manager.transcript(config.id, 0, 100).items;
-    expect(items[items.length - 1]).toMatchObject({ kind: 'error' });
+    expect(items.filter((i) => i.kind === 'error')).toHaveLength(2);
 
-    rt.manager.sendMessage(config.id, 'back');
+    rt.manager.sendMessage(config.id, 'back', { origin: 'user' });
     await until(() => stateOf(rt, config.id) === 'waiting');
     expect(rt.manager.getAgent(config.id).status.error).toBeNull();
   });
@@ -223,7 +228,7 @@ describe('AgentManager', () => {
   it('a non-JSON stdout line does not disturb the turn', async () => {
     const rt = setup();
     const { config } = rt.manager.createAgent({ name: 'w' });
-    rt.manager.sendMessage(config.id, 'garbage');
+    rt.manager.sendMessage(config.id, 'garbage', { origin: 'user' });
     await until(() => stateOf(rt, config.id) === 'waiting');
     expect(rt.manager.transcript(config.id, 0, 100).items.some((i) => i.kind === 'turn_end')).toBe(true);
   });
@@ -231,7 +236,7 @@ describe('AgentManager', () => {
   it('throws not_found for unknown agents', () => {
     const rt = setup();
     expect(() => rt.manager.getAgent('nope')).toThrow(/not found/);
-    expect(() => rt.manager.sendMessage('nope', 'x')).toThrow(/not found/);
+    expect(() => rt.manager.sendMessage('nope', 'x', { origin: 'user' })).toThrow(/not found/);
   });
 
   it('settings: workspaceDir change creates the directory and applies to new processes', async () => {
@@ -243,7 +248,7 @@ describe('AgentManager', () => {
       expect(s.workspaceDir).toBe(target);
       expect(fs.existsSync(target)).toBe(true);
       const { config } = rt.manager.createAgent({ name: 'w' });
-      rt.manager.sendMessage(config.id, 'x');
+      rt.manager.sendMessage(config.id, 'x', { origin: 'user' });
       await until(() => stateOf(rt, config.id) === 'waiting');
       const launch = rt.manager.inspect(config.id).launch;
       expect(launch?.cwd).toBe(target);
@@ -256,32 +261,43 @@ describe('AgentManager', () => {
 });
 
 describe('crash recovery', () => {
-  it('marks agents that were working as stopped on startup, and resumes their session on the next message', async () => {
+  it('C3: an agent that was mid-turn when the server died is marked interrupted at startup and continued on its session after the grace period', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-crash-'));
     const dbFile = path.join(dataDir, 'console.db');
     const first = createRuntime({ dataDir, dbFile, claudeExe: process.execPath, exePrefixArgs: [FAKE_CLAUDE], stopGraceMs: 300 });
     const { config } = first.manager.createAgent({ name: 'w' });
-    first.manager.sendMessage(config.id, 'slow');
+    first.manager.sendMessage(config.id, 'slow', { origin: 'user' });
     await until(() => first.manager.getAgent(config.id).status.state === 'waiting');
     const sessionId = first.manager.getAgent(config.id).status.sessionId;
-    first.manager.sendMessage(config.id, 'hang');
-    await until(() => first.manager.getAgent(config.id).status.state === 'working');
+    first.manager.sendMessage(config.id, 'busy', { origin: 'user' }); // taken up, then the turn never ends
+    await until(() => first.manager.getAgent(config.id).status.state === 'working' && first.manager.getAgent(config.id).status.queued === 0);
 
     // "Server restart": a second runtime opens the same database while the first process is still recorded as working.
-    const second = createRuntime({ dataDir, dbFile, claudeExe: process.execPath, exePrefixArgs: [FAKE_CLAUDE], stopGraceMs: 300 });
+    let t = Date.now();
+    const second = createRuntime({ dataDir, dbFile, claudeExe: process.execPath, exePrefixArgs: [FAKE_CLAUDE], stopGraceMs: 300, now: () => t });
     try {
       const recovered = second.manager.getAgent(config.id).status;
-      expect(recovered.state).toBe('stopped');
-      expect(recovered.sessionId).toBe(sessionId);
+      expect(recovered).toMatchObject({ state: 'stopped', work: 'interrupted', interrupted: 'restart', sessionId });
       expect(recovered.contextTokens).toBeGreaterThan(0);
-      const session = second.store.latestSession(config.id);
-      expect(session?.reason).toBe('server_restart');
+      expect(second.store.latestSession(config.id)?.reason).toBe('server_restart');
+      expect(second.manager.usage().resumeAfterRestart).toEqual({ at: new Date(t + RESTART_GRACE_MS).toISOString(), agents: [config.id] });
 
-      second.manager.sendMessage(config.id, 'after restart');
-      await until(() => second.manager.getAgent(config.id).status.state === 'waiting');
+      // A message meanwhile is stored and follows the continuation.
+      expect(second.manager.sendMessage(config.id, 'after restart', { origin: 'user' }).queued).toBe(true);
+      second.manager.tick(t + RESTART_GRACE_MS - 1);
+      expect(second.manager.inspect(config.id).pid).toBeUndefined();
+      t += RESTART_GRACE_MS;
+      second.manager.tick(t);
+      await until(() => second.manager.getAgent(config.id).status.state === 'waiting' && second.manager.getAgent(config.id).status.queued === 0);
       const launch = second.manager.inspect(config.id).launch;
       expect(launch?.args[launch.args.indexOf('--resume') + 1]).toBe(sessionId);
       expect(second.store.latestSession(config.id)?.reason).toBeNull();
+      const texts = second.manager.transcript(config.id, 0, 200).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
+      expect(texts.slice(-2)).toEqual([
+        '[console] You were interrupted (the console restarted) while working. Commands that were running are gone, including background ones. Check that the last file you were writing is complete, then continue where you left off.',
+        'after restart',
+      ]);
+      expect(second.manager.usage().resumeAfterRestart).toBeNull();
     } finally {
       await second.manager.shutdown();
       await first.manager.shutdown();

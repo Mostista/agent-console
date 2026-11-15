@@ -45,16 +45,19 @@ import {
   noReportNudge,
   refusalNote,
   refusalReply,
-  silentWorkerNudges,
   staleRequestNudges,
   type Nudge,
-  type WorkerTurn,
 } from './nudges.js';
 import { findRecipient, isFamily, messageDenial, routeRequest, type RoutingAgent } from './routing.js';
+import { RUNNING_TEAM_STATES } from '../agent/work-state.js';
 
-/** How a message reaches an agent. `automated` marks everything the console or another agent writes (not the user's own chat). */
+/**
+ * How a message reaches an agent: who it is from. `user`: the user in the agent's chat (or the user's plain answer to a chat-made
+ * question card); `parent`: a parent's task or follow-up to its own worker; `agent`: any other agent; `console`: the console itself.
+ */
 export interface DeliveryOptions {
-  automated?: boolean;
+  origin: 'user' | 'parent' | 'agent' | 'console';
+  fromId?: string | null;
 }
 
 /** The few fields of an agent the service reads on almost every call. Cheap to build: no totals, no config copy. */
@@ -76,7 +79,7 @@ export interface ConsoleAgents {
   agentLite?(id: string): AgentLite | undefined;
   agentLites?(): AgentLite[];
   hasAgent(id: string): boolean;
-  sendMessage(id: string, text: string, options?: DeliveryOptions): unknown;
+  sendMessage(id: string, text: string, options: DeliveryOptions): unknown;
   setBoard(id: string, board: Board): void;
   /** The global permission switch as it is now. */
   permissionMode(): PermissionMode;
@@ -90,8 +93,10 @@ export interface ConsoleAgents {
   runningSubagents?(parentId: string): string[];
   /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
   teamOf?(parentId: string): TeamEntry[];
-  /** Every worker whose process is mid-turn (on its task or a follow-up), with when that turn's message was sent and the tool calls since; for the silent-worker nudge. */
-  workersInTurn?(): WorkerTurn[];
+  /** Why a just-spawned worker's task did not start at once ("it starts when a worker slot is free (6 working, cap 6)"), or null. */
+  spawnWait?(id: string): string | null;
+  /** The manager's timed work (stalls, idle workers, report batches, the usage limit, retries), run from the console's tick. */
+  tick?(now: number): void;
   /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
   retireWorkers?(parentId: string): Promise<string[]>;
   /** The parent retires one of its own workers (the `team` tool's `retire`); resolves once it is on the shelf, rejects with a short ApiError. */
@@ -100,8 +105,6 @@ export interface ConsoleAgents {
   reviveAgent?(id: string, by: string): unknown;
   /** The text of the agent's most recent message from the user (not the console or another agent); null when there is none. */
   lastUserRequest?(id: string): string | null;
-  /** While the weekly cutoff is on: the one line `message` and `spawn` answer with. Null otherwise. */
-  cutoffRefusal?(): string | null;
 }
 
 /** The text of the owns-guard hook's block message (hooks/owns-guard-hook.mjs); a failed tool result containing it is a denied write. */
@@ -365,7 +368,7 @@ export class ConsoleService {
       // The recipient reads the choices as part of the request text.
       if (options) detail = `${detail ? `${detail}\n` : ''}Options: ${options.join(' / ')}`;
       try {
-        this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { automated: true });
+        this.agents.sendMessage(boss.id, formatRoutedRequest(sender.name, kind, clip(title, MAX_TITLE), detail ? clip(detail, MAX_DETAIL) : null), { origin: 'agent', fromId: sender.id });
       } catch (err) {
         return `error: ${err instanceof Error ? err.message : String(err)}`;
       }
@@ -418,9 +421,6 @@ export class ConsoleService {
     const revive = finished && recipient.spawnedBy === sender.id && this.agents.reviveAgent !== undefined;
     if (finished && !revive) return `error: ${recipient.name} has finished`;
     const body = clip(text, MAX_MESSAGE);
-    // The weekly cutoff refuses before the loop guard counts anything: nothing is delivered, so nothing is spent.
-    const cutOff = this.agents.cutoffRefusal?.();
-    if (cutOff) return cutOff;
     const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
     if (!verdict.ok) return this.refuse(sender, recipient, body, verdict);
     if (revive) {
@@ -445,7 +445,7 @@ export class ConsoleService {
     const toWorker = recipient.spawnedBy === sender.id;
     const body = neutralizeResultText(text);
     try {
-      this.agents.sendMessage(recipient.id, toWorker ? body : formatAgentMessage(sender.name, body), { automated: true });
+      this.agents.sendMessage(recipient.id, toWorker ? body : formatAgentMessage(sender.name, body), { origin: toWorker ? 'parent' : 'agent', fromId: sender.id });
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -458,14 +458,15 @@ export class ConsoleService {
   // ---- the self-driving loop: retries and nudges ----
 
   /**
-   * Runs the console's own timed work: delivers refused messages whose guard has lifted, tells a parent about a worker that has
-   * been silent for 10 minutes, and tells an agent to decide a question the user has left unanswered for 10 minutes. The server
-   * calls it every TICK_MS (`startTicking`); tests call it with a fake clock. Each nudge goes out at most once per cause per 10 minutes.
+   * The one entry point of the timed work: the manager's (stalls, idle workers, due report batches, the usage limit, retries of
+   * interrupted turns), then the console's own: refused messages whose guard has lifted, and an agent told to decide a question the
+   * user has left unanswered for 10 minutes. The server calls it every TICK_MS (`startTicking`); tests call it with a fake clock.
    */
   tick(): void {
+    const now = this.now();
+    this.agents.tick?.(now);
     this.retryRefused();
-    for (const n of silentWorkerNudges(this.agents.workersInTurn?.() ?? [], this.now())) this.nudge(n);
-    for (const n of staleRequestNudges(this.store.listInboxItems({ status: 'pending' }), this.now())) this.nudge(n);
+    for (const n of staleRequestNudges(this.store.listInboxItems({ status: 'pending' }), now)) this.nudge(n);
   }
 
   /** Starts the periodic `tick` (the real server). Idempotent. */
@@ -587,8 +588,6 @@ export class ConsoleService {
     const task = str(input.task)?.trim() ?? '';
     if (!task) return 'error: task is required';
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
-    const cutOff = this.agents.cutoffRefusal?.();
-    if (cutOff) return cutOff;
     try {
       // The user's request goes after the brief, so the orchestrator writes only what is specific to the worker.
       const request = this.agents.lastUserRequest?.(agentId);
@@ -598,7 +597,10 @@ export class ConsoleService {
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
       const roster = this.rosterLine(agentId);
       const notes = [this.assignNote(agentId, sub.config.name, fields.items)].filter((n) => n !== '');
-      return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${notes.map((n) => `\n${n}`).join('')}${roster === '' ? '' : `\n${roster}`}`;
+      // Stored, not started at once: no worker slot is free, or a usage limit is in force.
+      const wait = this.agents.spawnWait?.(sub.config.id) ?? null;
+      const head = wait === null ? `Started ${sub.config.name}.` : `Queued ${sub.config.name}: ${wait}.`;
+      return `${head} Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${notes.map((n) => `\n${n}`).join('')}${roster === '' ? '' : `\n${roster}`}`;
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -674,7 +676,7 @@ export class ConsoleService {
       const worker = workers.find((w) => w.name.toLowerCase() === raw.toLowerCase());
       if (!worker) problems.push(`error: no worker named ${raw}`);
       else if (state.get(worker.name) === 'retired') problems.push(`${worker.name} already retired`);
-      else if (state.get(worker.name) === 'working') problems.push(`error: ${worker.name} is still working: wait for its report or send it a message`);
+      else if (RUNNING_TEAM_STATES.has(state.get(worker.name) ?? 'idle')) problems.push(`error: ${worker.name} is still working: wait for its report or send it a message`);
       else if (!this.agents.retireWorker) problems.push('error: workers cannot be retired here');
       else {
         jobs.push(
@@ -887,7 +889,8 @@ export class ConsoleService {
 
     this.guard.noteUserMessage(item.agentId);
     this.forgetNotes(item.agentId);
-    const delivered = this.deliver(item.agentId, this.outcomeText(item, decision === 'accept', answer, note));
+    // The user's plain answer to a chat-made question card is the user speaking; every other outcome is a console line.
+    const delivered = this.deliver(item.agentId, this.outcomeText(item, decision === 'accept', answer, note), item.source === 'chat' ? 'user' : 'console');
     if (!delivered) this.store.setDeliveryFailed(id, true);
     const updated = this.store.getInboxItem(id)!;
     this.emit(updated);
@@ -901,7 +904,7 @@ export class ConsoleService {
     if (!item) throw notFound(`inbox item ${id}`);
     if (item.blocking || (item.status !== 'accepted' && item.status !== 'vetoed')) throw badRequest('only an answered request can be delivered again');
     if (!item.deliveryFailed) throw new ApiError(409, 'not_failed', 'this answer was already delivered');
-    if (this.deliver(item.agentId, this.outcomeText(item, item.status === 'accepted', item.answer ?? null, item.comment))) {
+    if (this.deliver(item.agentId, this.outcomeText(item, item.status === 'accepted', item.answer ?? null, item.comment), item.source === 'chat' ? 'user' : 'console')) {
       this.store.setDeliveryFailed(id, false);
     }
     const updated = this.store.getInboxItem(id)!;
@@ -1046,9 +1049,9 @@ export class ConsoleService {
   }
 
   /** Hands a console-written message to the agent. False when it could not be delivered. */
-  private deliver(agentId: string, text: string): boolean {
+  private deliver(agentId: string, text: string, origin: DeliveryOptions['origin'] = 'console'): boolean {
     try {
-      this.agents.sendMessage(agentId, text, { automated: true });
+      this.agents.sendMessage(agentId, text, { origin });
       return true;
     } catch (err) {
       this.log(`could not deliver to ${agentId}: ${err instanceof Error ? err.message : String(err)}`);

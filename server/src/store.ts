@@ -16,6 +16,8 @@ import type {
   AgentRole,
   AgentState,
   EffortLevel,
+  ImageInput,
+  InterruptCause,
   NewTranscriptItem,
   TranscriptItem,
 } from '@console/shared';
@@ -285,7 +287,52 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
       CREATE INDEX IF NOT EXISTS inbox_items_delivery_failed ON inbox_items (delivery_failed);
     `,
   },
+  {
+    id: 15,
+    name: 'reliability',
+    // agent_queue: every message for an agent, stored before it is acted on; a row is deleted once the CLI has taken the message
+    // up (its echo). paused: paused by the user on its own. interrupted / interrupted_doing: a turn cut short (pause, limit,
+    // restart, stall, error) and what it was doing, continued later on the same session. owns: the files a worker owns (JSON
+    // list). user_requests: the user's messages since the agent last finished (JSON list). asked_parent: a worker waiting for
+    // its parent's answer. nudged_at: when the stale-question nudge went out for an inbox item.
+    sql: `
+      CREATE TABLE agent_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        from_id TEXT,
+        text TEXT NOT NULL,
+        images TEXT
+      );
+      CREATE INDEX agent_queue_agent ON agent_queue (agent_id, id);
+      ALTER TABLE agents ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE agents ADD COLUMN interrupted TEXT;
+      ALTER TABLE agents ADD COLUMN interrupted_doing TEXT;
+      ALTER TABLE agents ADD COLUMN owns TEXT;
+      ALTER TABLE agents ADD COLUMN user_requests TEXT;
+      ALTER TABLE agents ADD COLUMN asked_parent INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE inbox_items ADD COLUMN nudged_at TEXT;
+    `,
+  },
 ];
+
+/** Who a queued message is from: the user, the agent's parent, another agent, or the console itself. */
+export type MessageOrigin = 'user' | 'parent' | 'agent' | 'console';
+export const MESSAGE_ORIGINS: readonly MessageOrigin[] = ['user', 'parent', 'agent', 'console'];
+
+/** One stored message for an agent (agent_queue). */
+export interface QueueRow {
+  id: number;
+  agentId: string;
+  at: string;
+  origin: MessageOrigin;
+  fromId: string | null;
+  text: string;
+  images: ImageInput[] | null;
+}
+
+const INTERRUPT_CAUSES: readonly InterruptCause[] = ['pause', 'limit', 'restart', 'stall', 'error'];
 
 /** Keep this many newest transcript items for an agent that has been archived long enough. */
 export const RETENTION_KEEP_ITEMS = 5000;
@@ -329,6 +376,17 @@ export interface AgentRow {
   resultSent: boolean;
   /** Workers only: results delivered to the parent so far. */
   reports: number;
+  /** Paused by the user on its own. */
+  paused: boolean;
+  /** A turn cut short that waits to be continued, and what it was doing. */
+  interrupted: InterruptCause | null;
+  interruptedDoing: string | null;
+  /** Workers: the files it owns (null: no list). */
+  owns: string[] | null;
+  /** The user's messages since the agent last finished. */
+  userRequests: string[];
+  /** A worker waiting for its parent's answer to its question. */
+  askedParent: boolean;
 }
 
 export interface SessionRow {
@@ -508,9 +566,61 @@ export class Store {
     this.run('UPDATE agents SET reports = ? WHERE id = ?', reports, id);
   }
 
-  /** Hides the agent (deleting archives it: all its rows stay). */
+  setPaused(id: string, paused: boolean): void {
+    this.run('UPDATE agents SET paused = ? WHERE id = ?', paused ? 1 : 0, id);
+  }
+
+  /** Marks a turn cut short (with one line of what it was doing), or clears the mark with null. */
+  setInterrupted(id: string, cause: InterruptCause | null, doing: string | null): void {
+    this.run('UPDATE agents SET interrupted = ?, interrupted_doing = ? WHERE id = ?', cause, cause === null ? null : doing, id);
+  }
+
+  setOwns(id: string, owns: string[] | null): void {
+    this.run('UPDATE agents SET owns = ? WHERE id = ?', owns === null ? null : JSON.stringify(owns), id);
+  }
+
+  setUserRequests(id: string, requests: string[]): void {
+    this.run('UPDATE agents SET user_requests = ? WHERE id = ?', requests.length === 0 ? null : JSON.stringify(requests), id);
+  }
+
+  setAskedParent(id: string, asked: boolean): void {
+    this.run('UPDATE agents SET asked_parent = ? WHERE id = ?', asked ? 1 : 0, id);
+  }
+
+  /** Hides the agent (deleting archives it: all its rows stay, except the messages still queued for it). */
   archiveAgent(id: string, archivedAt: string): void {
-    this.run('UPDATE agents SET archived_at = ? WHERE id = ?', archivedAt, id);
+    this.transaction(() => {
+      this.run('UPDATE agents SET archived_at = ? WHERE id = ?', archivedAt, id);
+      this.run('DELETE FROM agent_queue WHERE agent_id = ?', id);
+    });
+  }
+
+  // ---- the message queue ----
+
+  /** Stores a message for an agent; returns its row id (ids grow with arrival order). */
+  enqueue(row: Omit<QueueRow, 'id'>): number {
+    const res = this.stmt('INSERT INTO agent_queue (agent_id, at, origin, from_id, text, images) VALUES (?, ?, ?, ?, ?, ?)').run(
+      row.agentId, row.at, row.origin, row.fromId, row.text, row.images && row.images.length > 0 ? JSON.stringify(row.images) : null,
+    );
+    return Number(res.lastInsertRowid);
+  }
+
+  /** The agent's stored messages, oldest first. */
+  listQueue(agentId: string): QueueRow[] {
+    return this.all('SELECT * FROM agent_queue WHERE agent_id = ? ORDER BY id', agentId).map(toQueueRow);
+  }
+
+  /** Every stored message, oldest first. */
+  listAllQueues(): QueueRow[] {
+    return this.all('SELECT * FROM agent_queue ORDER BY id').map(toQueueRow);
+  }
+
+  deleteQueued(id: number): void {
+    this.run('DELETE FROM agent_queue WHERE id = ?', id);
+  }
+
+  clearQueue(agentId: string): void {
+    this.run('DELETE FROM agent_queue WHERE agent_id = ?', agentId);
   }
 
   archivedAt(id: string): string | null {
@@ -619,14 +729,20 @@ export class Store {
 
   /**
    * Crash recovery: agents recorded as starting/working/waiting had a process that died with the server.
-   * Marks them stopped and closes their open sessions. Returns the affected agent ids.
+   * Marks them stopped and closes their open sessions. The ones that were mid-turn (starting or working, live, not finished) are
+   * marked interrupted with cause `restart` unless they already carry a mark. Returns the affected ids and the interrupted ones.
    */
-  recoverAfterCrash(nowIso: string): string[] {
+  recoverAfterCrash(nowIso: string): { recovered: string[]; interrupted: string[] } {
     return this.transaction(() => {
-      const ids = this.all(`SELECT id FROM agents WHERE state IN ('starting', 'working', 'waiting')`).map((r) => String(r.id));
+      const recovered = this.all(`SELECT id FROM agents WHERE state IN ('starting', 'working', 'waiting')`).map((r) => String(r.id));
+      const interrupted = this.all(
+        `SELECT id FROM agents WHERE state IN ('starting', 'working') AND interrupted IS NULL AND archived_at IS NULL AND finished_at IS NULL`,
+      ).map((r) => String(r.id));
+      const mark = this.stmt(`UPDATE agents SET interrupted = 'restart', interrupted_doing = 'working' WHERE id = ?`);
+      for (const id of interrupted) mark.run(id);
       this.run(`UPDATE agents SET state = 'stopped', error = NULL WHERE state IN ('starting', 'working', 'waiting')`);
       this.run(`UPDATE sessions SET ended_at = ?, reason = 'server_restart' WHERE ended_at IS NULL`, nowIso);
-      return ids;
+      return { recovered, interrupted };
     });
   }
 
@@ -788,6 +904,17 @@ export class Store {
     return [...open, ...handled].sort((a, b) => (a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? 1 : -1));
   }
 
+  /** Records that the stale-question nudge went out for this item (it is sent once per item, across restarts). */
+  setNudgedAt(id: string, at: string): void {
+    this.run('UPDATE inbox_items SET nudged_at = ? WHERE id = ?', at, id);
+  }
+
+  /** When the stale-question nudge went out for this item, or null. */
+  nudgedAt(id: string): string | null {
+    const row = this.get('SELECT nudged_at FROM inbox_items WHERE id = ?', id);
+    return row && row.nudged_at !== null && row.nudged_at !== undefined ? String(row.nudged_at) : null;
+  }
+
   /** Records whether handing the user's answer to the agent worked. */
   setDeliveryFailed(id: string, failed: boolean): void {
     this.run('UPDATE inbox_items SET delivery_failed = ? WHERE id = ?', failed ? 1 : 0, id);
@@ -853,6 +980,10 @@ export class Store {
     this.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, value);
   }
 
+  deleteSetting(key: string): void {
+    this.run('DELETE FROM settings WHERE key = ?', key);
+  }
+
   // ---- usage snapshots ----
 
   insertUsageSnapshot(s: UsageSnapshotRow): void {
@@ -909,6 +1040,43 @@ function toAgentRow(r: Row): AgentRow {
     createdAt: String(r.created_at),
     resultSent: Number(r.result_sent ?? 0) === 1,
     reports: Number(r.reports ?? 0),
+    paused: Number(r.paused ?? 0) === 1,
+    interrupted: INTERRUPT_CAUSES.find((c) => c === r.interrupted) ?? null,
+    interruptedDoing: typeof r.interrupted_doing === 'string' ? r.interrupted_doing : null,
+    owns: parseStringList(r.owns),
+    userRequests: parseStringList(r.user_requests) ?? [],
+    askedParent: Number(r.asked_parent ?? 0) === 1,
+  };
+}
+
+function parseStringList(raw: unknown): string[] | null {
+  if (typeof raw !== 'string' || raw === '') return null;
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function toQueueRow(r: Row): QueueRow {
+  let images: ImageInput[] | null = null;
+  if (typeof r.images === 'string' && r.images !== '') {
+    try {
+      const v: unknown = JSON.parse(r.images);
+      images = Array.isArray(v) ? (v as ImageInput[]) : null;
+    } catch {
+      images = null;
+    }
+  }
+  return {
+    id: Number(r.id),
+    agentId: String(r.agent_id),
+    at: String(r.at),
+    origin: MESSAGE_ORIGINS.find((o) => o === r.origin) ?? 'console',
+    fromId: r.from_id === null || r.from_id === undefined ? null : String(r.from_id),
+    text: String(r.text),
+    images,
   };
 }
 

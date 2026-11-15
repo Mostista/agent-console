@@ -38,6 +38,9 @@ export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch';
  */
 export const COORDINATOR_TOOLS = 'Read,Glob,Grep,Bash';
 
+/** Built-in tools no agent gets (--disallowedTools, every mode): the CLI's own subagent tool, under its current and its old name. */
+export const DISALLOWED_TOOLS = 'Agent,Task';
+
 /** Late backstop for the CLI's own auto-compact; the server's handoff threshold (default 100K) fires first. */
 export const AUTO_COMPACT_WINDOW = 300_000;
 
@@ -146,6 +149,8 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
   if (config.fallbackModel && config.fallbackModel !== config.model) args.push('--fallback-model', config.fallbackModel);
   args.push('--permission-mode', globals.permissionMode);
   if (config.permissionPromptTool) args.push('--permission-prompt-tool', config.permissionPromptTool);
+  // The built-in subagent tool (Agent, formerly Task) would run work the console cannot see; off mode has it by default.
+  args.push('--disallowedTools', DISALLOWED_TOOLS);
   if (config.allowedTools && config.allowedTools.length > 0) args.push('--allowedTools', config.allowedTools.join(','));
   args.push(config.resume ? '--resume' : '--session-id', config.sessionId);
 
@@ -167,6 +172,9 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
     env.CONSOLE_OWNS = JSON.stringify(levers.owns);
     env.CONSOLE_WORKDIR = globals.workspaceDir;
   }
+  // The write guard (hooks/write-guard-hook.mjs) words its refusal by role. Never inherited from the server's own environment.
+  delete env.CONSOLE_ROLE;
+  if (levers?.orchestrator === true) env.CONSOLE_ROLE = 'orchestrator';
 
   return { file: globals.claudeExe, args, env, cwd: globals.workspaceDir };
 }
@@ -213,6 +221,11 @@ export interface AgentSettingsInput {
    * The hook itself acts only on Windows in bypassPermissions mode. Null or omitted: no hook.
    */
   longBashHook?: { script: string; dir: string } | null;
+  /**
+   * write-guard hook (hooks/write-guard-hook.mjs): adds a PreToolUse Bash hook that refuses shell writes into project files
+   * (redirects, tee, sed -i, perl -i, patch) and starting another Claude. Every mode. Null or omitted: no hook.
+   */
+  writeGuardHook?: string | null;
 }
 
 /** The PreToolUse hook that keeps a worker to its `owns` files (hooks/owns-guard-hook.mjs; env CONSOLE_OWNS and CONSOLE_WORKDIR come from buildLaunch). */
@@ -225,6 +238,11 @@ export function buildOwnsGuardHookEntry(hookScriptPath: string): { matcher: stri
 export function buildLongBashHookEntry(script: string, dir: string): { matcher: string; hooks: Array<{ type: 'command'; command: string }> } {
   const fwd = (p: string): string => p.split('\\').join('/');
   return { matcher: 'Bash', hooks: [{ type: 'command', command: `node "${fwd(script)}" "${fwd(dir)}"` }] };
+}
+
+/** The PreToolUse hook that refuses Bash writes into project files (hooks/write-guard-hook.mjs; env CONSOLE_ROLE comes from buildLaunch). */
+export function buildWriteGuardHookEntry(hookScriptPath: string): { matcher: string; hooks: Array<{ type: 'command'; command: string }> } {
+  return { matcher: 'Bash', hooks: [{ type: 'command', command: `node "${hookScriptPath.split('\\').join('/')}"` }] };
 }
 
 /**
@@ -240,6 +258,7 @@ export function buildAgentSettings(input: AgentSettingsInput): Record<string, un
   if (input.ownsGuardHook) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildOwnsGuardHookEntry(input.ownsGuardHook)];
   // Matching hooks run in parallel on the original input, so the order of these entries does not change what each one sees.
   if (input.longBashHook) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildLongBashHookEntry(input.longBashHook.script, input.longBashHook.dir)];
+  if (input.writeGuardHook) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildWriteGuardHookEntry(input.writeGuardHook)];
   if (Object.keys(hooks).length > 0) settings.hooks = hooks;
   if (input.fastMode && supportsFastMode(input.model)) settings.fastMode = true;
   return Object.keys(settings).length > 0 ? settings : null;

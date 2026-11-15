@@ -25,7 +25,7 @@ describe('agent.updated and the role prompt', () => {
     expect(afterCreate[0]!.config.systemPrompt).toBe('Be brief.');
 
     rt.messages.length = 0;
-    rt.manager.sendMessage(config.id, 'hello');
+    rt.manager.sendMessage(config.id, 'hello', { origin: 'user' });
     await until(() => rt.manager.getAgent(config.id).status.state === 'waiting');
     const live = updates(rt, config.id);
     expect(live.length).toBeGreaterThan(1);
@@ -46,9 +46,9 @@ describe('cached totals and usage', () => {
   it('status() never queries the database for totals once an agent is loaded, and the totals match the store', async () => {
     const rt = setup();
     const { config } = rt.manager.createAgent({ name: 'w' });
-    rt.manager.sendMessage(config.id, 'one');
+    rt.manager.sendMessage(config.id, 'one', { origin: 'user' });
     await until(() => rt.manager.getAgent(config.id).status.state === 'waiting');
-    rt.manager.sendMessage(config.id, 'two');
+    rt.manager.sendMessage(config.id, 'two', { origin: 'user' });
     await until(() => rt.manager.getAgent(config.id).status.tokensUsedTotal > 0 && rt.store.agentTotals(config.id).tokensUsed === rt.manager.getAgent(config.id).status.tokensUsedTotal && rt.manager.getAgent(config.id).status.state === 'waiting');
 
     const spy = vi.spyOn(rt.store, 'agentTotals');
@@ -67,8 +67,8 @@ describe('cached totals and usage', () => {
     const rt = setup({ now: () => clock });
     const a = rt.manager.createAgent({ name: 'a' }).config;
     const b = rt.manager.createAgent({ name: 'b' }).config;
-    rt.manager.sendMessage(a.id, 'hi');
-    rt.manager.sendMessage(b.id, 'hi');
+    rt.manager.sendMessage(a.id, 'hi', { origin: 'user' });
+    rt.manager.sendMessage(b.id, 'hi', { origin: 'user' });
     await until(() => rt.manager.getAgent(a.id).status.state === 'waiting' && rt.manager.getAgent(b.id).status.state === 'waiting');
     rt.manager.usage(); // fills the cache
     const spy = vi.spyOn(rt.store, 'tokensSince');
@@ -77,7 +77,7 @@ describe('cached totals and usage', () => {
     rt.manager.usage();
     expect(spy).not.toHaveBeenCalled();
 
-    rt.manager.sendMessage(a.id, 'again');
+    rt.manager.sendMessage(a.id, 'again', { origin: 'user' });
     await until(() => spy.mock.calls.length > 0 && rt.manager.getAgent(a.id).status.state === 'waiting');
     rt.manager.usage();
     const agentsQueried = new Set(spy.mock.calls.map((c) => c[1] ?? '*'));
@@ -99,7 +99,7 @@ describe('coalesced deltas', () => {
   it('a streamed reply reaches the page as batches ahead of the final item', async () => {
     const rt = setup({ partialMessages: true });
     const { config } = rt.manager.createAgent({ name: 'w' });
-    rt.manager.sendMessage(config.id, 'long');
+    rt.manager.sendMessage(config.id, 'long', { origin: 'user' });
     await until(() => rt.manager.getAgent(config.id).status.state === 'waiting');
     const types = rt.messages.map((m) => m.type);
     const firstDeltas = types.indexOf('transcript.deltas');

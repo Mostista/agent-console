@@ -177,7 +177,7 @@ describe('the manager and the long-command hook', () => {
       const rt = makeRuntime();
       runtimes.push(rt);
       const id = rt.manager.createAgent({ name: `a-${mode}`, role: 'orchestrator', model: 'claude-haiku-5-5', mode }).config.id;
-      rt.manager.sendMessage(id, 'hello');
+      rt.manager.sendMessage(id, 'hello', { origin: 'user' });
       await until(() => rt.manager.getAgent(id).status.state === 'waiting');
       expect(rt.manager.inspect(id).launch).toBeTruthy();
       const s = settingsOf(rt, id);

@@ -24,7 +24,7 @@ describe('restart on config change', () => {
   it('an idle agent restarts on the next send: same session via --resume, new flags', async () => {
     const rt = setup();
     const id = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5', effort: 'low' }).config.id;
-    rt.manager.sendMessage(id, 'first');
+    rt.manager.sendMessage(id, 'first', { origin: 'user' });
     await until(() => stateOf(rt, id) === 'waiting');
     const firstPid = rt.manager.inspect(id).pid;
     const sessionId = rt.manager.getAgent(id).status.sessionId;
@@ -32,7 +32,7 @@ describe('restart on config change', () => {
     rt.manager.updateAgent(id, { model: 'claude-sonnet-5-5', effort: 'high', fallbackModel: 'claude-haiku-5-5' });
     expect(rt.manager.inspect(id).pid).toBe(firstPid); // nothing happens until a message arrives
 
-    rt.manager.sendMessage(id, 'second');
+    rt.manager.sendMessage(id, 'second', { origin: 'user' });
     await until(() => texts(rt, id).includes('echo: second') && stateOf(rt, id) === 'waiting');
 
     expect(rt.manager.inspect(id).pid).not.toBe(firstPid);
@@ -45,7 +45,7 @@ describe('restart on config change', () => {
     // never shown as stopped, and an unchanged config does not restart again
     expect(statesOf(rt.messages, id)).not.toContain('stopped');
     const pid = rt.manager.inspect(id).pid;
-    rt.manager.sendMessage(id, 'third');
+    rt.manager.sendMessage(id, 'third', { origin: 'user' });
     await until(() => texts(rt, id).includes('echo: third'));
     expect(rt.manager.inspect(id).pid).toBe(pid);
   });
@@ -53,13 +53,14 @@ describe('restart on config change', () => {
   it('a change made mid-turn applies after the turn; messages sent meanwhile wait and use the new flags', async () => {
     const rt = setup();
     const id = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5' }).config.id;
-    rt.manager.sendMessage(id, 'slow');
-    await until(() => stateOf(rt, id) === 'working');
+    rt.manager.sendMessage(id, 'slow', { origin: 'user' });
+    await until(() => stateOf(rt, id) === 'working' && rt.manager.getAgent(id).status.queued === 0); // taken up
     const firstPid = rt.manager.inspect(id).pid;
 
     rt.manager.updateAgent(id, { model: 'claude-sonnet-5-5' });
-    expect(rt.manager.sendMessage(id, 'after-change').queued).toBe(false);
-    expect(rt.manager.getAgent(id).status.queued).toBe(1); // held back until the turn ends
+    // Stored, not written to the old process: it waits for the turn to end.
+    expect(rt.manager.sendMessage(id, 'after-change', { origin: 'user' }).queued).toBe(true);
+    expect(rt.manager.getAgent(id).status).toMatchObject({ queued: 1, work: 'working' });
     expect(argOf(rt, id, '--model')).toBe('claude-haiku-5-5');
 
     await until(() => texts(rt, id).includes('echo: after-change') && stateOf(rt, id) === 'waiting');
@@ -72,11 +73,11 @@ describe('restart on config change', () => {
   it('does not restart for name, sprite or threshold changes', async () => {
     const rt = setup();
     const id = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5' }).config.id;
-    rt.manager.sendMessage(id, 'a');
+    rt.manager.sendMessage(id, 'a', { origin: 'user' });
     await until(() => stateOf(rt, id) === 'waiting');
     const pid = rt.manager.inspect(id).pid;
     expect(rt.manager.updateAgent(id, { name: 'n2', sprite: 'wizard', handoffThreshold: 60_000 }).appliesOnNextMessage).toBe(false);
-    rt.manager.sendMessage(id, 'b');
+    rt.manager.sendMessage(id, 'b', { origin: 'user' });
     await until(() => texts(rt, id).includes('echo: b'));
     expect(rt.manager.inspect(id).pid).toBe(pid);
   });
@@ -84,10 +85,10 @@ describe('restart on config change', () => {
   it('stopping while a restart is pending cancels it and drops the held message', async () => {
     const rt = setup();
     const id = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5' }).config.id;
-    rt.manager.sendMessage(id, 'slow');
+    rt.manager.sendMessage(id, 'slow', { origin: 'user' });
     await until(() => stateOf(rt, id) === 'working');
     rt.manager.updateAgent(id, { model: 'claude-sonnet-5-5' });
-    rt.manager.sendMessage(id, 'held');
+    rt.manager.sendMessage(id, 'held', { origin: 'user' });
     await rt.manager.stop(id);
     await new Promise((r) => setTimeout(r, 300));
     expect(stateOf(rt, id)).toBe('stopped');
@@ -98,7 +99,7 @@ describe('restart on config change', () => {
   it('fast mode, fallback model and the role prompt count as launch fields; name does not', async () => {
     const rt = setup();
     const id = rt.manager.createAgent({ name: 'o', role: 'orchestrator', model: 'claude-opus-5-5' }).config.id;
-    rt.manager.sendMessage(id, 'a');
+    rt.manager.sendMessage(id, 'a', { origin: 'user' });
     await until(() => stateOf(rt, id) === 'waiting');
     expect(rt.manager.updateAgent(id, { fastMode: true }).appliesOnNextMessage).toBe(true);
     expect(rt.manager.updateAgent(id, { fastMode: false }).appliesOnNextMessage).toBe(false);
@@ -117,8 +118,8 @@ describe('launch settings and role prompts', () => {
     };
     const opus = rt.manager.createAgent({ name: 'opus', model: 'claude-opus-5-5', mode: 'off', fastMode: true }).config.id;
     const sonnet = rt.manager.createAgent({ name: 'sonnet', model: 'claude-sonnet-5-5', mode: 'off', fastMode: true }).config.id;
-    rt.manager.sendMessage(opus, 'x');
-    rt.manager.sendMessage(sonnet, 'x');
+    rt.manager.sendMessage(opus, 'x', { origin: 'user' });
+    rt.manager.sendMessage(sonnet, 'x', { origin: 'user' });
     await until(() => stateOf(rt, opus) === 'waiting' && stateOf(rt, sonnet) === 'waiting');
     expect(settingsOf(opus)?.fastMode).toBe(true); // off mode: the settings file holds fastMode alone
     expect(settingsOf(sonnet)).not.toHaveProperty('fastMode'); // off mode: only the finish-stop hook
@@ -129,7 +130,7 @@ describe('launch settings and role prompts', () => {
     const w = rt.manager.createAgent({ name: 'w', role: 'worker' }).config.id;
     const r = rt.manager.createAgent({ name: 'r', role: 'reviewer', systemPrompt: 'Mine.' }).config.id;
     const n = rt.manager.createAgent({ name: 'n', role: 'none', customRole: 'Scribe' }).config.id;
-    for (const id of [w, r, n]) rt.manager.sendMessage(id, 'x');
+    for (const id of [w, r, n]) rt.manager.sendMessage(id, 'x', { origin: 'user' });
     await until(() => [w, r, n].every((id) => stateOf(rt, id) === 'waiting'));
     expect(argOf(rt, w, '--append-system-prompt')).toContain('check every requirement');
     expect(argOf(rt, r, '--append-system-prompt')).toMatch(/^Mine\.\n\nConsole tools/);
@@ -150,25 +151,23 @@ describe('launch settings and role prompts', () => {
 });
 
 describe('pauseAll', () => {
-  it('stops working agents and drops queued ones, returns their names; idle agents are left alone', async () => {
+  it('stops working agents and keeps their stored messages, returns their names; idle agents are left alone', async () => {
     const rt = setup();
     rt.manager.updateSettings({ maxConcurrentAgents: 1 });
-    const a = rt.manager.createAgent({ name: 'alpha' }).config.id;
-    const b = rt.manager.createAgent({ name: 'beta' }).config.id;
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config.id;
     const c = rt.manager.createAgent({ name: 'gamma' }).config.id;
-    rt.manager.sendMessage(a, 'hang');
+    const a = rt.manager.spawnSubagent(boss, { name: 'alpha', task: 'hang' }).config.id;
+    const b = rt.manager.spawnSubagent(boss, { name: 'beta', task: 'hello' }).config.id;
     await until(() => stateOf(rt, a) === 'working');
-    expect(rt.manager.sendMessage(b, 'hello').queued).toBe(true); // no free slot
-    expect(rt.manager.getAgent(b).status.queued).toBe(1);
+    expect(rt.manager.getAgent(b).status.queued).toBe(1); // no free worker slot
 
     const res = await rt.manager.pauseAll();
-    expect(res.stopped).toBe(2);
-    expect([...res.names].sort()).toEqual(['alpha', 'beta']);
-    expect(stateOf(rt, a)).toBe('stopped');
-    expect(rt.manager.getAgent(b).status.queued).toBe(0);
+    expect(res).toEqual({ stopped: 1, names: ['alpha'] });
+    expect(rt.manager.getAgent(a).status).toMatchObject({ state: 'stopped', interrupted: 'pause', queued: 1 }); // 'hang' was never taken up
+    expect(rt.manager.getAgent(b).status).toMatchObject({ state: 'idle', queued: 1, work: 'paused' });
     expect(stateOf(rt, c)).toBe('idle');
     await new Promise((r) => setTimeout(r, 200));
-    expect(stateOf(rt, b)).toBe('idle'); // the queued message was dropped, not run
+    expect(stateOf(rt, b)).toBe('idle'); // kept, not run
 
     expect(await rt.manager.pauseAll()).toEqual({ stopped: 0, names: [] });
   });

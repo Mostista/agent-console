@@ -166,7 +166,7 @@ describe('answering a question', () => {
 
   it('a late answer, after the agent already moved on, is still delivered as a message', async () => {
     const { rt, svc, agent, id } = await ask();
-    rt.manager.sendMessage(agent, 'carry on'); // the agent keeps working meanwhile
+    rt.manager.sendMessage(agent, 'carry on', { origin: 'user' }); // the agent keeps working meanwhile
     await until(() => userTexts(rt, agent).length === 1 && rt.manager.getAgent(agent).status.state === 'waiting');
     svc.resolve(id, 'accept', null, 'cool');
     await until(() => userTexts(rt, agent).length === 2);

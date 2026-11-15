@@ -64,7 +64,7 @@ describe('onAgentIdle: the card', () => {
     const sub = rt.manager.listAgents().find((a) => a.config.name === 'helper')!.config.id;
     expect(svc.onAgentIdle(sub, QUESTION)).toBeNull();
     expect(svc.onAgentIdle('ghost', QUESTION)).toBeNull();
-    rt.manager.sendMessage(w, 'hi');
+    rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
     expect(svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => rt.manager.getAgent(w).finished != null);
@@ -109,7 +109,7 @@ describe('answering the card', () => {
     expect(userTexts(rt, w)[0]).toBe('Cool\nkeep it light');
 
     // the agent is mid-turn when the answer arrives: say which question it answers
-    rt.manager.sendMessage(w, 'slow');
+    rt.manager.sendMessage(w, 'slow', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'working');
     const b = svc.onAgentIdle(w, QUESTION)!;
     svc.resolve(b.id, 'accept', null, 'Warm');
@@ -138,7 +138,7 @@ describe('the user writes in the agent\'s chat instead', () => {
   it('resolves the card as answered "(replied in chat)" and sends the agent nothing extra', async () => {
     const { rt, svc, w } = setup();
     const card = svc.onAgentIdle(w, QUESTION)!;
-    rt.manager.sendMessage(w, 'warm please');
+    rt.manager.sendMessage(w, 'warm please', { origin: 'user' });
     svc.noteUserMessage(w);
     const after = rt.store.getInboxItem(card.id)!;
     expect(after).toMatchObject({ status: 'accepted', answer: '(replied in chat)', source: 'chat' });
@@ -182,12 +182,12 @@ describe('the finish guard and chat cards', () => {
 describe('end to end with the fake CLI: the turn ends asking', () => {
   it('a top-level agent whose turn ends with a question gets a card; a reply in chat resolves it', async () => {
     const { rt, w } = setup();
-    rt.manager.sendMessage(w, 'ask');
+    rt.manager.sendMessage(w, 'ask', { origin: 'user' });
     await until(() => items(rt, w).length === 1);
     const card = items(rt, w)[0]!;
     expect(card).toMatchObject({ kind: 'question', source: 'chat', title: 'Which colour scheme do you prefer?', options: ['Warm', 'Cool', 'Monochrome'] });
     // a later turn that does not ask makes no second card
-    rt.manager.sendMessage(w, 'hello');
+    rt.manager.sendMessage(w, 'hello', { origin: 'user' });
     rt.console.noteUserMessage(w);
     await until(() => rt.store.getInboxItem(card.id)!.status === 'accepted');
     await until(() => stateOf(rt, w) === 'waiting' && userTexts(rt, w).length === 2);
@@ -196,8 +196,8 @@ describe('end to end with the fake CLI: the turn ends asking', () => {
 
   it('no card while another message is already queued for the agent (the user replied before the turn ended)', async () => {
     const { rt, w } = setup();
-    rt.manager.sendMessage(w, 'ask');
-    rt.manager.sendMessage(w, 'warm please'); // queued behind the first turn
+    rt.manager.sendMessage(w, 'ask', { origin: 'user' });
+    rt.manager.sendMessage(w, 'warm please', { origin: 'user' }); // queued behind the first turn
     await until(() => userTexts(rt, w).length === 2 && stateOf(rt, w) === 'waiting');
     expect(items(rt, w)).toEqual([]);
   });
@@ -213,7 +213,7 @@ describe('end to end with the fake CLI: the turn ends asking', () => {
 
   it('an agent that finished with its last message asking makes no card', async () => {
     const { rt, svc, w } = setup();
-    rt.manager.sendMessage(w, 'hi');
+    rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
     expect(svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => rt.manager.getAgent(w).finished != null);

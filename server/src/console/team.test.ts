@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { ROSTER_IDLE_HINT, formatRoster, formatTeam, formatUsageFooter, type TeamEntry } from '../agent/subagent.js';
 import { IDLE_TEAM_TEXT } from './nudges.js';
 import { REPORT_HOLD_MS } from '../agent/report-batch.js';
+import { ERROR_RETRY_MS } from '../agent/manager.js';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 
 const runtimes: TestRuntime[] = [];
@@ -12,9 +13,9 @@ afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((r) => r.cleanup()));
 });
 
-function setup() {
+function setup(now?: () => number) {
   process.env.LOG_LEVEL = 'silent';
-  const rt = makeRuntime();
+  const rt = makeRuntime({ now });
   runtimes.push(rt);
   rt.manager.updateSettings({ maxConcurrentAgents: 12 });
   const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
@@ -62,8 +63,12 @@ describe('the usage footer of a worker result', () => {
   });
 
   it('a failure notice carries no footer', async () => {
-    const { rt, svc, boss } = setup();
+    let t = Date.now();
+    const { rt, svc, boss } = setup(() => t);
     svc.spawn(boss, { name: 'doomed', task: 'crash' });
+    await until(() => byName(rt, 'doomed').status.interrupted === 'error');
+    t += ERROR_RETRY_MS; // the retry crashes too
+    svc.tick();
     await until(() => rawUserTexts(rt, boss).some((t) => t.startsWith('[result from doomed] failed')));
     expect(rawUserTexts(rt, boss).join('\n')).not.toContain('k tokens');
   });
@@ -191,8 +196,12 @@ describe('team actions: retire, revive, roster', () => {
   });
 
   it('retires an errored or never-reported worker: failed: <reason> / no report', async () => {
-    const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'bad', task: 'fail' });
+    let t = Date.now();
+    const { rt, svc, boss } = setup(() => t);
+    svc.spawn(boss, { name: 'bad', task: 'failall' });
+    await until(() => byName(rt, 'bad').status.interrupted === 'error');
+    t += ERROR_RETRY_MS; // the retry fails too
+    svc.tick();
     await until(() => byName(rt, 'bad').status.state === 'error');
     expect(await svc.team(boss, { retire: ['bad'] })).toMatch(/^retired bad\n/);
     expect(finishedOf(rt, 'bad')!.report.outcome).toBe('failed: boom: simulated failure');
@@ -285,7 +294,7 @@ describe('the idle-team nudge', () => {
     expect(consoleLines(rt, boss)).toHaveLength(1);
 
     advance(10 * MIN);
-    rt.manager.sendMessage(boss, 'anything new?');
+    rt.manager.sendMessage(boss, 'anything new?', { origin: 'user' });
     await until(() => consoleLines(rt, boss).length === 2);
     await settle(rt);
   });

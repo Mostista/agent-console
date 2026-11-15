@@ -118,7 +118,7 @@ describe('the manager and the finish-stop hook', () => {
     const rt = setup();
     for (const mode of ['off', 'lean'] as const) {
       const id = rt.manager.createAgent({ name: `a-${mode}`, role: 'orchestrator', model: 'claude-haiku-5-5', mode }).config.id;
-      rt.manager.sendMessage(id, 'hello');
+      rt.manager.sendMessage(id, 'hello', { origin: 'user' });
       await until(() => rt.manager.getAgent(id).status.state === 'waiting');
       expect(JSON.stringify(settingsOf(rt, id)), mode).toContain(FINISH_TOOL_NAME);
       const args = rt.manager.inspect(id).launch!.args;
@@ -138,7 +138,7 @@ describe('the manager and the finish-stop hook', () => {
   it('a hook-ended turn: finish is delivered, the turn ends with no closing text, the process is stopped and the agent is on the shelf with its report', async () => {
     const rt = setup();
     const w = rt.manager.createAgent({ name: 'writer', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
-    rt.manager.sendMessage(w, 'hookstop');
+    rt.manager.sendMessage(w, 'hookstop', { origin: 'user' });
     await until(() => rt.manager.getAgent(w).status.state === 'working');
     const pid = rt.manager.inspect(w).pid;
     expect(pid).toBeDefined();

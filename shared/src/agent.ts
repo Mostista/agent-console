@@ -60,6 +60,42 @@ export interface AgentConfig {
  */
 export type AgentState = 'idle' | 'starting' | 'working' | 'waiting' | 'stopped' | 'error';
 
+/**
+ * Why a turn was cut short; the console continues it on the same session (pause: on Resume; limit: when the usage limit lifts;
+ * restart: shortly after the server started again; stall: at once; error: after a minute).
+ */
+export type InterruptCause = 'pause' | 'limit' | 'restart' | 'stall' | 'error';
+
+/**
+ * What an agent is really doing (AgentStatus.work):
+ * - idle: never started
+ * - queued: messages wait for it and it cannot take them yet (worker slot, end of a turn)
+ * - starting / working: a turn is running
+ * - ready: between turns, has talked before
+ * - reported: a worker that delivered its result and owes none
+ * - asking: a worker waiting for its parent's answer to its question
+ * - paused: paused by the user (on its own or the whole team)
+ * - interrupted: a turn was cut short and waits to be continued (see `interrupted`)
+ * - limit: a usage limit is in force and the agent has work waiting
+ * - stopped: the user stopped it
+ * - error: it failed
+ * - finished: on the Completed shelf
+ */
+export type WorkState =
+  | 'idle'
+  | 'queued'
+  | 'starting'
+  | 'working'
+  | 'ready'
+  | 'reported'
+  | 'asking'
+  | 'paused'
+  | 'interrupted'
+  | 'limit'
+  | 'stopped'
+  | 'error'
+  | 'finished';
+
 export interface AgentStatus {
   agentId: string;
   state: AgentState;
@@ -78,10 +114,17 @@ export interface AgentStatus {
   costUsd: number;
   /** Fast mode as reported by the CLI (`fast_mode_state` / `fast_mode_disabled_reason`); null until the first event. */
   fastMode: { state: string; reason: string | null } | null;
-  /** Messages waiting for a free working slot (concurrency cap) or for the current turn to end before a config-change restart. */
+  /**
+   * Messages stored for the agent that it has not read yet: waiting for a worker slot, a pause, a usage limit, the end of a turn
+   * before a config-change restart, or written to the process and not yet taken up by it.
+   */
   queued: number;
-  /** Paused by the user: the current turn finishes, then every incoming message is held until Resume. */
+  /** Paused by the user on its own (the team pause is UsageSummary.teamPaused): a running turn is stopped and continued on Resume; messages wait. */
   paused: boolean;
+  /** What the agent is really doing, for the status line. Derived by the server from everything below it. */
+  work: WorkState;
+  /** For 'interrupted': why (pause | limit | restart | stall | error). Null otherwise. */
+  interrupted: InterruptCause | null;
   /** The agent's board (its work items, the `board` tool); null until it adds some. */
   board: Board | null;
   /** Stderr tail or message when state is "error". */

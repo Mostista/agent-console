@@ -12,7 +12,7 @@ const DAY = 86_400_000;
 describe('migration 14', () => {
   it('adds the token_records(agent_id, ts) and inbox_items(delivery_failed) indexes', () => {
     const store = new Store(':memory:');
-    expect(MIGRATIONS[MIGRATIONS.length - 1]!.id).toBe(14);
+    expect(MIGRATIONS.some((m) => m.id === 14)).toBe(true);
     const idx = store.db.prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string; tbl_name: string }>;
     expect(idx).toContainEqual({ name: 'token_records_agent_ts', tbl_name: 'token_records' });
     expect(idx).toContainEqual({ name: 'inbox_items_delivery_failed', tbl_name: 'inbox_items' });

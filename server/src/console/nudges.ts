@@ -1,30 +1,20 @@
 import { neutralizeAgentText, type InboxItem } from '@console/shared';
 import type { TeamEntry } from '../agent/subagent.js';
+import { RUNNING_TEAM_STATES } from '../agent/work-state.js';
 import { clip } from '../text.js';
 import type { GuardReason } from './guard.js';
 
 /**
  * Pure pieces of the self-driving loop: the wording of guard refusals and when they lift, the
  * queue of refused messages the console delivers itself once the guard lifts, and the `[console]` nudges that wake a parked
- * orchestrator (a silent worker, a worker that reported nothing, a question the user never answered). Nothing here touches
+ * orchestrator (a worker that reported nothing, a question the user never answered). Nothing here touches
  * the store, the manager or a process: the service drives it with its clock.
  */
 
 /** At most one nudge per cause (and subject) in this long. */
 export const NUDGE_EVERY_MS = 10 * 60_000;
-/** A worker still in the same turn after this long is "silent": its parent is told. */
-export const SILENT_WORKER_MS = 10 * 60_000;
 /** A `request` the user has not answered after this long: the asking agent is told to decide. */
 export const STALE_REQUEST_MS = 10 * 60_000;
-
-/** A worker mid-turn, as the manager reports it: when the task or follow-up it is on was sent and the tool calls since. */
-export interface WorkerTurn {
-  id: string;
-  name: string;
-  parentId: string;
-  startedAt: number;
-  toolCalls: number;
-}
 
 /** A `[console]` line the console writes to an agent on its own. */
 export interface Nudge {
@@ -54,22 +44,6 @@ export class NudgeLog {
 }
 
 const oneLine = (s: string): string => neutralizeAgentText(s).replace(/\s+/g, ' ').trim();
-
-/** "still working, 34 tool calls, 10 min": one nudge per worker that has been in its turn for SILENT_WORKER_MS or more. */
-export function silentWorkerNudges(workers: readonly WorkerTurn[], now: number): Nudge[] {
-  const out: Nudge[] = [];
-  for (const w of workers) {
-    const elapsed = now - w.startedAt;
-    if (elapsed < SILENT_WORKER_MS) continue;
-    const minutes = Math.floor(elapsed / 60_000);
-    out.push({
-      key: `silent|${w.id}`,
-      to: w.parentId,
-      text: `[console] ${oneLine(w.name)}: still working, ${w.toolCalls} tool call${w.toolCalls === 1 ? '' : 's'}, ${minutes} min. Carry on with other work, or send it a follow-up if it should have reported by now.`,
-    });
-  }
-  return out;
-}
 
 /** A worker's turn ended with nothing to report: its parent is told what to do about it. */
 export function noReportNudge(worker: { id: string; name: string; parentId: string }): Nudge {
@@ -109,7 +83,7 @@ export const IDLE_TEAM_TEXT = '[console] all workers have reported and nothing i
  * todo, doing or blocked) is zero. Null otherwise. The caller adds the guards that need the store (questions, finished, pending finish).
  */
 export function idleTeamNudge(agentId: string, team: readonly TeamEntry[], openItems: number): Nudge | null {
-  if (team.length === 0 || openItems > 0 || team.some((e) => e.state === 'working')) return null;
+  if (team.length === 0 || openItems > 0 || team.some((e) => RUNNING_TEAM_STATES.has(e.state))) return null;
   return { key: `idleteam|${agentId}`, to: agentId, text: IDLE_TEAM_TEXT };
 }
 

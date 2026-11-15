@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_RUNNING_SUBAGENTS } from '@console/shared';
 import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { GUARD_WINDOW_MS, LOOP_BLOCK_MS } from './guard.js';
-import { IDLE_TEAM_TEXT, NUDGE_EVERY_MS, SILENT_WORKER_MS, STALE_REQUEST_MS, formatClock } from './nudges.js';
+import { IDLE_TEAM_TEXT, NUDGE_EVERY_MS, STALE_REQUEST_MS, formatClock } from './nudges.js';
 
 /**
  * The self-driving loop end to end, on the fake CLI with a fake clock shared by the manager and the
- * console service: team-scoped guards, refusals that say when they lift, the one retry, and the three nudges.
+ * console service: team-scoped guards, refusals that say when they lift, the one retry, and the nudges (a silent worker is
+ * the stall watchdog's business: agent/stall.test.ts).
  */
 
 const runtimes: TestRuntime[] = [];
@@ -176,35 +177,6 @@ describe('a refused message is retried once when the guard lifts', () => {
 });
 
 describe('nudges wake a parked orchestrator', () => {
-  it('a worker silent for 10 minutes in a turn: "still working, N tool calls, M min" to the parent, once per 10 minutes, with fresh figures', async () => {
-    const { rt, svc, orch, advance } = team();
-    svc.spawn(orch, { name: 'digger', task: 'busy' }); // one tool call, then the turn never ends
-    svc.spawn(orch, { name: 'quick', task: 'hello' });
-    const digger = byName(rt, 'digger').config.id;
-    await until(() => byName(rt, 'quick').reported === true);
-    await until(() => rt.manager.transcript(digger, 0, 100).items.some((i) => i.kind === 'tool_result'));
-    expect(rt.manager.workersInTurn()).toEqual([{ id: digger, name: 'digger', parentId: orch, startedAt: expect.any(Number), toolCalls: 1 }]);
-
-    advance(SILENT_WORKER_MS - 1);
-    svc.tick();
-    await pause();
-    expect(consoleLines(rt, orch)).toEqual([]);
-    advance(1);
-    svc.tick();
-    await until(() => consoleLines(rt, orch).length === 1);
-    expect(consoleLines(rt, orch)[0]).toBe('[console] digger: still working, 1 tool call, 10 min. Carry on with other work, or send it a follow-up if it should have reported by now.');
-    svc.tick();
-    advance(NUDGE_EVERY_MS - 1);
-    svc.tick();
-    await pause();
-    expect(consoleLines(rt, orch)).toHaveLength(1); // not again within 10 minutes
-    advance(1);
-    svc.tick();
-    await until(() => consoleLines(rt, orch).length === 2);
-    expect(consoleLines(rt, orch)[1]).toMatch(/^\[console\] digger: still working, 1 tool call, 20 min\./);
-    expect(rt.manager.timeline(orch, 50).some((e) => e.kind === 'message_received' && /Console: digger: still working/.test(e.text))).toBe(true);
-  });
-
   it('a worker that ended its turn without a report: the parent is told what to do, right after the empty result', async () => {
     const { rt, svc, orch } = team();
     svc.spawn(orch, { name: 'mute', task: 'hookstop' }); // a turn that ends with no text at all

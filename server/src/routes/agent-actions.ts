@@ -98,7 +98,7 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
   const { manager, console: consoleSvc, sprites } = deps;
 
   const send = (id: string, text: string) => {
-    manager.sendMessage(id, text);
+    manager.sendMessage(id, text, { origin: 'user' });
     consoleSvc.noteUserMessage(id);
   };
 
@@ -114,7 +114,7 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
     let run: (id: string) => Promise<void> | void;
     switch (action) {
       case 'pause':
-        run = (id) => void manager.pause(id);
+        run = async (id) => void (await manager.pause(id));
         break;
       case 'resume':
         run = (id) => void manager.resume(id);
@@ -229,10 +229,10 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
   // ---- status update ----
   app.post<{ Params: { id: string } }>('/api/agents/:id/status-request', async (req): Promise<StatusRequestResponse> => {
     const agent = manager.getAgent(req.params.id);
-    if (agent.status.paused) throw new ApiError(409, 'paused', 'This agent is paused. Resume it first.');
+    if (agent.status.paused || manager.isTeamPaused) throw new ApiError(409, 'paused', 'This agent is paused. Resume it first.');
     const timeoutMs = deps.statusTimeoutMs ?? 90_000;
     const after = manager.transcript(agent.config.id, 0, 1).lastSeq;
-    manager.sendMessage(agent.config.id, STATUS_REQUEST_PROMPT);
+    manager.sendMessage(agent.config.id, STATUS_REQUEST_PROMPT, { origin: 'user' });
     const text = await waitForReply(manager, agent.config.id, STATUS_REQUEST_PROMPT, after, timeoutMs, deps.statusPollMs ?? 200);
     if (text === null) throw new ApiError(504, 'timeout', `No reply within ${Math.round(timeoutMs / 1000)} seconds.`);
     return { text };

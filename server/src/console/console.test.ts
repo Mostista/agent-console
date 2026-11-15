@@ -151,7 +151,7 @@ describe('messages between agents', () => {
 
   it('changing the message policy does not make a running agent outdated (no restart, no cache loss)', async () => {
     const { rt, w1 } = team();
-    rt.manager.sendMessage(w1, 'x');
+    rt.manager.sendMessage(w1, 'x', { origin: 'user' });
     await until(() => rt.manager.getAgent(w1).status.state === 'waiting');
     const base = rt.manager.updateAgent(w1, { name: 'scraper' }).appliesOnNextMessage;
     expect(base).toBe(false);
@@ -271,7 +271,7 @@ describe('permission prompts (approve)', () => {
 
   it('a real agent exit expires its open prompt', async () => {
     const { rt, svc, w1 } = team(true);
-    rt.manager.sendMessage(w1, 'slow');
+    rt.manager.sendMessage(w1, 'slow', { origin: 'user' });
     await until(() => rt.manager.getAgent(w1).status.state === 'working');
     const { id } = svc.approveStart(w1, { tool_name: 'Bash', input: {} });
     await rt.manager.stop(w1);
@@ -307,8 +307,8 @@ describe('launch wiring', () => {
 
   it('every agent gets the console server: its id, a random token, the URL; no prompt tool in Bypass', async () => {
     const { rt, svc, w1, w2 } = team();
-    rt.manager.sendMessage(w1, 'x');
-    rt.manager.sendMessage(w2, 'x');
+    rt.manager.sendMessage(w1, 'x', { origin: 'user' });
+    rt.manager.sendMessage(w2, 'x', { origin: 'user' });
     await until(() => [w1, w2].every((id) => rt.manager.getAgent(id).status.state === 'waiting'));
     const args = rt.manager.inspect(w1).launch!.args;
     expect(args).toContain('--strict-mcp-config');
@@ -327,13 +327,13 @@ describe('launch wiring', () => {
 
   it('outside Bypass the console approve tool answers permission prompts, and a mode change restarts on the next message', async () => {
     const { rt, w1 } = team();
-    rt.manager.sendMessage(w1, 'x');
+    rt.manager.sendMessage(w1, 'x', { origin: 'user' });
     await until(() => rt.manager.getAgent(w1).status.state === 'waiting');
     const pid = rt.manager.inspect(w1).pid;
     expect(rt.manager.inspect(w1).launch!.args).not.toContain('--permission-prompt-tool');
 
     rt.manager.updateSettings({ permissionMode: 'manual' });
-    rt.manager.sendMessage(w1, 'y');
+    rt.manager.sendMessage(w1, 'y', { origin: 'user' });
     await until(() => rt.manager.inspect(w1).pid !== pid && rt.manager.getAgent(w1).status.state === 'waiting');
     expect(argOf(rt, w1, '--permission-mode')).toBe('manual');
     expect(argOf(rt, w1, '--permission-prompt-tool')).toBe('mcp__console__approve');
@@ -343,8 +343,8 @@ describe('launch wiring', () => {
 
   it('appends the protocol note, naming the orchestrator for agents that report to one', async () => {
     const { rt, orch, w1 } = team();
-    rt.manager.sendMessage(orch, 'x');
-    rt.manager.sendMessage(w1, 'x');
+    rt.manager.sendMessage(orch, 'x', { origin: 'user' });
+    rt.manager.sendMessage(w1, 'x', { origin: 'user' });
     await until(() => [orch, w1].every((id) => rt.manager.getAgent(id).status.state === 'waiting'));
     expect(argOf(rt, w1, '--append-system-prompt')).toContain(PROTOCOL_NOTE);
     expect(argOf(rt, w1, '--append-system-prompt')).toMatch(/You report to boss\.$/);
@@ -369,11 +369,11 @@ describe('reportsTo', () => {
 
   it('changes the protocol note, so a running agent restarts on its next message', async () => {
     const { rt, orch, w1 } = team();
-    rt.manager.sendMessage(w1, 'x');
+    rt.manager.sendMessage(w1, 'x', { origin: 'user' });
     await until(() => rt.manager.getAgent(w1).status.state === 'waiting');
     const pid = rt.manager.inspect(w1).pid;
     expect(rt.manager.updateAgent(w1, { reportsTo: null }).appliesOnNextMessage).toBe(true);
-    rt.manager.sendMessage(w1, 'y');
+    rt.manager.sendMessage(w1, 'y', { origin: 'user' });
     await until(() => rt.manager.inspect(w1).pid !== pid && rt.manager.getAgent(w1).status.state === 'waiting');
     expect(rt.manager.inspect(w1).launch!.args.join(' ')).not.toContain('You report to');
     void orch;

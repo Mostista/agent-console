@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_COMPACT_WINDOW,
   COORDINATOR_TOOLS,
+  DISALLOWED_TOOLS,
   LEAN_TOOLS,
   buildAgentSettings,
   buildHookSettings,
   buildLaunch,
+  buildWriteGuardHookEntry,
   cleanEnv,
   OWNS_GUARD_MATCHER,
   effectivePermissionMode,
@@ -52,6 +54,7 @@ const COMMON = [
   '--model', 'claude-haiku-5-5',
   '--effort', 'low',
   '--permission-mode', 'bypassPermissions',
+  '--disallowedTools', 'Agent,Task',
   '--session-id', SESSION,
 ];
 
@@ -332,12 +335,54 @@ describe('effort', () => {
       expect(effortOf(buildLaunch({ ...base, effort: 'xhigh', levers }, globals).args)).toBe('xhigh');
     }
   });
-  it('never sets a prompt cache lifetime and never passes --max-turns or --disallowedTools', () => {
+  it('never sets a prompt cache lifetime and never passes --max-turns', () => {
     for (const levers of [{ worker: true, orchestrator: false }, { worker: false, orchestrator: true }]) {
       const l = buildLaunch({ ...base, mode: 'lean', levers }, globals);
       expect(l.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBeUndefined();
       expect(l.args).not.toContain('--max-turns');
-      expect(l.args).not.toContain('--disallowedTools');
     }
+  });
+});
+
+describe('built-in subagents and the write guard', () => {
+  const read = 'C:\\h\\read-guard-hook.mjs';
+  const guard = 'C:\\h\\write-guard-hook.mjs';
+  type Pre = { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }> } };
+
+  it('every agent gets one --disallowedTools Agent,Task, in both modes and for every kind of agent', () => {
+    expect(DISALLOWED_TOOLS).toBe('Agent,Task');
+    for (const mode of ['off', 'lean'] as const) {
+      for (const levers of [undefined, { worker: true, orchestrator: false }, { worker: false, orchestrator: true }]) {
+        const { args } = buildLaunch({ ...base, mode, levers, allowedTools: ['mcp__console'] }, globals);
+        expect(args.filter((a) => a === '--disallowedTools'), mode).toHaveLength(1);
+        expect(args[args.indexOf('--disallowedTools') + 1], mode).toBe('Agent,Task');
+      }
+    }
+  });
+
+  it('CONSOLE_ROLE=orchestrator only for an orchestrator, never inherited', () => {
+    const inherited = { ...globals, baseEnv: { ...globals.baseEnv, CONSOLE_ROLE: 'orchestrator' } };
+    for (const mode of ['off', 'lean'] as const) {
+      expect(buildLaunch({ ...base, mode, levers: { worker: false, orchestrator: true } }, globals).env.CONSOLE_ROLE).toBe('orchestrator');
+      expect(buildLaunch({ ...base, mode, levers: { worker: true, orchestrator: false } }, inherited).env.CONSOLE_ROLE).toBeUndefined();
+      expect(buildLaunch({ ...base, mode, levers: { worker: false, orchestrator: false } }, inherited).env.CONSOLE_ROLE).toBeUndefined();
+      expect(buildLaunch({ ...base, mode }, inherited).env.CONSOLE_ROLE).toBeUndefined();
+    }
+  });
+
+  it('the write guard is a PreToolUse Bash entry in lean and off mode settings, with forward slashes', () => {
+    const entry = { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "C:/h/write-guard-hook.mjs"' }] };
+    expect(buildWriteGuardHookEntry(guard)).toEqual(entry);
+    const lean = buildAgentSettings({ mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, writeGuardHook: guard }) as Pre;
+    expect(lean.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', 'Bash']);
+    expect(lean.hooks.PreToolUse[1]).toEqual(entry);
+    const off = buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, writeGuardHook: guard }) as Pre;
+    expect(off.hooks.PreToolUse).toEqual([entry]);
+    const all = buildAgentSettings({
+      mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, ownsGuardHook: read,
+      longBashHook: { script: 'C:\\h\\long-bash-hook.mjs', dir: 'C:\\d' }, writeGuardHook: guard,
+    }) as Pre;
+    expect(all.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', OWNS_GUARD_MATCHER, 'Bash', 'Bash']);
+    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, writeGuardHook: null })).toBeNull();
   });
 });
