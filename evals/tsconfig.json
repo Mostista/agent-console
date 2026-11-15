@@ -1,6 +1,0 @@
-{
-  "extends": "../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true, "declaration": false, "sourceMap": false, "types": ["node"], "lib": ["ES2023", "DOM"] },
-  "include": ["subagents"],
-  "exclude": ["subagents/fixtures"]
-}

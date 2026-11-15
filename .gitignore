@@ -11,5 +11,3 @@ data/
 # local tooling and scratch
 .claude/
 .tmp/
-evals/.runs/
-evals/node_modules/
