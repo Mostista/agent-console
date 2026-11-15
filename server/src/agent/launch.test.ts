@@ -269,14 +269,32 @@ describe('owns-guard hook', () => {
     expect(alone.hooks.PreToolUse.map((e) => e.matcher)).toEqual([OWNS_GUARD_MATCHER]);
   });
 
-  it('the worker env carries CONSOLE_OWNS and CONSOLE_WORKDIR (no mode: the hook always blocks); nothing without owns or for a non-worker', () => {
+  it('the worker env carries CONSOLE_OWNS, CONSOLE_OWNS_SET=1 and CONSOLE_WORKDIR, also for an empty list; nothing without a list or for a non-worker', () => {
     const env = buildLaunch({ ...lean, levers: { ...worker, owns } }, globals).env;
     expect(JSON.parse(env.CONSOLE_OWNS!)).toEqual(['src/a.ts', 'tests/']);
+    expect(env.CONSOLE_OWNS_SET).toBe('1');
     expect(env.CONSOLE_OWNS_MODE).toBeUndefined();
     expect(env.CONSOLE_WORKDIR).toBe('C:/ws');
-    expect(buildLaunch({ ...lean, levers: { ...worker, owns: [] } }, globals).env.CONSOLE_OWNS).toBeUndefined();
-    expect(buildLaunch({ ...lean, levers: worker }, globals).env.CONSOLE_OWNS).toBeUndefined();
-    expect(buildLaunch({ ...lean, levers: { worker: false, orchestrator: true, owns } }, globals).env.CONSOLE_OWNS).toBeUndefined();
+    // an empty list is a real list: the worker owns nothing, the hook blocks every write
+    const none = buildLaunch({ ...lean, levers: { ...worker, owns: [] } }, globals).env;
+    expect([none.CONSOLE_OWNS, none.CONSOLE_OWNS_SET, none.CONSOLE_WORKDIR]).toEqual(['[]', '1', 'C:/ws']);
+    for (const levers of [worker, { worker: false, orchestrator: true, owns }]) {
+      const e = buildLaunch({ ...lean, levers }, globals).env;
+      expect([e.CONSOLE_OWNS, e.CONSOLE_OWNS_SET, e.CONSOLE_WORKDIR]).toEqual([undefined, undefined, undefined]);
+    }
+  });
+
+  it("the hooks' variables are never inherited from the server's environment, for any agent", () => {
+    const baseEnv = { PATH: 'p', CONSOLE_OWNS: '["*"]', CONSOLE_OWNS_SET: '1', CONSOLE_OWNS_MODE: 'warn', CONSOLE_WORKDIR: 'C:/elsewhere', CONSOLE_ROLE: 'orchestrator' };
+    const keys = ['CONSOLE_OWNS', 'CONSOLE_OWNS_SET', 'CONSOLE_OWNS_MODE', 'CONSOLE_WORKDIR', 'CONSOLE_ROLE'] as const;
+    for (const levers of [undefined, worker, { worker: false, orchestrator: false }]) {
+      const env = buildLaunch({ ...lean, levers }, { ...globals, baseEnv }).env;
+      for (const k of keys) expect(env[k], `${k} with levers ${JSON.stringify(levers)}`).toBeUndefined();
+      expect(env.PATH).toBe('p');
+    }
+    // a worker gets its own values, not the inherited ones
+    const own = buildLaunch({ ...lean, levers: { ...worker, owns: ['a.ts'] } }, { ...globals, baseEnv }).env;
+    expect([own.CONSOLE_OWNS, own.CONSOLE_OWNS_SET, own.CONSOLE_WORKDIR, own.CONSOLE_OWNS_MODE, own.CONSOLE_ROLE]).toEqual(['["a.ts"]', '1', 'C:/ws', undefined, undefined]);
   });
 });
 

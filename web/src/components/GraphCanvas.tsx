@@ -16,7 +16,8 @@ import {
 import '@xyflow/react/dist/base.css';
 import '../styles/graph-edges.css';
 import { useShallow } from 'zustand/react/shallow';
-import { clipActivity, isBusy, present, reportsLabel } from '../lib/agentView';
+import { clipActivity, reportsLabel } from '../lib/agentView';
+import { usePresent } from '../lib/usePresent';
 import { formatTokens, shortModel } from '../lib/format';
 import { resetPositions, savePosition } from '../lib/graphApi';
 import { useLayoutPrefs } from '../lib/layoutPrefs';
@@ -95,10 +96,10 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
   const picked = useMenu((s) => s.selected.includes(id));
   const toggle = useGraph((s) => s.toggleCollapsed);
   const renaming = useMenu((s) => s.renaming === id);
-  if (!agent) return null;
   // The node is narrow: a long activity phrase is cut, and the status line's tooltip has it in full.
-  const p = present(agent, activity === undefined ? undefined : clipActivity(activity), waiting);
-  const busy = isBusy(agent.status.state);
+  const p = usePresent(agent, activity === undefined ? undefined : clipActivity(activity), waiting);
+  if (!agent || !p) return null;
+  const busy = p.tone === 'work';
   const paused = p.tone === 'paused';
   const gen = agent.status.generation;
   // What the sprite does (all in place): a red flash on error, a blinking "!" when waiting on the user, a bob while working, a slow breathe otherwise.
@@ -185,8 +186,8 @@ function StackNode({ data }: NodeProps<StackNodeType>) {
       for (const m of data.members) {
         const a = st.agents[m];
         if (!a) continue;
-        if (isBusy(a.status.state)) working++;
-        if (a.status.state === 'error') errors++;
+        if (a.status.work === 'working' || a.status.work === 'starting') working++;
+        if (a.status.work === 'error') errors++;
         if (sprites.length < 4) sprites.push(a.config.sprite);
       }
       return { working, errors, sprites: sprites.join(',') };

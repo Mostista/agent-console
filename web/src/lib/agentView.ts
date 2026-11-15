@@ -1,4 +1,5 @@
-import type { AgentState, AgentSummary } from '@console/shared';
+import type { AgentConfig, AgentState, AgentSummary, UsageLimit, WorkState } from '@console/shared';
+import { resumeClock } from './cutoff';
 
 type Tone = 'work' | 'idle' | 'error' | 'paused';
 
@@ -12,46 +13,142 @@ export interface AgentPresentation {
   waiting: boolean;
 }
 
-const LABELS: Record<AgentState, string> = {
-  idle: 'Idle',
-  starting: 'Starting',
-  working: 'Working',
-  waiting: 'Idle',
-  stopped: 'Stopped',
-  error: 'Error',
-};
+/** What a status line needs besides the agent itself. */
+export interface PresentContext {
+  /** Name of the agent it reports to, for "asked <name>". */
+  parentName?: string;
+  /** The usage limit in force (UsageSummary.limit), for "resumes HH:MM". */
+  limit?: UsageLimit | null;
+  /** The line has room for "N reports" after "Reported" (the panel header, not the graph node). */
+  reports?: boolean;
+  now?: number;
+}
 
 export function isBusy(state: AgentState): boolean {
   return state === 'working' || state === 'starting';
 }
 
+/** True for an agent created by an orchestrator's `spawn`; an agent the user put under an orchestrator is not. */
+export function isSpawned(config: AgentConfig): boolean {
+  return config.spawned === true;
+}
+
+function toneOf(work: WorkState): Tone {
+  if (work === 'working' || work === 'starting') return 'work';
+  if (work === 'error') return 'error';
+  if (work === 'paused') return 'paused';
+  return 'idle';
+}
+
 /**
- * Label, dot colour and qualifier for an agent's status line. `activity` is what the agent is doing right now.
- * `waiting`: the agent has a blocking approval pending. The status text then reads "Waiting for you" and the caller colours only the dot.
+ * Label, dot colour and qualifier for an agent's status line, from the server's `status.work`. `activity` is what the agent is
+ * doing right now. `waiting`: the agent has a blocking approval pending; the label then reads "Waiting for you" and the caller
+ * colours only the dot.
  */
-export function present(agent: AgentSummary, activity: string | undefined, waiting = false): AgentPresentation {
-  const { state, queued, error } = agent.status;
-  if (agent.finished) return { tone: 'idle', label: 'Finished', detail: '', waiting: false };
-  if (agent.status.paused) {
-    // Pause lets the current turn finish, then holds incoming messages until Resume.
-    const detail = state === 'working' || state === 'starting' ? 'finishing turn' : '';
-    return { tone: 'paused', label: 'Paused', detail: queued > 0 ? `${detail ? detail + ' · ' : ''}${queued} held` : detail, waiting: false };
-  }
-  // A persistent worker that delivered its report and sits idle under its parent, awaiting follow-ups.
-  if (agent.reported === true && (state === 'idle' || state === 'waiting') && !waiting) {
-    return { tone: 'idle', label: 'Reported', detail: queued > 0 ? `${queued} queued` : '', waiting: false };
-  }
-  const tone: Tone = isBusy(state) ? 'work' : state === 'error' ? 'error' : 'idle';
-  let label = LABELS[state];
+export function present(agent: AgentSummary, activity: string | undefined, waiting = false, ctx: PresentContext = {}): AgentPresentation {
+  const { work, queued, interrupted, error } = agent.status;
+  let label: string;
   let detail = '';
-  if (waiting) label = 'Waiting for you';
-  else if (state === 'working') detail = activity ?? '';
-  else if (state === 'starting') detail = 'launching claude';
-  else if (state === 'idle') detail = 'not started';
-  else if (state === 'waiting') detail = 'ready';
-  else if (state === 'error') detail = (error ?? '').split('\n', 1)[0]?.slice(0, 60) ?? '';
-  if (queued > 0) detail = detail ? `${detail} · ${queued} queued` : `${queued} queued`;
-  return { tone, label, detail, waiting };
+  switch (work) {
+    case 'idle':
+      label = 'Idle';
+      detail = 'not started';
+      break;
+    case 'queued':
+      label = 'Queued';
+      detail = 'waiting for a worker slot';
+      break;
+    case 'starting':
+      label = 'Starting';
+      detail = 'launching claude';
+      break;
+    case 'working':
+      label = 'Working';
+      detail = activity ?? '';
+      break;
+    case 'ready':
+      label = 'Idle';
+      detail = 'ready';
+      break;
+    case 'reported':
+      label = 'Reported';
+      detail = ctx.reports ? reportsLabel(agent) : '';
+      break;
+    case 'asking':
+      label = 'Waiting';
+      detail = `asked ${ctx.parentName ?? 'its parent'}`;
+      break;
+    case 'paused':
+      label = 'Paused';
+      detail = interrupted === 'pause' ? 'continues its turn on resume' : queued > 0 ? `${queued} held` : '';
+      break;
+    case 'interrupted':
+      label = 'Interrupted';
+      detail = interrupted === 'restart' ? 'resuming' : interrupted === 'stall' ? 'restarting' : interrupted === 'error' ? 'retrying in a minute' : '';
+      break;
+    case 'limit': {
+      label = 'Waiting';
+      const when = resumeClock(ctx.limit?.resetsAt, ctx.now);
+      detail = when ? `usage limit, resumes ${when}` : 'usage limit';
+      break;
+    }
+    case 'stopped':
+      label = 'Stopped';
+      break;
+    case 'error':
+      label = 'Error';
+      detail = (error ?? '').split(/\r?\n/, 1)[0]?.slice(0, 60) ?? '';
+      break;
+    case 'finished':
+      label = 'Finished';
+      break;
+  }
+  if (waiting) {
+    label = 'Waiting for you';
+    detail = '';
+  }
+  if (queued > 0 && (work === 'working' || work === 'ready')) detail = detail ? `${detail} · ${queued} queued` : `${queued} queued`;
+  return { tone: toneOf(work), label, detail, waiting };
+}
+
+/** The graph header's counts. working + waiting + idle + failed + done = total. */
+export interface WorkCounts {
+  total: number;
+  working: number;
+  waiting: number;
+  idle: number;
+  failed: number;
+  done: number;
+}
+
+export function countWork(agents: Iterable<AgentSummary | undefined>): WorkCounts {
+  const c: WorkCounts = { total: 0, working: 0, waiting: 0, idle: 0, failed: 0, done: 0 };
+  for (const a of agents) {
+    if (!a) continue;
+    c.total++;
+    switch (a.status.work) {
+      case 'starting':
+      case 'working':
+        c.working++;
+        break;
+      case 'queued':
+      case 'paused':
+      case 'interrupted':
+      case 'limit':
+      case 'asking':
+        c.waiting++;
+        break;
+      case 'error':
+        c.failed++;
+        break;
+      case 'finished':
+        c.done++;
+        break;
+      default:
+        c.idle++;
+    }
+  }
+  return c;
 }
 
 /**
@@ -62,12 +159,6 @@ export function firstRunPanel(agents: Iterable<AgentSummary>, opts: { urlNamesAg
   if (opts.urlNamesAgent || !opts.graphActive) return null;
   const open = [...agents].filter((a) => !a.finished);
   return open.length === 1 && open[0]!.status.state === 'idle' ? open[0]!.config.id : null;
-}
-
-/** The usage bar's team button: "Resume all" while any agent that is not finished is paused, otherwise "Pause all". */
-export function teamPauseAction(agents: Iterable<AgentSummary>): 'pause' | 'resume' {
-  for (const a of agents) if (!a.finished && a.status.paused) return 'resume';
-  return 'pause';
 }
 
 /** "1 report" / "3 reports" for a worker that has delivered results; empty when it has none. */

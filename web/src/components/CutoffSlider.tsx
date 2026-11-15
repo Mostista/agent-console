@@ -3,7 +3,7 @@ import { CUTOFF_PCT_DEFAULT, CUTOFF_PCT_MAX, CUTOFF_PCT_MIN, cutoffLabel, cutoff
 import { useStore } from '../state/store';
 
 /**
- * The `weeklyCutoff` setting as a slider: "Stop everything at N% of the week" (docs/autonomy-plan.md T2). Follows the server
+ * The `weeklyCutoff` setting as a slider: "Stop everything at N% of the week". Follows the server
  * value except while the user drags, and saves on release (the handoff slider's pattern). Used in the usage bar's popover and
  * on the Settings page, which set the same thing.
  */
@@ -52,4 +52,4 @@ export function CutoffSlider({ id, hint }: { id: string; hint?: ReactNode }) {
 }
 
 /** What the setting does, in one line (shared by both places it is shown). */
-export const CUTOFF_HINT = 'When the weekly Max usage reaches this, every agent is stopped, starts, messages and spawns are refused, and messages agents send are held until the week resets.';
+export const CUTOFF_HINT = 'When the weekly Max usage reaches this, nothing starts: messages and spawns are stored, and the interrupted agents continue when the week resets.';

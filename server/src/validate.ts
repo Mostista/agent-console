@@ -265,7 +265,7 @@ export function parseMessagesQuery(query: unknown): { a: string; b: string | nul
   return { a: q.a, b: typeof q.b === 'string' ? q.b : null, limit: limitParam(q.limit, 50, 200) };
 }
 
-/** GET /api/agents/:id/timeline?limit=200 (limit 1-500, default 200). */
+/** GET /api/agents/:id/timeline and GET /api/timeline, ?limit=200 (limit 1-500, default 200). */
 export function parseTimelineQuery(query: unknown): { limit: number } {
   const q = (typeof query === 'object' && query !== null ? query : {}) as Record<string, unknown>;
   return { limit: limitParam(q.limit, 200, 500) };

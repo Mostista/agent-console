@@ -18,7 +18,8 @@ function setup() {
   runtimes.push(rt);
   const m = rt.manager;
   const boss = m.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-  const w = m.createAgent({ name: 'writer', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' }).config.id;
+  // A top-level agent (it reports to nobody): an agent the user made under an orchestrator is that orchestrator's worker, and workers do not finish.
+  const w = m.createAgent({ name: 'writer', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
   return { rt, svc: rt.console, boss, w };
 }
 
@@ -63,7 +64,7 @@ describe('the finish tool (console service)', () => {
 
   it('workedWith comes from the message log in both directions, without duplicates', async () => {
     const { rt, svc, boss, w } = setup();
-    const peer = rt.manager.createAgent({ name: 'editor', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' }).config.id;
+    const peer = rt.manager.createAgent({ name: 'editor', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
     svc.message(w, { to: 'editor', text: 'check this' });
     svc.message(peer, { to: 'writer', text: 'done' });
     svc.message(w, { to: 'editor', text: 'thanks' });
@@ -212,11 +213,11 @@ describe('the finish guard for unanswered requests', () => {
     const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined, now: () => t });
     const a = svc.request(w, { title: 'Delete the old files?', kind: 'approval' }).split(' ')[1]!;
     t += STALE_QUESTION_MS;
-    const spawned = svc.spawn(w, { name: 'scout', task: 'hang' });
+    const spawned = svc.spawn(w, { owns: [], name: 'scout', task: 'hang' });
     expect(spawned).toMatch(/^Started scout/);
     const blocked = svc.finish(w, { outcome: 'Done' });
     // the stale approval no longer holds the finish up, so only the running worker does: a wait
-    expect(blocked).toBe('waiting: 1 worker still running (scout); finish again when they report');
+    expect(blocked).toBe('waiting: 1 worker still running (scout); finish again when they report\nteam: scout working <1m');
     expect(blocked).not.toContain('unanswered');
     expect(rt.store.getInboxItem(a)!.status).toBe('pending'); // a refusal changes nothing
   });

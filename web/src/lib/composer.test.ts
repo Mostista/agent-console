@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { applyMention, applySlash, classifyAttachment, composeMessage, configChips, findMention, formatSize, slashMatches } from './composer';
+import { applyMention, applySlash, classifyAttachment, composeMessage, configChips, findMention, formatSize, heldReason, slashMatches } from './composer';
+
+describe('heldReason', () => {
+  it('names what a stored message waits for while the agent is paused or a limit is in force', () => {
+    expect(heldReason('paused')).toBe('held until you resume');
+    expect(heldReason('limit')).toBe('held until the usage limit resets');
+    for (const w of ['working', 'ready', 'queued', 'finished', 'idle'] as const) expect(heldReason(w)).toBeNull();
+  });
+});
 
 describe('classifyAttachment', () => {
   it('sends png/jpeg/gif/webp up to 5 MB as images', () => {

@@ -21,7 +21,7 @@ function setup() {
 }
 
 function spawn(rt: TestRuntime, parent: string, name: string): string {
-  const reply = rt.console.spawn(parent, { name, task: 'hang' });
+  const reply = rt.console.spawn(parent, { owns: [], name, task: 'hang' });
   expect(reply).toMatch(/^Started /);
   return rt.manager.listAgents().find((a) => a.config.name === name)!.config.id;
 }

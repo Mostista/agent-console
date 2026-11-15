@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { AgentSummary } from '@console/shared';
-import { isBusy, present, reportsLabel } from '../lib/agentView';
+import { usePresent } from '../lib/usePresent';
 import { formatTokens, shortModel } from '../lib/format';
 import {
   PANEL_W_DEFAULT,
@@ -182,9 +182,8 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
   }, [intent, agent.config.id]);
   const activity = useStore((s) => s.activity[agent.config.id]);
   const waiting = useStore((s) => s.blockingByAgent[agent.config.id] === true);
-  const p = present(agent, activity, waiting);
-  const busy = isBusy(agent.status.state);
-  const reports = reportsLabel(agent);
+  const p = usePresent(agent, activity, waiting, { reports: true })!;
+  const busy = p.tone === 'work';
   const pending = useStore((s) => s.pendingByAgent[agent.config.id] ?? 0);
   const bossName = useStore((s) => (agent.config.reportsTo ? s.agents[agent.config.reportsTo]?.config.name : undefined));
 
@@ -208,7 +207,6 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
                 <span className={p.waiting ? 'st-wait' : p.tone === 'error' ? 'st-err' : 'st'}>
                   {p.label}
                   {p.detail && ` · ${p.detail}`}
-                  {reports && ` · ${reports}`}
                 </span>
               </span>
               <span className="p-part p-model">

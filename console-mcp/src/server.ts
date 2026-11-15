@@ -14,7 +14,7 @@ export interface ConsoleMcpOptions {
   token: string;
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
-  /** A worker (spawned subagent): it gets only `request` (to its parent) and `board` (to update the items it owns), plus `approve` when includeApprove is set. */
+  /** A worker (spawned, or a member the user made under an orchestrator): it gets only `request` (to its parent) and `board` (to update the items it owns), plus `approve` when includeApprove is set. */
   subagent?: boolean;
   /** A top-level agent whose role is orchestrator: it also gets `spawn` and `team`. */
   orchestrator?: boolean;
@@ -78,10 +78,10 @@ export const TOOLS: Tool[] = [
           description:
             'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
         },
-        owns: { type: 'array', items: str, description: 'files it writes' },
+        owns: { type: 'array', items: str, description: 'files it writes, or []' },
         items: { type: 'array', items: str, description: 'board ids' },
       },
-      required: ['name', 'task'],
+      required: ['name', 'task', 'owns'],
     },
   },
   {

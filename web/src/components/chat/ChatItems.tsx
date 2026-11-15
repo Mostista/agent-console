@@ -135,9 +135,9 @@ export const UserMessage = memo(function UserMessage({
           {waiting && (
             <span
               className="mono q-tag"
-              title={pending.queued ? 'The agent is busy. It will read this as soon as its current turn is done.' : 'Waiting for the agent to pick this up.'}
+              title={pending.held ? 'Stored by the console. The agent reads it then.' : pending.queued ? 'The agent is busy. It will read this as soon as its current turn is done.' : 'Waiting for the agent to pick this up.'}
             >
-              {pending.queued ? 'queued' : 'sending'}
+              {pending.held ?? (pending.queued ? 'queued' : 'sending')}
             </span>
           )}
           {text.trim() !== '' && <CopyMessage getText={() => text} />}

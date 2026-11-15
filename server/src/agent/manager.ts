@@ -70,6 +70,7 @@ import {
   formatFailureMessage,
   formatResultMessage,
   formatRoster,
+  ownsConflict,
   type TeamEntry,
   pickSubagentSprite,
   reportOutcome,
@@ -741,23 +742,29 @@ export class AgentManager {
       reportsTo: req.reportsTo ?? null,
       cwd: null,
       position: null,
+      spawned: false,
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
     this.checkReportsTo(config.id, config.reportsTo);
+    config.spawnedBy = memberParent(config);
     return this.addAgent(config);
   }
 
-  /** Stores a validated config, creates its runtime and tells the UI. */
+  /**
+   * Stores a validated config, creates its runtime and tells the UI. A spawned worker owes the result of the task that follows; a
+   * member the user made owes nothing until its parent gives it work.
+   */
   private addAgent(config: AgentConfig, owns: string[] | null = null): AgentSummary {
     this.store.insertAgent(config, this.iso());
     if (owns !== null) this.store.setOwns(config.id, owns);
-    const worker = config.spawnedBy != null;
+    const spawned = config.spawned === true;
+    if (config.spawnedBy != null && !spawned) this.store.setResultSent(config.id, true);
     const rt: Runtime = {
       ...this.blankRuntime(config),
       owns,
-      awaitingResult: worker,
-      workStartedAt: worker ? this.now() : null,
-      parentName: worker ? (this.runtimes.get(config.spawnedBy!)?.config.name ?? null) : null,
+      awaitingResult: spawned,
+      workStartedAt: spawned ? this.now() : null,
+      parentName: config.spawnedBy != null ? (this.runtimes.get(config.spawnedBy)?.config.name ?? null) : null,
     };
     this.runtimes.set(config.id, rt);
     this.emitAgent(rt);
@@ -766,7 +773,7 @@ export class AgentManager {
 
   // ---- workers: spawned subagents that stay alive after each report ----
 
-  /** True for an agent a parent spawned (not one the user made). */
+  /** True for a worker: an agent a parent spawned, or a member the user made under an orchestrator. */
   isSubagent(id: string): boolean {
     return this.runtimes.get(id)?.config.spawnedBy != null;
   }
@@ -849,12 +856,13 @@ export class AgentManager {
   /**
    * The `spawn` tool: creates a worker of `parentId` (role worker, reports to and spawned by the parent, on the model and effort of the
    * workerModel and workerEffort settings, lean mode, the parent's working folder, an automatic sprite) and stores `task` as its first
-   * message. The task starts when the worker can take it (a worker slot, no limit, no pause): see spawnWait. The console service only
-   * lets an orchestrator get here. Throws an ApiError with a short message when it cannot.
+   * message. The task starts when the worker can take it (a worker slot, no limit, no pause): see spawnWait. `owns` is required (empty:
+   * the worker writes no files) and may not overlap what a live sibling owns. Throws an ApiError with a short message when it cannot.
    */
-  spawnSubagent(parentId: string, input: { name: string; task: string; owns?: string[] }): AgentSummary {
+  spawnSubagent(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary {
     const parent = this.mustGet(parentId);
     if (parent.config.spawnedBy != null) throw badRequest('subagents cannot spawn');
+    if (parent.config.role !== 'orchestrator') throw new ApiError(403, 'not_orchestrator', 'only an orchestrator can spawn workers');
     if (parent.finished) throw new ApiError(409, 'finished', `${parent.config.name} has finished`);
     // A spawn from a turn that was still running when the pause began (the turn is being stopped).
     if (this.teamPaused || parent.paused) throw new ApiError(409, 'team_paused', 'the user paused the team; end your turn');
@@ -864,6 +872,11 @@ export class AgentManager {
     if (this.runningSubagents(parentId).length >= MAX_RUNNING_SUBAGENTS) {
       throw new ApiError(409, 'too_many_subagents', `${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
     }
+    const owners = [...this.runtimes.values()]
+      .filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.owns !== null)
+      .map((rt) => ({ name: rt.config.name, owns: rt.owns! }));
+    const conflict = ownsConflict(input.owns, owners);
+    if (conflict) throw new ApiError(409, 'owned', `${conflict.path} is owned by ${conflict.owner}: message ${conflict.owner} instead`);
     const name = uniqueSubagentName(input.name, (n) => !this.nameFree(n));
     const siblings = [...this.runtimes.values()].filter((rt) => rt.config.spawnedBy === parentId).map((rt) => rt.config.sprite);
     const config: AgentConfig = {
@@ -881,11 +894,12 @@ export class AgentManager {
       systemPrompt: '',
       reportsTo: parentId,
       spawnedBy: parentId,
+      spawned: true,
       // The parent's working folder: its own override, or null to follow the same global folder it does.
       cwd: parent.config.cwd,
       position: null,
     };
-    this.addAgent(config, input.owns && input.owns.length > 0 ? input.owns : null);
+    this.addAgent(config, [...input.owns]);
     this.journal.event(parentId, 'spawned', `Spawned ${name}: ${taskHeadline(task)}`, config.id);
     try {
       this.sendMessage(config.id, neutralizeResultText(task), { origin: 'parent', fromId: parentId });
@@ -919,11 +933,31 @@ export class AgentManager {
     }
     if (Object.keys(patch).length > 0) {
       const next: AgentConfig = { ...rt.config, ...patch, ...(patch.name !== undefined ? { name: patch.name.trim() } : {}) };
+      next.spawnedBy = memberParent(next);
+      const joined = next.spawnedBy !== (rt.config.spawnedBy ?? null);
       this.store.updateAgentConfig(next);
       rt.config = next;
+      if (joined) this.changedParent(rt);
     }
     this.emitAgent(rt);
     return { agent: this.summary(rt), appliesOnNextMessage: this.isOutdated(rt) };
+  }
+
+  /**
+   * A member the user made joined an orchestrator's team, moved to another, or left (its reportsTo was set, changed or cleared). It
+   * owes nothing yet: its new parent gives it work by message. Its prompt, tools and permission mode change with it, so a running
+   * process is outdated and the next message restarts it on the same session.
+   */
+  private changedParent(rt: Runtime): void {
+    rt.parentName = null;
+    rt.awaitingResult = false;
+    rt.turnOwes = false;
+    rt.workStartedAt = null;
+    if (rt.askedParent) {
+      rt.askedParent = false;
+      this.store.setAskedParent(rt.config.id, false);
+    }
+    this.store.setResultSent(rt.config.id, true);
   }
 
   /** "Tidy up": forgets every dragged position, so the UI lays the graph out automatically again. Returns how many agents had one. */
@@ -973,6 +1007,13 @@ export class AgentManager {
     const fields: Omit<QueueRow, 'id'> = { agentId: id, at: this.iso(), origin: options.origin, fromId: options.fromId ?? null, text, images };
     const rowId = this.store.enqueue(fields);
     rt.queue.push({ id: rowId, ...fields });
+    if (options.origin === 'user') {
+      const requests = addUserRequest(rt.userRequests, text);
+      if (requests !== rt.userRequests) {
+        rt.userRequests = requests;
+        this.store.setUserRequests(id, requests);
+      }
+    }
     if (options.origin === 'parent' && rt.config.spawnedBy != null) {
       if (!rt.awaitingResult) {
         rt.awaitingResult = true;
@@ -1330,8 +1371,8 @@ export class AgentManager {
       handoffThreshold: c.handoffThreshold,
       sprite: c.sprite,
       systemPrompt: c.systemPrompt,
-      // A subagent's boss is whoever spawned it, not necessarily an orchestrator; a copy is a normal agent with nobody above it.
-      reportsTo: c.spawnedBy != null ? null : c.reportsTo,
+      // A copy of a spawned worker is a normal agent with nobody above it; a copy of a member joins the same orchestrator.
+      reportsTo: c.spawned ? null : c.reportsTo,
     });
     return c.cwd ? this.setCwd(copy.config.id, c.cwd).agent : copy;
   }
@@ -1359,8 +1400,12 @@ export class AgentManager {
     }
     for (const other of this.runtimes.values()) {
       if (other.config.reportsTo !== id) continue;
-      other.config = { ...other.config, reportsTo: null };
-      this.store.updateAgentConfig(other.config);
+      const next: AgentConfig = { ...other.config, reportsTo: null };
+      next.spawnedBy = memberParent(next); // a member the user made leaves the team; a spawned worker keeps its parent id
+      const left = next.spawnedBy !== (other.config.spawnedBy ?? null);
+      other.config = next;
+      this.store.updateAgentConfig(next);
+      if (left) this.changedParent(other);
       this.emitAgent(other);
     }
     this.opts.broadcast({ type: 'agent.removed', agentId: id });
@@ -1444,6 +1489,10 @@ export class AgentManager {
       rt.paused = false;
       this.store.setPaused(id, false);
     }
+    if (rt.userRequests.length > 0) {
+      rt.userRequests = []; // the requests it finished; a revived agent collects the next ones
+      this.store.setUserRequests(id, []);
+    }
 
     const nowIso = this.iso();
     const open = this.store.listInboxItems({ status: 'pending', agentId: id });
@@ -1493,6 +1542,11 @@ export class AgentManager {
   timeline(agentId: string, limit: number) {
     this.mustGet(agentId);
     return this.store.listTimeline(agentId, limit);
+  }
+
+  /** The whole team's timeline (every agent), newest first. */
+  teamTimeline(limit: number) {
+    return this.store.listTeamTimeline(limit);
   }
 
   /**
@@ -1779,14 +1833,13 @@ export class AgentManager {
     return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt));
   }
 
-  /** What kind of agent this is for the launch: a worker (and the files it owns), or a top-level orchestrator. */
+  /** What kind of agent this is for the launch: a worker (and, when spawned, the files it owns), or a top-level orchestrator. */
   private leversOf(rt: Runtime): LaunchLevers {
     const worker = rt.config.spawnedBy != null;
-    const owns = worker && rt.owns && rt.owns.length > 0 ? rt.owns : undefined;
     return {
       worker,
       orchestrator: !worker && rt.config.role === 'orchestrator',
-      ...(owns ? { owns } : {}),
+      ...(worker && rt.owns !== null ? { owns: rt.owns } : {}),
     };
   }
 
@@ -1798,9 +1851,11 @@ export class AgentManager {
   /** Role prompt plus the console protocol note (only when the agent gets console tools). */
   private fullPrompt(rt: Runtime): string {
     if (rt.config.spawnedBy != null) {
-      // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its console tools are `request` and `board`.
+      // A worker gets the short Claude-style note, never the protocol note: its console tools are `request` and `board`. A spawned
+      // worker's own prompt is one the user typed for it (normally empty); a member the user made keeps its role prompt first.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
-      return subagentPrompt(rt.config.systemPrompt, rt.parentName, this.checkHelper());
+      const own = rt.config.spawned ? rt.config.systemPrompt : effectiveRolePrompt(rt.config, this.checkHelper());
+      return subagentPrompt(own, rt.parentName, this.checkHelper());
     }
     const role = effectiveRolePrompt(rt.config, this.checkHelper());
     if (!this.opts.mcpServer) return role;
@@ -1896,9 +1951,11 @@ export class AgentManager {
       readGuardHook: this.opts.readGuardHook,
       // Only agents that have the console's finish tool (no subagents).
       finishStopHook: rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
-      ownsGuardHook: this.leversOf(rt).owns ? path.join(path.dirname(this.opts.readGuardHook), 'owns-guard-hook.mjs') : null,
+      ownsGuardHook: this.leversOf(rt).owns !== undefined ? path.join(path.dirname(this.opts.readGuardHook), 'owns-guard-hook.mjs') : null,
       // Command files go next to mcp.json, under data/agents/<id>/ (outside the shared workspace).
       longBashHook: { script: path.join(path.dirname(this.opts.readGuardHook), 'long-bash-hook.mjs'), dir: path.join(agentDir, 'bash') },
+      // Every agent, every mode: refuses Bash writes into project files and starting another Claude.
+      writeGuardHook: path.join(path.dirname(this.opts.readGuardHook), 'write-guard-hook.mjs'),
     });
     if (agentSettings) {
       fs.mkdirSync(agentDir, { recursive: true });
@@ -2242,8 +2299,9 @@ export class AgentManager {
     // A worker's reply to the handoff ask (its note) and to the continuation message (reading the note) are not results for the parent.
     const noteTurn = rt.handoffFirstTurn;
     rt.handoffFirstTurn = false;
-    // A reply goes to whoever started the work: only a worker that owes its parent a result reports.
-    if (!turn.isError && rt.config.spawnedBy != null && rt.turnOwes && !rt.finished && rt.handoff?.phase !== 'asked' && !noteTurn) {
+    // A reply goes to whoever started the work: only a worker that owes its parent a result reports. A worker waiting for its
+    // parent's answer to its question keeps owing: the turn that follows the answer reports.
+    if (!turn.isError && rt.config.spawnedBy != null && rt.turnOwes && !rt.askedParent && !rt.finished && rt.handoff?.phase !== 'asked' && !noteTurn) {
       rt.turnOwes = false;
       this.onSubagentTurnEnded(rt, turn);
     }
@@ -2359,7 +2417,7 @@ export class AgentManager {
     const parents = new Set<string>();
     for (const rt of this.runtimes.values()) {
       const parentId = rt.config.spawnedBy;
-      if (parentId == null || rt.finished || !rt.awaitingResult || rt.interrupted !== null || rt.queue.length > 0 || rt.reports === 0) continue;
+      if (parentId == null || rt.finished || !rt.awaitingResult || rt.askedParent || rt.interrupted !== null || rt.queue.length > 0 || rt.reports === 0) continue;
       if (!this.runtimes.has(parentId)) continue;
       const text = this.heldReportText(rt.config.id);
       if (text === null) continue;
@@ -2647,22 +2705,24 @@ export class AgentManager {
   }
 
   /**
-   * ConsoleAgents: the text of the agent's most recent message from the user (appended to every brief). The transcript stores no
-   * origin, so a console or agent line is told apart by its text: those all start with '[' ("[console]", "[result from",
-   * "[request from", "[message from"). Null when there is none.
+   * ConsoleAgents: the user's messages to the agent since it last finished (appended to every brief), oldest first, joined by a blank
+   * line. Only messages the user sent (origin `user`) count. Null when there are none.
    */
   lastUserRequest(id: string): string | null {
-    let before = this.store.lastSeq(id) + 1;
-    while (before > 1) {
-      const page = this.store.listTranscriptBefore(id, before, 200);
-      if (page.length === 0) break;
-      for (let i = page.length - 1; i >= 0; i--) {
-        const item = page[i]!;
-        if (item.kind === 'user_message' && item.text.trim() !== '' && !item.text.trimStart().startsWith('[')) return item.text;
-      }
-      before = page[0]!.seq;
-    }
-    return null;
+    const requests = this.mustGet(id).userRequests;
+    return requests.length === 0 ? null : requests.join('\n\n');
+  }
+
+  /**
+   * ConsoleAgents: a worker asked its parent a question (`request`). Until the parent's next message its turn ends deliver no report
+   * (it still owes one), `team` shows it as asking, and the parent's `finish` names it.
+   */
+  markAskedParent(id: string): void {
+    const rt = this.mustGet(id);
+    if (rt.config.spawnedBy == null || rt.askedParent) return;
+    rt.askedParent = true;
+    this.store.setAskedParent(id, true);
+    this.emitAgent(rt);
   }
 
   /** The folder the agent works in: its own working folder, else the shared workspace. Throws 404 for an unknown agent. */
@@ -2679,6 +2739,32 @@ export class AgentManager {
   private iso(): string {
     return new Date(this.now()).toISOString();
   }
+}
+
+/**
+ * Who an agent works for: a spawned worker keeps the parent that spawned it; an agent the user made is a worker of the orchestrator it
+ * reports to unless it is an orchestrator itself (that one is a peer with a line on the graph). Null: a top-level agent.
+ */
+export function memberParent(config: Pick<AgentConfig, 'role' | 'reportsTo' | 'spawnedBy' | 'spawned'>): string | null {
+  if (config.spawned) return config.spawnedBy ?? null;
+  return config.role !== 'orchestrator' && config.reportsTo ? config.reportsTo : null;
+}
+
+/** The first user message an agent keeps (whole, up to this long), and the most all of them together may take. */
+export const USER_REQUEST_FIRST_MAX = 4000;
+export const USER_REQUESTS_MAX = 6000;
+
+/**
+ * The user's messages since the agent last finished, with `text` added: the first is always kept (cut at USER_REQUEST_FIRST_MAX),
+ * later ones are appended in arrival order while the total stays under USER_REQUESTS_MAX (counting the blank lines between them).
+ * Returns `list` itself when nothing is added.
+ */
+export function addUserRequest(list: string[], text: string): string[] {
+  const t = text.trim();
+  if (t === '') return list;
+  if (list.length === 0) return [t.length > USER_REQUEST_FIRST_MAX ? t.slice(0, USER_REQUEST_FIRST_MAX) : t];
+  const total = list.reduce((n, r) => n + r.length + 2, 0) + t.length;
+  return total < USER_REQUESTS_MAX ? [...list, t] : list;
 }
 
 function blankSession(agentId: string, sessionId: string, startedAt: string, model: string): SessionRow {

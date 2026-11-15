@@ -365,6 +365,10 @@ label.gs-label,
   padding: var(--sp-3) var(--sp-9) var(--sp-8);
   list-style: none;
 }
+/* the Activity feed's "New since you last looked" line: the transcript's status-line divider, inside the list's padding */
+.tl-list > .fin-note {
+  margin: var(--sp-4) 0;
+}
 .tl-ev {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;

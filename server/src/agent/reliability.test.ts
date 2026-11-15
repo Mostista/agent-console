@@ -61,8 +61,8 @@ describe('C1: stored messages survive a restart', () => {
     const clock = { now: Date.now() };
     const first = open(dbFile, dataDir, clock);
     const boss = first.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-    first.console.spawn(boss, { name: 'quick', task: 'hello' });
-    first.console.spawn(boss, { name: 'slow', task: 'busy' });
+    first.console.spawn(boss, { owns: [], name: 'quick', task: 'hello' });
+    first.console.spawn(boss, { owns: [], name: 'slow', task: 'busy' });
     const quick = byName(first, 'quick');
     const slow = byName(first, 'slow');
     await until(() => first.manager.getAgent(quick).reported === true && toolDone(first, slow));
@@ -109,6 +109,145 @@ describe('C3: the restart grace', () => {
   }, 20_000);
 });
 
+describe('C7: an agent the user creates under an orchestrator is its worker in every respect', () => {
+  it('shows in team as idle with the hint, takes a task by message, and its reply arrives as a result', async () => {
+    const clock = { now: Date.now() };
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime({ now: () => clock.now });
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    const designer = rt.manager.createAgent({ name: 'designer', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' });
+    expect(designer.config).toMatchObject({ spawnedBy: boss, spawned: false, reportsTo: boss });
+    expect(rt.store.getAgent(designer.config.id)!.config).toMatchObject({ spawnedBy: boss, spawned: false });
+    expect(rt.manager.teamOf(boss).map((e) => e.state)).toEqual(['idle']);
+    expect(rt.console.team(boss)).toBe('designer: idle (no task yet: message it to give it work)');
+    expect(rt.manager.runningSubagents(boss)).toEqual([]); // no task: it does not hold the finish up
+
+    expect(rt.console.message(boss, { to: 'designer', text: 'hello' })).toBe('ok');
+    expect(userTexts(rt, designer.config.id)).toEqual([]);
+    await until(() => results(rt, boss).length === 1);
+    expect(results(rt, boss)[0]).toMatch(/^\[result from designer\]\necho: hello/);
+    expect(rt.manager.getAgent(designer.config.id)).toMatchObject({ reports: 1, reported: true });
+    expect(rt.manager.teamOf(boss).map((e) => e.state)).toEqual(['reported']);
+    expect(rt.console.request(designer.config.id, { title: 'x', kind: 'suggestion' })).toMatch(/^error: kind must be one of question, approval/); // the worker's request
+  });
+});
+
+describe('C8: a worker that asked its parent a question still owes its result', () => {
+  it("the parent's finish waits for the answer and the report after it; the asking state is persisted", async () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    expect(rt.console.spawn(boss, { owns: [], name: 'w', task: 'slow' })).toMatch(/^Started w\./);
+    const w = byName(rt, 'w');
+    expect(rt.console.request(w, { title: 'Blue or green?', kind: 'question' })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
+    expect(rt.store.getAgent(w)!.askedParent).toBe(true);
+    await until(() => rt.manager.transcript(w, 0, 100).items.some((i) => i.kind === 'turn_end') && status(rt, w).state === 'waiting');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(results(rt, boss)).toEqual([]); // that turn end is no report: the worker waits for the answer
+    expect(status(rt, w).work).toBe('asking');
+    expect(rt.manager.teamOf(boss)[0]!.state).toBe('asking');
+    expect(rt.manager.runningSubagents(boss)).toEqual(['w']);
+    expect(rt.console.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: w is waiting for your answer to its question: answer it with message.\nteam: w asking');
+    expect(rt.manager.getAgent(boss).finished).toBeNull();
+
+    expect(rt.console.message(boss, { to: 'w', text: 'blue' })).toBe('ok');
+    expect(rt.store.getAgent(w)!.askedParent).toBe(false);
+    await until(() => results(rt, boss).length === 1);
+    expect(results(rt, boss)[0]).toMatch(/^\[result from w\]\necho: blue/);
+    await until(() => rt.manager.teamOf(boss)[0]!.state === 'reported');
+    expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+  });
+});
+
+describe('C10: owns', () => {
+  it('spawn requires owns, refuses a path a live sibling owns, and a retired sibling no longer owns anything', async () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    expect(rt.console.spawn(boss, { name: 'w', task: 'hello' })).toBe('error: owns is required: the files the worker writes ([] when it writes none)');
+    expect(rt.manager.listAgents()).toHaveLength(1);
+    expect(rt.console.spawn(boss, { name: 'ui', task: 'hello', owns: ['web/'] })).toMatch(/^Started ui\./);
+    expect(rt.console.spawn(boss, { name: 'api', task: 'hang', owns: ['server/app.ts'] })).toMatch(/^Started api\./);
+    expect(rt.console.spawn(boss, { name: 'page', task: 'x', owns: ['docs/a.md', 'WEB/index.html'] })).toBe('error: WEB/index.html is owned by ui: message ui instead');
+    expect(rt.console.spawn(boss, { name: 'srv', task: 'x', owns: ['server'] })).toBe('error: server is owned by api: message api instead');
+    expect(rt.console.spawn(boss, { name: 'none', task: 'x', owns: [] })).toMatch(/^Started none\./); // owns nothing: never overlaps
+    expect(() => rt.manager.spawnSubagent(boss, { name: 'm', task: 'x', owns: ['web/x'] })).toThrow('web/x is owned by ui: message ui instead');
+    const ui = byName(rt, 'ui');
+    await until(() => rt.manager.getAgent(ui).reported === true && status(rt, ui).state === 'waiting');
+    await rt.manager.retireWorker(boss, ui);
+    expect(rt.console.spawn(boss, { name: 'ui2', task: 'x', owns: ['web/'] })).toMatch(/^Started ui2\./);
+    // another orchestrator's workers are not siblings
+    const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    expect(rt.console.spawn(other, { name: 'api-b', task: 'x', owns: ['server/app.ts'] })).toMatch(/^Started api-b\./);
+  });
+
+  it("manager.spawnSubagent itself refuses a parent that is not an orchestrator", () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const solo = rt.manager.createAgent({ name: 'solo', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+    expect(() => rt.manager.spawnSubagent(solo, { name: 'w', task: 'x', owns: [] })).toThrow('only an orchestrator can spawn workers');
+    expect(rt.manager.listAgents()).toHaveLength(1);
+  });
+
+  it('owns is persisted and read back after a restart; an empty list launches the owns guard that blocks every write', async () => {
+    const { dataDir, dbFile } = files();
+    const clock = { now: Date.now() };
+    const first = open(dbFile, dataDir, clock);
+    const boss = first.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    first.console.spawn(boss, { name: 'maker', task: 'hello', owns: ['src/a.ts', 'tests/'] });
+    first.console.spawn(boss, { name: 'checker', task: 'hello', owns: [] });
+    const maker = byName(first, 'maker');
+    const checker = byName(first, 'checker');
+    await until(() => results(first, boss).length > 0 && [maker, checker].every((id) => first.manager.getAgent(id).reported === true));
+    const env = first.manager.inspect(checker).launch!.env;
+    expect([env.CONSOLE_OWNS, env.CONSOLE_OWNS_SET]).toEqual(['[]', '1']);
+    const settings = fs.readFileSync(path.join(dataDir, 'agents', checker, 'settings.json'), 'utf8');
+    expect(settings).toContain('owns-guard-hook.mjs');
+    await close(first);
+
+    const second = open(dbFile, dataDir, clock);
+    expect(second.store.getAgent(maker)!.owns).toEqual(['src/a.ts', 'tests/']);
+    expect(second.store.getAgent(checker)!.owns).toEqual([]);
+    // the overlap check reads the restored lists
+    expect(second.console.spawn(boss, { name: 'late', task: 'x', owns: ['tests/unit.ts'] })).toBe('error: tests/unit.ts is owned by maker: message maker instead');
+    expect(second.console.message(boss, { to: 'maker', text: 'more' })).toBe('ok');
+    await until(() => second.manager.inspect(maker).launch !== null && status(second, maker).state === 'waiting');
+    const env2 = second.manager.inspect(maker).launch!.env;
+    expect([JSON.parse(env2.CONSOLE_OWNS!), env2.CONSOLE_OWNS_SET]).toEqual([['src/a.ts', 'tests/'], '1']);
+  }, 20_000);
+});
+
+describe('the stale-question nudge', () => {
+  it('is sent once per question, recorded in the store, and not again after a restart', async () => {
+    const { dataDir, dbFile } = files();
+    const clock = { now: Date.now() };
+    const first = open(dbFile, dataDir, clock);
+    const lead = first.manager.createAgent({ name: 'lead', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    const reply = first.console.request(lead, { title: 'Which colour?', kind: 'question' });
+    const item = reply.split(' ')[1]!;
+    const nudges = (rt: TestRuntime) => [...userTexts(rt, lead), ...rt.store.listQueue(lead).map((r) => r.text)].filter((t) => t.includes('has had no answer'));
+    clock.now += 10 * 60_000;
+    first.console.tick();
+    expect(first.store.nudgedAt(item)).not.toBeNull();
+    await until(() => userTexts(first, lead).some((t) => t.includes('"Which colour?" has had no answer for 10 min')));
+    first.console.tick();
+    expect(nudges(first)).toHaveLength(1);
+    await until(() => status(first, lead).state === 'waiting');
+    await close(first);
+
+    const second = open(dbFile, dataDir, clock);
+    clock.now += 30 * 60_000;
+    second.console.tick();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(nudges(second)).toHaveLength(1);
+    expect(second.store.getInboxItem(item)!.status).toBe('pending');
+  }, 20_000);
+});
+
 describe('C6: a reply goes to whoever started the turn', () => {
   it("the user's message to a worker is answered in its chat only; the parent's follow-up is answered with a result", async () => {
     const clock = { now: Date.now() };
@@ -116,7 +255,7 @@ describe('C6: a reply goes to whoever started the turn', () => {
     const rt = makeRuntime({ now: () => clock.now });
     runtimes.push(rt);
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-    rt.console.spawn(boss, { name: 'w', task: 'hello' });
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'hello' });
     const w = byName(rt, 'w');
     await until(() => results(rt, boss).length === 1 && status(rt, w).state === 'waiting');
 

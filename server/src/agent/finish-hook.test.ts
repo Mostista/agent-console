@@ -129,7 +129,7 @@ describe('the manager and the finish-stop hook', () => {
   it('gives subagents no finish hook (they have no finish tool)', async () => {
     const rt = setup();
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-    expect(rt.console.spawn(boss, { name: 'scout', task: 'hang' })).toMatch(/^Started scout/);
+    expect(rt.console.spawn(boss, { owns: [], name: 'scout', task: 'hang' })).toMatch(/^Started scout/);
     const scout = rt.manager.listAgents().find((a) => a.config.name === 'scout')!.config.id;
     await until(() => rt.manager.inspect(scout).launch !== undefined && rt.manager.inspect(scout).launch !== null);
     expect(JSON.stringify(settingsOf(rt, scout))).not.toContain('PostToolUse');

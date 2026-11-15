@@ -52,7 +52,7 @@ function setup() {
   rt.manager.updateSettings({ maxConcurrentAgents: 12 });
   const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   const spawn = (name: string, task: string): string => {
-    expect(rt.console.spawn(boss, { name, task })).toMatch(/^Started /);
+    expect(rt.console.spawn(boss, { owns: [], name, task })).toMatch(/^Started /);
     return rt.manager.listAgents().find((a) => a.config.name === name)!.config.id;
   };
   return { rt, boss, spawn, advance: (ms: number) => (t += ms), now: () => t };

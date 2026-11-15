@@ -1,6 +1,6 @@
 /**
- * Phase 4 contract: graph positions, finishing and completion reports, the agent-to-agent message log,
- * the per-agent timeline and notification settings. See docs/phase4-spec.md for the user's decisions.
+ * The graph's contract: graph positions, finishing and completion reports, the agent-to-agent message log,
+ * the timelines and notification settings.
  *
  * HTTP routes (all user routes need the per-run UI secret, like the others):
  * - PATCH /api/agents/:id          `{ position: AgentPosition | null }` is accepted with the other config fields; null clears it (auto layout)
@@ -11,6 +11,7 @@
  *   (removing one finished agent is the existing DELETE /api/agents/:id)
  * - GET   /api/messages?a=<id>&b=<id>&limit=50   → `{ messages: AgentMessageRecord[] }` newest first, both directions
  * - GET   /api/agents/:id/timeline?limit=200      → `{ events: TimelineEvent[] }` newest first
+ * - GET   /api/timeline?limit=200                 → `{ events: TimelineEvent[] }` of every agent, newest first (limit 1..500)
  */
 
 export interface AgentPosition {
@@ -81,7 +82,7 @@ export interface TimelineEvent {
 }
 
 /**
- * One generation of an agent, for the "Handoff chain" popover behind the gen pill (docs/autonomy-plan.md T4).
+ * One generation of an agent, for the "Handoff chain" popover behind the gen pill.
  * GET /api/agents/:id/generations → `{ generations: GenerationInfo[] }`, oldest first; the last one is the current generation.
  */
 export interface GenerationInfo {

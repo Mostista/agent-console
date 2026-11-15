@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { InboxItem, ServerMessage } from '@console/shared';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
+import { subagentPrompt } from '../agent/subagent.js';
+import { ROLE_PROMPTS } from '../agent/roles.js';
+import { config } from '../config.js';
 import { PROTOCOL_NOTE } from './protocol.js';
 import { ConsoleService } from './service.js';
 
@@ -14,7 +17,10 @@ afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((r) => r.cleanup()));
 });
 
-/** An orchestrator, two workers under it, a free worker and a reviewer, on the fake CLI. */
+/**
+ * An orchestrator, two workers under it (members the user made: its workers in every respect), a free top-level worker and a
+ * reviewer, on the fake CLI. The console's own tools (message, handoff_note, finish, the own board) belong to the top-level agents.
+ */
 function team(manual = false) {
   process.env.LOG_LEVEL = 'silent';
   const rt = makeRuntime();
@@ -40,7 +46,7 @@ async function appFor(rt: TestRuntime): Promise<FastifyInstance> {
 
 describe('the board', () => {
   it('is stored, broadcast in agent.updated and survives a reload', () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, free: w1 } = team();
     expect(svc.board(w1, { add: ['plan', 'build', 'test'] })).toBe('ok 0/3, open: b1 plan; b2 build; b3 test');
     expect(svc.board(w1, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'doing' }] })).toBe('ok 1/3, open: b2 build; b3 test');
     const status = rt.manager.getAgent(w1).status;
@@ -58,7 +64,7 @@ describe('the board', () => {
   });
 
   it('answers a bad call with a short error and changes nothing', () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, free: w1 } = team();
     expect(svc.board(w1, { update: { id: 'b9', status: 'done' } })).toMatch(/^error:/);
     expect(svc.board(w1, { add: 'not a list of titles' as never, update: 'x' as never })).toMatch(/^error:/);
     expect(rt.manager.getAgent(w1).status.board).toBeNull();
@@ -126,27 +132,36 @@ describe('resolving requests', () => {
 
 describe('messages between agents', () => {
   it('delivers "[message from <name>] text" to the recipient and starts it', async () => {
-    const { rt, svc, orch, w1 } = team();
-    expect(svc.message(w1, { to: 'boss', text: 'done with step 1' })).toBe('ok');
+    const { rt, svc, orch, free } = team();
+    expect(svc.message(free, { to: 'boss', text: 'done with step 1' })).toBe('ok');
     await until(() => userTexts(rt, orch).length === 1);
-    expect(userTexts(rt, orch)[0]).toBe('[message from scraper] done with step 1');
-    expect(svc.message(orch, { to: w1, text: 'good, next' })).toBe('ok'); // by id
+    expect(userTexts(rt, orch)[0]).toBe('[message from loner] done with step 1');
+    expect(svc.message(orch, { to: free, text: 'good, next' })).toBe('ok'); // by id
+    await until(() => userTexts(rt, free).length === 1);
+    expect(userTexts(rt, free)[0]).toBe('[message from boss] good, next');
+  });
+
+  it("a parent's message to its member is a plain task (no sender prefix); a member cannot message at all", async () => {
+    const { rt, svc, orch, w1 } = team();
+    expect(svc.message(orch, { to: 'scraper', text: 'build the page' })).toBe('ok');
     await until(() => userTexts(rt, w1).length === 1);
-    expect(userTexts(rt, w1)[0]).toBe('[message from boss] good, next');
+    expect(userTexts(rt, w1)[0]).toBe('build the page');
+    expect(svc.message(w1, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
   });
 
   it('enforces who may talk to whom (team policy)', () => {
-    const { rt, svc, orch, w1, w2, free, rev } = team();
+    const { rt, svc, orch, free, rev } = team();
     rt.manager.updateSettings({ messagePolicy: 'team' });
-    expect(svc.message(w1, { to: 'tester', text: 'hi' })).toBe('ok'); // same orchestrator
-    expect(svc.message(w1, { to: 'loner', text: 'hi' })).toMatch(/^error: not allowed/);
-    expect(svc.message(w1, { to: 'judge', text: 'hi' })).toBe('ok'); // anyone may message a reviewer
+    const lead = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', reportsTo: orch }).config.id; // an orchestrator under another stays a peer
+    expect(svc.message(lead, { to: 'boss', text: 'hi' })).toBe('ok'); // its orchestrator
+    expect(svc.message(orch, { to: 'lead', text: 'hi' })).toBe('ok');
+    expect(svc.message(free, { to: 'judge', text: 'hi' })).toBe('ok'); // anyone may message a reviewer
     expect(svc.message(free, { to: 'boss', text: 'hi' })).toMatch(/Reports to/);
     expect(svc.message(rev, { to: 'loner', text: 'hi' })).toBe('ok'); // reviewer: anyone
     expect(svc.message(orch, { to: 'loner', text: 'hi' })).toMatch(/^error: not allowed/); // not on its team
-    expect(svc.message(w2, { to: 'nobody', text: 'hi' })).toMatch(/^error: no agent/);
-    expect(svc.message(w2, { to: 'tester', text: 'hi' })).toMatch(/yourself/);
-    expect(svc.message(w2, { to: 'boss', text: ' ' })).toMatch(/text is required/);
+    expect(svc.message(free, { to: 'nobody', text: 'hi' })).toMatch(/^error: no agent/);
+    expect(svc.message(free, { to: 'loner', text: 'hi' })).toMatch(/yourself/);
+    expect(svc.message(free, { to: 'boss', text: ' ' })).toMatch(/text is required/);
   });
 
   it('changing the message policy does not make a running agent outdated (no restart, no cache loss)', async () => {
@@ -162,37 +177,41 @@ describe('messages between agents', () => {
   });
 
   it('defaults to anyone, and follows the orchestrator-only policy', () => {
-    const { rt, svc, w1, free } = team();
+    const { rt, svc, orch, free } = team();
+    const lead = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', reportsTo: orch }).config.id;
     expect(rt.manager.getSettings().messagePolicy).toBe('anyone');
-    expect(svc.message(free, { to: 'tester', text: 'hi' })).toBe('ok');
+    expect(svc.message(free, { to: 'judge', text: 'hi' })).toBe('ok');
     rt.manager.updateSettings({ messagePolicy: 'orchestrator' });
-    expect(svc.message(w1, { to: 'tester', text: 'hi' })).toMatch(/^error: not allowed/);
-    expect(svc.message(w1, { to: 'boss', text: 'hi' })).toBe('ok');
+    expect(svc.message(free, { to: 'judge', text: 'hi' })).toMatch(/^error: not allowed/);
+    expect(svc.message(lead, { to: 'judge', text: 'hi' })).toMatch(/^error: not allowed/);
+    expect(svc.message(lead, { to: 'boss', text: 'hi' })).toBe('ok'); // the orchestrator it reports to
+    expect(svc.message(orch, { to: 'scraper', text: 'hi' })).toBe('ok'); // and that orchestrator its own workers
   });
 
-  it('answers "rate limited" with the time it lifts past 6 messages to the same peer in 5 minutes, and logs one quiet system card', () => {
-    const { rt, svc, w1, w2 } = team();
-    for (let i = 0; i < 6; i++) expect(svc.message(w1, { to: 'tester', text: `n${i}` })).toBe('ok');
-    expect(svc.message(w1, { to: 'tester', text: 'again' })).toMatch(/^rate limited: you sent 6 messages to tester in 5 minutes\. The console will deliver this message after \d\d:\d\d; do not resend it/);
-    expect(svc.message(w1, { to: 'tester', text: 'again' })).toMatch(/^rate limited: .*\(It replaces your earlier waiting message to tester\.\)$/);
+  it('refuses past 6 messages to the same peer in 5 minutes, says when to send it again, keeps nothing, and logs one quiet system card', () => {
+    const { rt, svc, free, rev } = team();
+    for (let i = 0; i < 6; i++) expect(svc.message(free, { to: 'judge', text: `n${i}` })).toBe('ok');
+    const refusal = /^refused: you sent 6 messages to judge in 5 minutes\. Send it again after \d\d:\d\d if it still matters\.$/;
+    expect(svc.message(free, { to: 'judge', text: 'again' })).toMatch(refusal);
+    expect(svc.message(free, { to: 'judge', text: 'again' })).toMatch(refusal); // nothing waits, so nothing is replaced
     const notes = svc.list().filter((i) => i.kind === 'system');
     expect(notes).toHaveLength(1);
-    expect(notes[0]).toMatchObject({ agentId: w1, status: 'expired', blocking: false });
+    expect(notes[0]).toMatchObject({ agentId: free, status: 'expired', blocking: false });
     expect(notes[0]!.title).toMatch(/rate limited/);
-    expect(notes[0]!.detail).toMatch(/wait until \d\d:\d\d/);
+    expect(notes[0]!.detail).toMatch(/refused until \d\d:\d\d\.$/);
     expect(inboxEvents(rt).some((e) => e.item.kind === 'system')).toBe(true);
     expect(svc.list({ status: 'pending' })).toEqual([]);
     expect(() => svc.resolve(notes[0]!.id, 'accept', null)).toThrow(/cannot be answered/);
     // the limit is per pair: a reply from the other side, or a message to another peer, is fine
-    expect(svc.message(w2, { to: 'scraper', text: 'ok' })).toBe('ok');
-    expect(svc.message(w1, { to: 'judge', text: 'ok' })).toBe('ok');
+    expect(svc.message(rev, { to: 'loner', text: 'ok' })).toBe('ok');
+    expect(svc.message(free, { to: 'boss', text: 'ok' })).toBe('ok');
   });
 
-  it('a worker and its orchestrator are never rate limited: 20 messages each way in a row', () => {
-    const { svc, orch, w1 } = team();
+  it('an orchestrator and its own workers are never rate limited: 40 messages in a row', () => {
+    const { svc, orch } = team();
     for (let i = 0; i < 20; i++) {
-      expect(svc.message(w1, { to: 'boss', text: `report ${i}` })).toBe('ok');
       expect(svc.message(orch, { to: 'scraper', text: `next ${i}` })).toBe('ok');
+      expect(svc.message(orch, { to: 'tester', text: `next ${i}` })).toBe('ok');
     }
     expect(svc.list().filter((i) => i.kind === 'system')).toEqual([]);
   });
@@ -203,7 +222,7 @@ describe('messages between agents', () => {
       expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
       expect(svc.message(rev, { to: 'loner', text: 'a' })).toBe('ok');
     }
-    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^blocked: you and judge have been going back and forth .* after \d\d:\d\d, or sooner if the user writes to either of you/);
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^refused: you and judge have been going back and forth \(3 round trips\)\. Send it again after \d\d:\d\d if it still matters\.$/);
     expect(svc.list().some((i) => i.kind === 'system' && /back and forth/.test(i.title))).toBe(true);
     svc.noteUserMessage(rev);
     expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
@@ -223,7 +242,7 @@ describe('messages between agents', () => {
 
 describe('handoff notes', () => {
   it('are stored', () => {
-    const { rt, svc, w1 } = team();
+    const { rt, svc, free: w1 } = team();
     expect(svc.handoffNote(w1, 'state: halfway')).toBe('ok');
     expect(rt.store.latestHandoffNote(w1)?.text).toBe('state: halfway');
     expect(svc.handoffNote(w1, '')).toMatch(/^error/);
@@ -296,15 +315,15 @@ describe('permission prompts (approve)', () => {
   });
 });
 
-describe('launch wiring', () => {
-  const argOf = (rt: TestRuntime, id: string, flag: string) => {
-    const args = rt.manager.inspect(id).launch!.args;
-    return args[args.indexOf(flag) + 1];
-  };
-  const mcpFile = (rt: TestRuntime, id: string) => JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', id, 'mcp.json'), 'utf8')) as {
-    mcpServers: { console: { command: string; args: string[]; env: Record<string, string> } };
-  };
+const argOf = (rt: TestRuntime, id: string, flag: string) => {
+  const args = rt.manager.inspect(id).launch!.args;
+  return args[args.indexOf(flag) + 1];
+};
+const mcpFile = (rt: TestRuntime, id: string) => JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', id, 'mcp.json'), 'utf8')) as {
+  mcpServers: { console: { command: string; args: string[]; env: Record<string, string> } };
+};
 
+describe('launch wiring', () => {
   it('every agent gets the console server: its id, a random token, the URL; no prompt tool in Bypass', async () => {
     const { rt, svc, w1, w2 } = team();
     rt.manager.sendMessage(w1, 'x', { origin: 'user' });
@@ -341,15 +360,32 @@ describe('launch wiring', () => {
     expect(mcpFile(rt, w1).mcpServers.console.env.CONSOLE_APPROVE).toBe('1');
   });
 
-  it('appends the protocol note, naming the orchestrator for agents that report to one', async () => {
-    const { rt, orch, w1 } = team();
-    rt.manager.sendMessage(orch, 'x', { origin: 'user' });
-    rt.manager.sendMessage(w1, 'x', { origin: 'user' });
-    await until(() => [orch, w1].every((id) => rt.manager.getAgent(id).status.state === 'waiting'));
-    expect(argOf(rt, w1, '--append-system-prompt')).toContain(PROTOCOL_NOTE);
-    expect(argOf(rt, w1, '--append-system-prompt')).toMatch(/You report to boss\.$/);
+  it('appends the protocol note to top-level agents, naming the orchestrator an orchestrator reports to', async () => {
+    const { rt, orch, free } = team();
+    const lead = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', reportsTo: orch }).config.id;
+    for (const id of [orch, free, lead]) rt.manager.sendMessage(id, 'x', { origin: 'user' });
+    await until(() => [orch, free, lead].every((id) => rt.manager.getAgent(id).status.state === 'waiting'));
+    expect(argOf(rt, lead, '--append-system-prompt')).toContain(PROTOCOL_NOTE);
+    expect(argOf(rt, lead, '--append-system-prompt')).toMatch(/You report to boss\.$/);
+    expect(argOf(rt, free, '--append-system-prompt')).toContain(PROTOCOL_NOTE);
     expect(argOf(rt, orch, '--append-system-prompt')).not.toContain('You report to');
     expect(PROTOCOL_NOTE.split(/\s+/).length).toBeLessThanOrEqual(110);
+  });
+
+  it('C7: a member the user made under an orchestrator gets the worker note after its role prompt and the worker tool list', async () => {
+    const { rt, w1 } = team();
+    rt.manager.sendMessage(w1, 'x', { origin: 'user' });
+    await until(() => rt.manager.getAgent(w1).status.state === 'waiting');
+    expect(argOf(rt, w1, '--append-system-prompt')).toBe(subagentPrompt(ROLE_PROMPTS.worker!, 'boss', config.checkHelper));
+    expect(argOf(rt, w1, '--append-system-prompt')).not.toContain(PROTOCOL_NOTE);
+    expect(mcpFile(rt, w1).mcpServers.console.env.CONSOLE_SUBAGENT).toBe('1'); // request and board only
+    // no owns, so no owns guard; the write guard like every agent
+    const settings = JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', w1, 'settings.json'), 'utf8')) as { hooks: { PreToolUse: Array<{ hooks: Array<{ command: string }> }> } };
+    const commands = settings.hooks.PreToolUse.flatMap((h) => h.hooks.map((x) => x.command)).join('\n');
+    expect(commands).not.toContain('owns-guard-hook.mjs');
+    expect(commands).toContain('write-guard-hook.mjs');
+    expect(rt.manager.inspect(w1).launch!.env.CONSOLE_OWNS).toBeUndefined();
+    expect(rt.manager.getAgent(w1).config).toMatchObject({ spawnedBy: rt.manager.getAgent(w1).config.reportsTo, spawned: false });
   });
 });
 
@@ -367,16 +403,41 @@ describe('reportsTo', () => {
     expect(rt.store.getAgent(w1)?.config.reportsTo).toBe(orch);
   });
 
-  it('changes the protocol note, so a running agent restarts on its next message', async () => {
+  it('C7: setting or clearing it makes a member join or leave the team, and a running agent restarts on its next message (same session)', async () => {
     const { rt, orch, w1 } = team();
     rt.manager.sendMessage(w1, 'x', { origin: 'user' });
     await until(() => rt.manager.getAgent(w1).status.state === 'waiting');
+    const session = rt.manager.getAgent(w1).status.sessionId;
     const pid = rt.manager.inspect(w1).pid;
-    expect(rt.manager.updateAgent(w1, { reportsTo: null }).appliesOnNextMessage).toBe(true);
+    // leaving: a top-level agent again, with the protocol note and every console tool
+    const left = rt.manager.updateAgent(w1, { reportsTo: null });
+    expect(left.appliesOnNextMessage).toBe(true);
+    expect(left.agent.config.spawnedBy).toBeNull();
+    expect(rt.store.getAgent(w1)!.config.spawnedBy).toBeNull();
     rt.manager.sendMessage(w1, 'y', { origin: 'user' });
     await until(() => rt.manager.inspect(w1).pid !== pid && rt.manager.getAgent(w1).status.state === 'waiting');
-    expect(rt.manager.inspect(w1).launch!.args.join(' ')).not.toContain('You report to');
-    void orch;
+    expect(argOf(rt, w1, '--resume')).toBe(session);
+    expect(argOf(rt, w1, '--append-system-prompt')).toContain(PROTOCOL_NOTE);
+    expect(mcpFile(rt, w1).mcpServers.console.env.CONSOLE_SUBAGENT).toBeUndefined();
+    expect(rt.manager.teamOf(orch).map((e) => e.name)).toEqual(['tester']);
+    // joining again: the worker note, and the next message restarts it once more
+    const pid2 = rt.manager.inspect(w1).pid;
+    const joined = rt.manager.updateAgent(w1, { reportsTo: orch });
+    expect(joined.appliesOnNextMessage).toBe(true);
+    expect(joined.agent.config.spawnedBy).toBe(orch);
+    rt.manager.sendMessage(w1, 'z', { origin: 'user' });
+    await until(() => rt.manager.inspect(w1).pid !== pid2 && rt.manager.getAgent(w1).status.state === 'waiting');
+    expect(argOf(rt, w1, '--resume')).toBe(session);
+    expect(argOf(rt, w1, '--append-system-prompt')).not.toContain(PROTOCOL_NOTE);
+    expect(mcpFile(rt, w1).mcpServers.console.env.CONSOLE_SUBAGENT).toBe('1');
+    expect(rt.manager.teamOf(orch).map((e) => [e.name, e.state])).toEqual([['scraper', 'idle'], ['tester', 'idle']]); // the user's own messages are no task
+  });
+
+  it('an orchestrator that reports to another orchestrator stays a top-level peer', () => {
+    const { rt, orch } = team();
+    const lead = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', reportsTo: orch });
+    expect(lead.config.spawnedBy).toBeNull();
+    expect(rt.manager.teamOf(orch).map((e) => e.name)).toEqual(['scraper', 'tester']);
   });
 });
 
@@ -384,7 +445,7 @@ describe('HTTP: inbox routes and token auth', () => {
   const asAgent = (id: string, token: string) => ({ 'x-agent-id': id, 'x-agent-token': token });
 
   it('rejects calls with no token, a wrong token, or another agent\'s token', async () => {
-    const { rt, svc, w1, w2 } = team();
+    const { rt, svc, free: w1, rev: w2 } = team();
     const app = await appFor(rt);
     const post = (headers: Record<string, string>) => app.inject({ method: 'POST', url: '/api/console/board', headers, payload: { add: ['a', 'b', 'c'] } });
     expect((await post({})).statusCode).toBe(401);
@@ -443,7 +504,7 @@ describe('HTTP: inbox routes and token auth', () => {
       svc.message(free, { to: 'judge', text: 'q' });
       svc.message(rev, { to: 'loner', text: 'a' });
     }
-    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^blocked: /);
+    expect(svc.message(free, { to: 'judge', text: 'q' })).toMatch(/^refused: /);
     await app.inject({ method: 'POST', url: `/api/agents/${free}/messages`, payload: { text: 'carry on' } });
     expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
   });

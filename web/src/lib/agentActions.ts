@@ -98,7 +98,7 @@ export const menuActions: MenuActions = {
   rename: (id) => menu().startRename(id),
   changeSprite: (id) => menu().openDialog({ kind: 'sprite', agentId: id }),
   pause: (ids) => void runBatch(ids, { action: 'pause' }, 'Pausing'),
-  resume: (ids) => void runBatch(ids, { action: 'resume' }, 'Resuming'),
+  resume: (ids) => resumeAgents(ids),
   freshSession: (id) => menu().openDialog({ kind: 'confirmFresh', agentId: id }),
   finish: (ids) => requestFinish(ids),
   revive: (id) => void reviveAgent(id),
@@ -147,8 +147,28 @@ export async function renameAgent(id: string, name: string): Promise<string | nu
   }
 }
 
+/** What the toast says when a single agent cannot be resumed because the whole team is paused (409 team_paused). */
+export const TEAM_PAUSED_TOAST = 'The team is paused: use Resume all';
+
+/** Ends one agent's own pause. While the team is paused the server answers 409 team_paused, and the toast points at Resume all. */
 export function resumeOne(id: string): void {
-  void runBatch([id], { action: 'resume' }, 'Resuming');
+  void (async () => {
+    try {
+      store().handleMessage({ type: 'agent.updated', agent: await api.resumeAgent(id) });
+    } catch (e) {
+      store().showToast(e instanceof ApiRequestError && e.code === 'team_paused' ? TEAM_PAUSED_TOAST : `Could not resume ${nameOf(id)}: ${errText(e)}`);
+    }
+  })();
+}
+
+/** Resume from the menu: one agent through its own route, several through the batch (the team pause is said once, not per agent). */
+function resumeAgents(ids: readonly string[]): void {
+  if (ids.length === 1) return resumeOne(ids[0]!);
+  if (store().usage?.teamPaused) {
+    store().showToast(TEAM_PAUSED_TOAST);
+    return;
+  }
+  void runBatch(ids, { action: 'resume' }, 'Resuming');
 }
 
 // ---- finishing, reviving and the Completed shelf ----

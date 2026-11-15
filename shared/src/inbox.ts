@@ -1,4 +1,4 @@
-/** Inbox: requests, suggestions and approvals that agents put in front of the user (BUILD-PLAN 2.2). */
+/** Inbox: requests, suggestions and approvals that agents put in front of the user. */
 
 /**
  * - approval: the agent wants a yes/no. A permission prompt (`blocking`, answered with approve/deny) or a `request` of kind "approval" (accept/veto)

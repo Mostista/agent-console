@@ -1,8 +1,15 @@
-import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, MODEL_IMAGE_TYPES } from '@console/shared';
+import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, MODEL_IMAGE_TYPES, type WorkState } from '@console/shared';
 
 /** Pure helpers of the chat composer (attachments, the @ file picker, the / command list). */
 
 export const MAX_FILES_PER_MESSAGE = 10;
+
+/** Why a message the server stored (`queued: true`) is held, from the agent's work state after the send; null when it is just queued. */
+export function heldReason(work: WorkState): string | null {
+  if (work === 'paused') return 'held until you resume';
+  if (work === 'limit') return 'held until the usage limit resets';
+  return null;
+}
 
 export type AttachmentKind = 'image' | 'file';
 

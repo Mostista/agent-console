@@ -481,7 +481,7 @@ input[type='range']::-moz-range-thumb {
   background: var(--accent);
   transition: width 0.3s;
 }
-/* past the weekly cutoff (docs/autonomy-plan.md T2): the fill and the percent turn red, the reset time follows in muted */
+/* past the weekly cutoff: the fill and the percent turn red, the reset time follows in muted */
 .u-fill.over {
   background: var(--danger);
 }
@@ -566,17 +566,6 @@ input[type='range']::-moz-range-thumb {
   margin-top: var(--sp-3);
 }
 
-/* the "cut off" chip in the tab strip while the weekly cutoff is on: the request chip's pill, in the danger colour */
-.cutoff-chip {
-  height: 18px;
-  padding: 0 7px;
-  border-radius: var(--r-pill);
-  background: var(--danger);
-  color: var(--bg);
-  font: 500 10.5px/18px var(--mono);
-  white-space: nowrap;
-}
-
 .pause-result {
   font: var(--fs-xs2) var(--mono);
   color: var(--muted);
@@ -584,6 +573,10 @@ input[type='range']::-moz-range-thumb {
 }
 .pause-result.bad {
   color: var(--danger);
+}
+/* a usage limit: the one status text that needs the user's eye */
+.pause-result.amb {
+  color: var(--accent);
 }
 .spin {
   width: 11px;

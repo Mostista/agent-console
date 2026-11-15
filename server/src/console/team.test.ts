@@ -35,7 +35,7 @@ const ROSTER_ONE_REPORTED = `\nteam: scout reported, idle <1m ${ROSTER_IDLE_HINT
 describe('the usage footer of a worker result', () => {
   it('is the last line of every [result from <name>] message: tokens, context and turns from the worker status', async () => {
     const { rt, svc, boss } = setup();
-    expect(svc.spawn(boss, { name: 'scout', task: 'hello' })).toMatch(/^Started scout/);
+    expect(svc.spawn(boss, { owns: [], name: 'scout', task: 'hello' })).toMatch(/^Started scout/);
     await until(() => isReported(rt, 'scout') && resultTexts(rt, boss).length === 1);
     const scout = byName(rt, 'scout');
     const first = resultTexts(rt, boss)[0]!;
@@ -65,7 +65,7 @@ describe('the usage footer of a worker result', () => {
   it('a failure notice carries no footer', async () => {
     let t = Date.now();
     const { rt, svc, boss } = setup(() => t);
-    svc.spawn(boss, { name: 'doomed', task: 'crash' });
+    svc.spawn(boss, { owns: [], name: 'doomed', task: 'crash' });
     await until(() => byName(rt, 'doomed').status.interrupted === 'error');
     t += ERROR_RETRY_MS; // the retry crashes too
     svc.tick();
@@ -86,14 +86,24 @@ describe('formatTeam', () => {
       ]),
     ).toBe(['logic: working, 0 reports, 12.5k tokens, 41s', 'markup: reported, 1 report, 48k tokens', 'check: reported, 2 reports, 227k tokens', 'readme: retired, 1 report, 82k tokens'].join('\n'));
   });
+
+  it('a member with no task yet says how to give it work; asking and the other new states are listed as they are', () => {
+    expect(
+      formatTeam([
+        { name: 'designer', state: 'idle', reports: 0, tokens: 0, seconds: null },
+        { name: 'logic', state: 'asking', reports: 0, tokens: 1_000, seconds: null },
+        { name: 'ui', state: 'interrupted', reports: 1, tokens: 2_000, seconds: null },
+      ]),
+    ).toBe(['designer: idle (no task yet: message it to give it work)', 'logic: asking, 0 reports, 1k tokens', 'ui: interrupted, 1 report, 2k tokens'].join('\n'));
+  });
 });
 
 describe('the team tool (console service)', () => {
   it('lists the parent workers: working with seconds, reported, then retired when the parent finishes', async () => {
     const { rt, svc, boss } = setup();
     expect(svc.team(boss)).toBe('no workers');
-    svc.spawn(boss, { name: 'quick', task: 'hello' });
-    svc.spawn(boss, { name: 'slowpoke', task: 'hang' }); // never ends its turn
+    svc.spawn(boss, { owns: [], name: 'quick', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'slowpoke', task: 'hang' }); // never ends its turn
     await until(() => isReported(rt, 'quick'));
     await until(() => byName(rt, 'slowpoke').status.state === 'working');
     const lines = svc.team(boss).split('\n');
@@ -115,7 +125,7 @@ describe('the team tool (console service)', () => {
 
   it('workers cannot call it, and the route needs the agent token', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'scout', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'scout', task: 'hello' });
     await until(() => isReported(rt, 'scout'));
     const scout = byName(rt, 'scout').config.id;
     expect(svc.team(scout)).toBe('error: subagents have no console tools');
@@ -135,10 +145,12 @@ describe('formatRoster', () => {
 
   it('one line: idle minutes since the last report, working minutes since the task was sent, retired and failed just the state', () => {
     expect(formatRoster([e('logic', 'reported', { sinceReport: 130 }), e('ui', 'working', { seconds: 185 }), e('readme', 'retired')])).toBe(
-      'team: logic reported, idle 2m · ui working 3m · readme retired Idle workers: follow-up, retire, or leave.',
+      'team: logic reported, idle 2m · ui working 3m · readme retired Idle workers take more work by message.',
     );
     expect(formatRoster([e('a', 'working', { seconds: 20 }), e('b', 'failed')])).toBe('team: a working <1m · b failed');
-    expect(formatRoster([e('a', 'reported')])).toBe('team: a reported Idle workers: follow-up, retire, or leave.'); // unknown idle time (after a restart)
+    expect(formatRoster([e('a', 'reported')])).toBe('team: a reported Idle workers take more work by message.'); // unknown idle time (after a restart)
+    expect(ROSTER_IDLE_HINT).toBe('Idle workers take more work by message.');
+    expect(formatRoster([e('a', 'asking'), e('b', 'interrupted'), e('c', 'idle', { reports: 0 })])).toBe('team: a asking · b interrupted · c idle');
   });
 
   it('adds the idle hint only when a worker is reported and idle, and nothing for an empty team', () => {
@@ -161,7 +173,7 @@ describe('team actions: retire, revive, roster', () => {
 
   it('team { retire } shelves an idle worker with its last report and "Retired by boss", and replies with the roster and the listing', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'logic', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'logic', task: 'hello' });
     await until(() => isReported(rt, 'logic'));
     const reply = await svc.team(boss, { retire: ['logic'] });
     const lines = reply.split('\n');
@@ -177,8 +189,8 @@ describe('team actions: retire, revive, roster', () => {
 
   it('refuses a worker that is mid-turn, an unknown name and an already retired one, in one short line each', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'busy', task: 'hang' });
-    svc.spawn(boss, { name: 'done', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'busy', task: 'hang' });
+    svc.spawn(boss, { owns: [], name: 'done', task: 'hello' });
     await until(() => isReported(rt, 'done') && byName(rt, 'busy').status.state === 'working');
     expect(await svc.team(boss, { retire: ['busy'] })).toBe('error: busy is still working: wait for its report or send it a message');
     expect(finishedOf(rt, 'busy')).toBeNull();
@@ -198,7 +210,7 @@ describe('team actions: retire, revive, roster', () => {
   it('retires an errored or never-reported worker: failed: <reason> / no report', async () => {
     let t = Date.now();
     const { rt, svc, boss } = setup(() => t);
-    svc.spawn(boss, { name: 'bad', task: 'failall' });
+    svc.spawn(boss, { owns: [], name: 'bad', task: 'failall' });
     await until(() => byName(rt, 'bad').status.interrupted === 'error');
     t += ERROR_RETRY_MS; // the retry fails too
     svc.tick();
@@ -210,7 +222,7 @@ describe('team actions: retire, revive, roster', () => {
 
   it("a parent's message to its retired worker revives it, delivers the text, and the team shows it again; the same name later is unique", async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'logic', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'logic', task: 'hello' });
     await until(() => isReported(rt, 'logic'));
     await svc.team(boss, { retire: ['logic'] });
     expect(svc.team(boss)).toMatch(/^logic: retired, 1 report/);
@@ -225,14 +237,14 @@ describe('team actions: retire, revive, roster', () => {
     expect(timelineText(rt, id, 'revived')).toEqual(['Revived by boss']);
     expect(rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []))).toEqual(['hello', 'again']);
 
-    expect(svc.spawn(boss, { name: 'logic', task: 'hello' })).toMatch(/^Started logic-2\./);
+    expect(svc.spawn(boss, { owns: [], name: 'logic', task: 'hello' })).toMatch(/^Started logic-2\./);
     await until(() => isReported(rt, 'logic-2'));
     await settle(rt);
   });
 
   it('from anyone but the parent, a message to a finished worker is still refused', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'logic', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'logic', task: 'hello' });
     await until(() => isReported(rt, 'logic'));
     await svc.team(boss, { retire: ['logic'] });
     const other = rt.manager.createAgent({ name: 'other', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
@@ -245,15 +257,15 @@ describe('team actions: retire, revive, roster', () => {
 
   it('the roster line follows the spawn reply, every result and a finish refusal while workers run', async () => {
     const { rt, svc, boss } = setup();
-    expect(svc.spawn(boss, { name: 'slow', task: 'hang' })).toBe('Started slow. Its result will arrive as a message "[result from slow]".\nteam: slow working <1m');
-    expect(svc.spawn(boss, { name: 'quick', task: 'hello' })).toMatch(/\nteam: slow working <1m · quick working <1m$/);
+    expect(svc.spawn(boss, { owns: [], name: 'slow', task: 'hang' })).toBe('Started slow. Its result will arrive as a message "[result from slow]".\nteam: slow working <1m');
+    expect(svc.spawn(boss, { owns: [], name: 'quick', task: 'hello' })).toMatch(/\nteam: slow working <1m · quick working <1m$/);
     await until(() => isReported(rt, 'quick'));
     // quick's report is held while slow works: the hold runs out
     rt.manager.flushDueReports(Date.now() + REPORT_HOLD_MS);
     await until(() => resultTexts(rt, boss).length === 1);
-    expect(resultTexts(rt, boss)[0]).toMatch(/\)\nteam: slow working <1m · quick reported, idle <1m Idle workers: follow-up, retire, or leave\.$/);
-    // running workers alone are a wait; with a question open as well, the refusal carries the roster
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (slow); finish again when they report');
+    expect(resultTexts(rt, boss)[0]).toMatch(/\)\nteam: slow working <1m · quick reported, idle <1m Idle workers take more work by message\.$/);
+    // running workers alone are a wait, with the roster too; with a question open as well, the refusal carries it
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (slow); finish again when they report\nteam: slow working <1m · quick reported, idle <1m Idle workers take more work by message.');
     svc.request(boss, { title: 'Which colour?', kind: 'question' });
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(
       /^error: you cannot finish yet: .*1 subagent is still running \(slow\): end your turn and wait for its result\.\nteam: slow working <1m · quick reported, idle <1m Idle workers/,
@@ -286,7 +298,7 @@ describe('the idle-team nudge', () => {
 
   it('fires once when the parent ends its turn with every worker reported, again only after 10 minutes', async () => {
     const { rt, svc, boss, advance } = clocked();
-    svc.spawn(boss, { name: 'a', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'a', task: 'hello' });
     await until(() => consoleLines(rt, boss).length === 1);
     await until(() => byName(rt, 'boss').status.state === 'waiting');
     // the nudge itself made the parent take another turn; that turn's end does not repeat it
@@ -301,8 +313,8 @@ describe('the idle-team nudge', () => {
 
   it('waits while a worker is working or a board item is open', async () => {
     const a = clocked();
-    a.svc.spawn(a.boss, { name: 'slow', task: 'hang' });
-    a.svc.spawn(a.boss, { name: 'quick', task: 'hello' });
+    a.svc.spawn(a.boss, { owns: [], name: 'slow', task: 'hang' });
+    a.svc.spawn(a.boss, { owns: [], name: 'quick', task: 'hello' });
     await until(() => isReported(a.rt, 'quick'));
     a.advance(REPORT_HOLD_MS); // quick's report is held while slow works: the hold runs out
     a.rt.manager.flushDueReports(a.now());
@@ -313,7 +325,7 @@ describe('the idle-team nudge', () => {
 
     const b = clocked();
     b.svc.board(b.boss, { add: ['write the thing'] });
-    b.svc.spawn(b.boss, { name: 'a', task: 'hello' });
+    b.svc.spawn(b.boss, { owns: [], name: 'a', task: 'hello' });
     await until(() => resultTexts(b.rt, b.boss).length === 1);
     await until(() => byName(b.rt, 'boss').status.state === 'waiting');
     await new Promise((r) => setTimeout(r, 300));
@@ -326,7 +338,7 @@ describe('the idle-team nudge', () => {
 describe('the team route', () => {
   it('the team route passes the retire list through (agent token)', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'logic', task: 'hello' });
+    svc.spawn(boss, { owns: [], name: 'logic', task: 'hello' });
     await until(() => isReported(rt, 'logic'));
     const app = await buildTestApp(rt);
     apps.push(app);

@@ -7,7 +7,8 @@ import { VERIFIED_BOUNCE } from './service.js';
 describe('parseSpawnFields', () => {
   it('reads owns and items', () => {
     expect(parseSpawnFields({ owns: ['a.js', ' tests/ '], items: ['b1'] })).toEqual({ ok: true, fields: { brief: { owns: ['a.js', 'tests/'] }, items: ['b1'] } });
-    expect(parseSpawnFields({})).toEqual({ ok: true, fields: { brief: {}, items: [] } });
+    expect(parseSpawnFields({ owns: [] })).toEqual({ ok: true, fields: { brief: { owns: [] }, items: [] } });
+    expect(parseSpawnFields({ items: ['b1'] })).toMatchObject({ ok: false, error: expect.stringMatching(/^error: owns is required/) }); // owns is required
   });
 
   it('refuses owns outside the work folder and malformed lists with a short text', () => {
@@ -15,7 +16,7 @@ describe('parseSpawnFields', () => {
     expect(parseSpawnFields({ owns: ['../x'] }).ok).toBe(false);
     expect(parseSpawnFields({ owns: ['C:\\x'] }).ok).toBe(false);
     expect(parseSpawnFields({ owns: 'a.js' })).toEqual({ ok: false, error: 'error: owns must be a list of relative paths' });
-    expect(parseSpawnFields({ items: 'b1' })).toEqual({ ok: false, error: 'error: items must be a list of board item ids' });
+    expect(parseSpawnFields({ owns: [], items: 'b1' })).toEqual({ ok: false, error: 'error: items must be a list of board item ids' });
   });
 });
 
@@ -78,8 +79,8 @@ describe('spawn', () => {
 
   it('task is required, and the old structured fields alone do not make a brief', () => {
     const { svc, boss } = setup();
-    expect(svc.spawn(boss, { name: 'w' })).toBe('error: task is required');
-    expect(svc.spawn(boss, { name: 'w', goal: 'g', done: ['x'] } as never)).toBe('error: task is required');
+    expect(svc.spawn(boss, { owns: [], name: 'w' })).toBe('error: task is required');
+    expect(svc.spawn(boss, { owns: [], name: 'w', goal: 'g', done: ['x'] } as never)).toBe('error: task is required');
   });
 
   it('a bad owns is refused with a short text', () => {
@@ -90,7 +91,7 @@ describe('spawn', () => {
   it('items get the worker as owner and doing; the reply says so', () => {
     const { rt, svc, boss } = setup();
     svc.board(boss, { add: ['A', 'B', 'C'] });
-    const reply = svc.spawn(boss, { name: 'w', task: 'hang', items: ['b1', 'b3', 'b9'] });
+    const reply = svc.spawn(boss, { owns: [], name: 'w', task: 'hang', items: ['b1', 'b3', 'b9'] });
     expect(reply).toBe('Started w. Its result will arrive as a message "[result from w]".\nitems b1,b3 assigned; items b9 not open\nteam: w working <1m');
     const items = rt.manager.getAgent(boss).status.board!.items;
     expect(items.map((i) => `${i.id}:${i.status}:${i.owner ?? ''}`)).toEqual(['b1:doing:w', 'b2:todo:', 'b3:doing:w']);
@@ -102,7 +103,7 @@ describe('spawn', () => {
 describe('the report', () => {
   it('bounces a report without Verified once when the worker wrote files, then delivers', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'w', task: 'start' });
+    svc.spawn(boss, { owns: [], name: 'w', task: 'start' });
     const w = idOf(rt, 'w');
     svc.onWorkerToolCall(w, 'Write', { file_path: 'a.js' });
     // the fake worker echoes its task, so the task is the report: no Verified section
@@ -116,14 +117,14 @@ describe('the report', () => {
 
   it('does not bounce a worker that wrote nothing', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'w', task: 'start' });
+    svc.spawn(boss, { owns: [], name: 'w', task: 'start' });
     await until(() => resultOf(rt, boss, 'w') !== undefined);
     expect(resultOf(rt, boss, 'w')).toBe('[result from w]\necho: start');
   });
 
   it('delivers the text as written, with the denied writes appended; no record or an empty report: null', () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'w', task: 'hang' });
+    svc.spawn(boss, { owns: [], name: 'w', task: 'hang' });
     const w = idOf(rt, 'w');
     const text = 'Done: built\nVerified: node t.js -> ok\nFiles: a.js, b.js\nOpen: none\nFor siblings: use /api';
     expect(svc.reviewWorkerReport(w, boss, text)).toEqual({ text });

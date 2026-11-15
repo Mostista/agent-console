@@ -14,12 +14,13 @@ function setup() {
   return { rt, svc: rt.console, boss };
 }
 
-const WAITING = /^waiting: 1 worker still running \(hang\); finish again when they report$/;
+/** The wait ends with the roster line, like the refusals. */
+const WAITING = /^waiting: 1 worker still running \(hang\); finish again when they report\nteam: hang working <1m$/;
 
 describe('finish with running workers', () => {
   it('replies a wait without the error prefix, and nothing changes', async () => {
     const { rt, svc, boss } = setup();
-    expect(svc.spawn(boss, { name: 'hang', task: 'hang' })).toMatch(/^Started hang/);
+    expect(svc.spawn(boss, { owns: [], name: 'hang', task: 'hang' })).toMatch(/^Started hang/);
     const reply = await svc.finish(boss, { outcome: 'Done' });
     expect(reply).toMatch(WAITING);
     expect(reply.startsWith('error:')).toBe(false);
@@ -30,14 +31,14 @@ describe('finish with running workers', () => {
 
   it('lists several workers in the plural', async () => {
     const { svc, boss } = setup();
-    svc.spawn(boss, { name: 'a', task: 'hang' });
-    svc.spawn(boss, { name: 'b', task: 'hang' });
-    expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^waiting: 2 workers still running \(a, b\); finish again when they report$/);
+    svc.spawn(boss, { owns: [], name: 'a', task: 'hang' });
+    svc.spawn(boss, { owns: [], name: 'b', task: 'hang' });
+    expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^waiting: 2 workers still running \(a, b\); finish again when they report\nteam: a working <1m · b working <1m$/);
   });
 
   it('a later finish succeeds once the workers have reported', async () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'hang', task: 'hang' });
+    svc.spawn(boss, { owns: [], name: 'hang', task: 'hang' });
     expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^waiting:/);
     await rt.manager.stop(rt.manager.listAgents().find((a) => a.config.name === 'hang')!.config.id);
     await until(() => rt.manager.runningSubagents(boss).length === 0);
@@ -48,7 +49,7 @@ describe('finish with running workers', () => {
     const { svc, boss } = setup();
     svc.request(boss, { title: 'Which colour?', kind: 'question' });
     expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: your question "Which colour\?" is still unanswered/);
-    svc.spawn(boss, { name: 'hang', task: 'hang' });
+    svc.spawn(boss, { owns: [], name: 'hang', task: 'hang' });
     const both = await svc.finish(boss, { outcome: 'Done' });
     expect(both).toMatch(/^error: you cannot finish yet: .*still unanswered.*subagent is still running/s);
   });

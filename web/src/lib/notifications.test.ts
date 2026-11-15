@@ -11,7 +11,7 @@ function agent(id: string, over: { state?: AgentSummary['status']['state']; erro
     config: { id, name: id.toUpperCase(), role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null },
     status: {
       agentId: id, state: over.state ?? 'waiting', generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 100_000, tokensUsedTotal: 0, tokensThisGen: 0,
-      costUsd: 0, fastMode: null, queued: 0, paused: false, board: null, error: over.error ?? null, updatedAt: iso(0),
+      costUsd: 0, fastMode: null, queued: 0, paused: false, work: over.state === 'error' ? 'error' : 'ready', interrupted: null, board: null, error: over.error ?? null, updatedAt: iso(0),
     },
     finished: over.finishedAt ? { at: over.finishedAt, durationMs: 1000, tokens: 10, report: { outcome: over.outcome ?? 'Did the thing.', workedWith: [], decisions: [], source: 'agent' } } : null,
   };
@@ -209,7 +209,9 @@ describe('observeUsage', () => {
       updatedAt: iso(0),
     },
     perAgent: [],
-    cutoff: null,
+    limit: null,
+    teamPaused: false,
+    resumeAfterRestart: null,
   });
 
   it('fires when the 5-hour window crosses 90%, once', () => {

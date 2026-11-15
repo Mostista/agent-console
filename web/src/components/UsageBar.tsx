@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { teamPauseAction } from '../lib/agentView';
 import { api, ApiRequestError } from '../lib/api';
-import { weekCell } from '../lib/cutoff';
+import { teamStatus, weekCell } from '../lib/cutoff';
 import { formatFiveHour, formatTokens, pauseResultText } from '../lib/format';
+import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
 import { CUTOFF_HINT, CutoffSlider } from './CutoffSlider';
 import { Icon } from './Icon';
@@ -60,7 +60,9 @@ export function UsageBar() {
   const usage = useStore((s) => s.usage);
   const weeklyCutoff = useStore((s) => s.settings?.weeklyCutoff);
   const pauseAll = useStore((s) => s.pauseAll);
-  const action = useStore((s) => teamPauseAction(Object.values(s.agents)));
+  // Counts down each second while agents wait to be continued after a restart.
+  const now = useNow(usage?.resumeAfterRestart ? 1000 : 30_000);
+  const status = teamStatus(usage, now);
   const [pause, setPause] = useState<PauseState>({ kind: 'idle' });
   const [popOpen, setPopOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -89,7 +91,7 @@ export function UsageBar() {
     timer.current = setTimeout(() => setPause({ kind: 'idle' }), RESULT_MS);
   };
 
-  // Agent states follow over the websocket; the button turns back into "Pause all" once none is paused.
+  // The team flag follows over the websocket (usage.teamPaused); the button turns back into "Pause all" with it.
   const onResume = async () => {
     if (pause.kind === 'pausing' || pause.kind === 'resuming') return;
     if (timer.current) clearTimeout(timer.current);
@@ -131,18 +133,32 @@ export function UsageBar() {
       <span className="u-l">Past hour</span>
       <span className="u-v">{usage ? `${formatTokens(usage.pastHourTokens)} tok` : '--'}</span>
       <span className="u-sp" />
-      <span className={`pause-result${pause.kind === 'failed' ? ' bad' : ''}`} role="status" aria-live="polite">
-        {pause.kind === 'done' || pause.kind === 'failed' ? pause.text : ''}
-      </span>
-      {action === 'resume' ? (
-        <button type="button" className="btn" disabled={busy} aria-busy={pause.kind === 'resuming'} title="Deliver the held messages and let every paused agent work again" onClick={() => void onResume()}>
+      {/* The result of a click for a few seconds, otherwise what the team is waiting for. */}
+      {pause.kind === 'done' || pause.kind === 'failed' ? (
+        <span className={`pause-result${pause.kind === 'failed' ? ' bad' : ''}`} role="status" aria-live="polite">
+          {pause.text}
+        </span>
+      ) : (
+        <span className={`pause-result${status.amber ? ' amb' : ''}`} role="status" aria-live="polite" data-team-status>
+          {status.text}
+        </span>
+      )}
+      {status.button === 'resume' ? (
+        <button type="button" className="btn" disabled={busy} aria-busy={pause.kind === 'resuming'} title="Continue the interrupted turns and deliver the held messages" onClick={() => void onResume()}>
           {pause.kind === 'resuming' ? <i className="spin" aria-hidden="true" /> : <Icon name="play" />}
           {pause.kind === 'resuming' ? 'Resuming…' : 'Resume all'}
         </button>
       ) : (
-        <button type="button" className="btn" disabled={busy} aria-busy={pausing} title="Stop every working or queued agent" onClick={() => void onPause()}>
+        <button
+          type="button"
+          className="btn"
+          disabled={busy}
+          aria-busy={pausing}
+          title={status.button === 'keep' ? 'Keep every agent paused instead of continuing the interrupted ones' : 'Stop every working or queued agent'}
+          onClick={() => void onPause()}
+        >
           {pausing ? <i className="spin" aria-hidden="true" /> : <Icon name="pause" />}
-          {pausing ? 'Pausing…' : 'Pause all'}
+          {pausing ? 'Pausing…' : status.button === 'keep' ? 'Keep paused' : 'Pause all'}
         </button>
       )}
       <button

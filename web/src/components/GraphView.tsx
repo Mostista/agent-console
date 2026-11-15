@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { isBusy } from '../lib/agentView';
+import { countWork, type WorkCounts } from '../lib/agentView';
 import { isFinished } from '../lib/shelfLogic';
 import { useMenu } from '../state/menuStore';
 import { useShelf } from '../state/shelfStore';
@@ -12,38 +12,28 @@ import { Icon } from './Icon';
 import { InboxColumn } from './InboxColumn';
 import { Sprite } from './Sprite';
 
-/** Counts the agents on the graph (not the finished ones on the shelf) as three numbers, so only a change of a count re-renders the stats. */
-function useGraphCounts(): { total: number; working: number; failed: number } {
-  const [total, working, failed] = useStore(
+/** Counts every agent by its work state, as numbers, so only a change of a count re-renders the stats. */
+function useGraphCounts(): WorkCounts {
+  const [total, working, waiting, idle, failed, done] = useStore(
     useShallow((st) => {
-      let t = 0;
-      let w = 0;
-      let f = 0;
-      for (const id of st.order) {
-        const a = st.agents[id];
-        if (a === undefined || isFinished(a)) continue;
-        t++;
-        if (isBusy(a.status.state)) w++;
-        else if (a.status.state === 'error') f++;
-      }
-      return [t, w, f] as const;
+      const c = countWork(st.order.map((id) => st.agents[id]));
+      return [c.total, c.working, c.waiting, c.idle, c.failed, c.done] as const;
     }),
   );
-  return { total, working, failed };
+  return { total, working, waiting, idle, failed, done };
 }
 
-/** `done` counts the finished agents on the shelf (not part of the agent total). */
-function Summary({ done }: { done: number }) {
+/** The header's tree: the agent total, then one row per kind of state. The rows add up to the total. */
+function Summary() {
   const requests = useStore((s) => s.pendingCount);
-  const { total, working, failed } = useGraphCounts();
-  const idle = total - working - failed;
+  const { total, working, waiting, idle, failed, done } = useGraphCounts();
   const picked = useMenu((s) => s.selected.length);
   const showInbox = useStore((s) => s.showInbox);
-  // The total branches like a tree into one row per state; the error row only appears when an agent failed, the done row once something finished.
-  const rows = 2 + (failed > 0 ? 1 : 0) + (done > 0 ? 1 : 0);
+  // The failed row only appears when an agent failed, the done row once something finished.
+  const rows = 3 + (failed > 0 ? 1 : 0) + (done > 0 ? 1 : 0);
   const h = rows * 13 + (rows - 1) * 6;
   const ys = Array.from({ length: rows }, (_, i) => 6.5 + i * 19);
-  const summary = `${total} ${total === 1 ? 'agent' : 'agents'}: ${working} working, ${idle} idle${failed > 0 ? `, ${failed} ${failed === 1 ? 'error' : 'errors'}` : ''}${done > 0 ? `, ${done} done` : ''}`;
+  const summary = `${total} ${total === 1 ? 'agent' : 'agents'}: ${working} working, ${waiting} waiting, ${idle} idle${failed > 0 ? `, ${failed} failed` : ''}${done > 0 ? `, ${done} done` : ''}`;
   return (
     <span className="c-stats">
       <span className="c-total">
@@ -58,7 +48,7 @@ function Summary({ done }: { done: number }) {
           {failed > 0 && (
             <span className="bad">
               {' · '}
-              <b>{failed}</b> {failed === 1 ? 'error' : 'errors'}
+              <b>{failed}</b> failed
             </span>
           )}
         </span>
@@ -73,12 +63,16 @@ function Summary({ done }: { done: number }) {
         </span>
         <span>
           <i className="sdot" />
+          <b>{waiting}</b> waiting
+        </span>
+        <span>
+          <i className="sdot" />
           <b>{idle}</b> idle
         </span>
         {failed > 0 && (
           <span className="bad">
             <i className="sdot err" />
-            <b>{failed}</b> {failed === 1 ? 'error' : 'errors'}
+            <b>{failed}</b> failed
           </span>
         )}
         {done > 0 && (
@@ -192,7 +186,7 @@ export function GraphView() {
             <Icon name="plus" />
             <span className="c-new-l">New agent</span>
           </button>
-          {loaded && (ids.length > 0 || doneCount > 0) && <Summary done={doneCount} />}
+          {loaded && (ids.length > 0 || doneCount > 0) && <Summary />}
         </div>
         <div className="c-stage">
           <div className="c-view">{center}</div>

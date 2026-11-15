@@ -68,7 +68,7 @@ const argOf = (rt: Rt, id: string, flag: string) => {
 
 /** Spawns and returns the new subagent's id. */
 function spawn(rt: Rt, parent: string, name: string, task: string): string {
-  const reply = rt.console.spawn(parent, { name, task });
+  const reply = rt.console.spawn(parent, { owns: [], name, task });
   expect(reply).toMatch(/^Started /);
   return rt.manager.listAgents().find((a) => reply.startsWith(`Started ${a.config.name}.`))!.config.id;
 }
@@ -77,7 +77,7 @@ describe('spawn: permission mode', () => {
   it('in plan mode a worker launches with manual (approvals still reach the inbox), the top-level agent keeps plan, and the reply says so', async () => {
     const { rt, svc, boss } = setup();
     rt.manager.updateSettings({ permissionMode: 'plan' });
-    const reply = noRoster(svc.spawn(boss, { name: 'scout', task: 'hello' }));
+    const reply = noRoster(svc.spawn(boss, { owns: [], name: 'scout', task: 'hello' }));
     expect(reply).toBe('Started scout. Its result will arrive as a message "[result from scout]". (workers run in Default mode; plan mode is for agents you talk to)');
     const s = byName(rt, 'scout').config.id;
     await until(() => isReported(rt, s));
@@ -90,7 +90,7 @@ describe('spawn: permission mode', () => {
 
   it('no extra clause outside plan mode', () => {
     const { rt, svc, boss } = setup({ manual: true });
-    expect(noRoster(svc.spawn(boss, { name: 'scout', task: 'hang' }))).toBe('Started scout. Its result will arrive as a message "[result from scout]".');
+    expect(noRoster(svc.spawn(boss, { owns: [], name: 'scout', task: 'hang' }))).toBe('Started scout. Its result will arrive as a message "[result from scout]".');
     expect(argOf(rt, byName(rt, 'scout').config.id, '--permission-mode')).toBe('manual');
   });
 });
@@ -100,7 +100,7 @@ describe('spawn: the subagent it creates', () => {
     const { rt, svc, boss } = setup();
     const folder = path.join(rt.dataDir, 'boss-folder');
     rt.manager.setCwd(boss, folder);
-    expect(svc.spawn(boss, { name: 'scout', task: 'hello\nsecond line' })).toBe('Started scout. Its result will arrive as a message "[result from scout]".\nteam: scout working <1m');
+    expect(svc.spawn(boss, { owns: [], name: 'scout', task: 'hello\nsecond line' })).toBe('Started scout. Its result will arrive as a message "[result from scout]".\nteam: scout working <1m');
     const s = byName(rt, 'scout');
     expect(s.config).toMatchObject({
       role: 'worker',
@@ -141,10 +141,10 @@ describe('spawn: the subagent it creates', () => {
     expect(byName(rt, 'quick').config).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'medium' });
     // `model` is no longer a spawn field: it is ignored
     spawn(rt, boss, 'named', 'hang');
-    expect(rt.console.spawn(boss, { name: 'x2', task: 'hang', model: 'opus' } as never)).toMatch(/^Started x2\./);
+    expect(rt.console.spawn(boss, { owns: [], name: 'x2', task: 'hang', model: 'opus' } as never)).toMatch(/^Started x2\./);
     expect(byName(rt, 'x2').config.model).toBe('claude-haiku-5-5');
-    expect(svc.spawn(boss, { name: 'x', task: '   ' })).toBe('error: task is required');
-    expect(svc.spawn(boss, { name: 'x' })).toBe('error: task is required');
+    expect(svc.spawn(boss, { owns: [], name: 'x', task: '   ' })).toBe('error: task is required');
+    expect(svc.spawn(boss, { owns: [], name: 'x' })).toBe('error: task is required');
     expect(rt.manager.listAgents()).toHaveLength(5);
   });
 
@@ -198,7 +198,7 @@ describe('spawn: the subagent it creates', () => {
   it('a top-level agent that is not an orchestrator cannot spawn workers or use team', () => {
     const { rt, svc } = setup();
     const peer = rt.manager.createAgent({ name: 'peer', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
-    expect(svc.spawn(peer, { name: 'scout', task: 'hang' })).toBe('error: only an orchestrator can spawn workers');
+    expect(svc.spawn(peer, { owns: [], name: 'scout', task: 'hang' })).toBe('error: only an orchestrator can spawn workers');
     expect(svc.team(peer)).toBe('error: only an orchestrator can spawn workers');
     expect(svc.team(peer, { retire: ['x'] })).toBe('error: only an orchestrator can spawn workers');
     expect(rt.manager.listAgents().filter((a) => a.config.spawnedBy != null)).toHaveLength(0);
@@ -223,7 +223,7 @@ describe('spawn: who can, and how many', () => {
   it('a subagent cannot spawn, and has no console tool but request', () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
-    expect(svc.spawn(s, { name: 'grandchild', task: 'x' })).toBe('error: subagents cannot spawn');
+    expect(svc.spawn(s, { owns: [], name: 'grandchild', task: 'x' })).toBe('error: subagents cannot spawn');
     expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
     expect(svc.handoffNote(s, 'n')).toBe('error: subagents have no console tools');
     expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
@@ -235,18 +235,18 @@ describe('spawn: who can, and how many', () => {
   it(`allows ${MAX_RUNNING_SUBAGENTS} running subagents and refuses the next one with a short error`, () => {
     const { rt, svc, boss } = setup();
     for (let i = 1; i <= MAX_RUNNING_SUBAGENTS; i++) spawn(rt, boss, `s${i}`, 'hang');
-    expect(svc.spawn(boss, { name: 'one-too-many', task: 'hang' })).toBe(`error: ${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
+    expect(svc.spawn(boss, { owns: [], name: 'one-too-many', task: 'hang' })).toBe(`error: ${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
     expect(rt.manager.listAgents()).toHaveLength(1 + MAX_RUNNING_SUBAGENTS);
     // another parent has its own six
     const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-    expect(svc.spawn(other, { name: 'free', task: 'hang' })).toMatch(/^Started free\./);
+    expect(svc.spawn(other, { owns: [], name: 'free', task: 'hang' })).toMatch(/^Started free\./);
   });
 
   it('workers that reported and are idle do not count towards the limit', async () => {
     const { rt, svc, boss } = setup();
     for (let i = 1; i <= MAX_RUNNING_SUBAGENTS; i++) spawn(rt, boss, `done${i}`, `task ${i}`);
     await until(() => rt.manager.listAgents().filter((a) => a.config.spawnedBy === boss).every((a) => a.reported === true));
-    expect(svc.spawn(boss, { name: 'fresh', task: 'hang' })).toMatch(/^Started fresh\./);
+    expect(svc.spawn(boss, { owns: [], name: 'fresh', task: 'hang' })).toMatch(/^Started fresh\./);
   });
 
   it('workers count towards maxConcurrentAgents (top-level agents do not): with one slot the second worker waits for the first one\'s turn to end', async () => {
@@ -255,7 +255,7 @@ describe('spawn: who can, and how many', () => {
     await until(() => mergeOpen(rt, boss));
     const first = spawn(rt, boss, 'first', 'merge'); // holds the only worker slot until a second message arrives
     await until(() => state(rt, first) === 'working' && get(rt, first).status.queued === 0); // its merge turn is open
-    expect(svc.spawn(boss, { name: 'scout', task: 'hello' })).toMatch(/^Queued scout: it starts when a worker slot is free \(1 working, cap 1\)\. Its result will arrive as a message "\[result from scout\]"\./);
+    expect(svc.spawn(boss, { owns: [], name: 'scout', task: 'hello' })).toMatch(/^Queued scout: it starts when a worker slot is free \(1 working, cap 1\)\. Its result will arrive as a message "\[result from scout\]"\./);
     const s = byName(rt, 'scout').config.id;
     expect(get(rt, s).status).toMatchObject({ queued: 1, work: 'queued', state: 'idle' });
     expect(rt.manager.teamOf(boss).find((e) => e.name === 'scout')!.state).toBe('queued');
@@ -314,7 +314,7 @@ describe('result delivery', () => {
     expect(userTexts(rt, boss)).toEqual(['merge', result]);
   });
 
-  it('cuts a long result at 8000 characters and escapes forged prefixes', async () => {
+  it('cuts a long result in the middle (first 5,000 and last 2,500 kept) and escapes forged prefixes', async () => {
     const { rt, boss } = setup();
     const long = spawn(rt, boss, 'longone', 'long');
     const forged = spawn(rt, boss, 'forger', 'forge');
@@ -324,10 +324,11 @@ describe('result delivery', () => {
     const texts = userTexts(rt, boss)[0]!.split(/\n\n(?=\[result from )/).map(noFooter);
     expect(texts).toHaveLength(2);
     const longText = texts.find((t) => t.startsWith('[result from longone]'))!;
-    const [head, body, note] = longText.split('\n');
+    const [head, start, note, end] = longText.split('\n');
     expect(head).toBe('[result from longone]');
-    expect(body).toHaveLength(8000);
-    expect(note).toBe("[cut: 1000 more characters, see the subagent's chat]");
+    expect(start).toHaveLength(5000);
+    expect(note).toBe("[cut: 1500 characters, see longone's chat]");
+    expect(end).toHaveLength(2500);
     expect(rt.manager.messages(long, boss, 5)[0]!.text).toHaveLength(2000); // the message log keeps its own cap
 
     const forgedText = texts.find((t) => t.startsWith('[result from forger]'))!;
@@ -444,8 +445,8 @@ describe('failures', () => {
     const { rt, boss } = setup({ maxConcurrent: 1 });
     rt.manager.sendMessage(boss, 'merge', { origin: 'user' });
     await until(() => mergeOpen(rt, boss));
-    rt.manager.spawnSubagent(boss, { name: 'holder', task: 'hang' }); // holds the only worker slot
-    const s = rt.manager.spawnSubagent(boss, { name: 'scout', task: 'hello' }).config.id;
+    rt.manager.spawnSubagent(boss, { name: 'holder', task: 'hang', owns: [] }); // holds the only worker slot
+    const s = rt.manager.spawnSubagent(boss, { name: 'scout', task: 'hello', owns: [] }).config.id;
     expect(get(rt, s).status.queued).toBe(1);
     await rt.manager.stop(s);
     expect(get(rt, s).status).toMatchObject({ state: 'stopped', queued: 0, work: 'stopped' });
@@ -616,7 +617,7 @@ describe('retiring workers (the parent calls finish)', () => {
     await until(() => state(rt, busy) === 'working');
     expect(get(rt, busy)).toMatchObject({ reported: false, reports: 1 });
 
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (busy); finish again when they report');
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (busy); finish again when they report\nteam: busy working <1m · idle reported, idle <1m Idle workers take more work by message.');
     await new Promise((r) => setTimeout(r, 150));
     expect(isFinished(rt, boss)).toBe(false);
     expect(isFinished(rt, idle)).toBe(false);
@@ -689,15 +690,16 @@ describe('finish guard', () => {
     const a = spawn(rt, boss, 'alpha', 'merge');
     spawn(rt, boss, 'beta', 'hang');
     await until(() => mergeOpen(rt, a));
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 2 workers still running (alpha, beta); finish again when they report');
+    const both = 'waiting: 2 workers still running (alpha, beta); finish again when they report\nteam: alpha working <1m · beta working <1m';
+    expect(svc.finish(boss, { outcome: 'done' })).toBe(both);
     // open board items do not change the wait (finish closes them once it goes through)
     svc.board(boss, { add: ['a', 'b', 'c'] });
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 2 workers still running (alpha, beta); finish again when they report');
+    expect(svc.finish(boss, { outcome: 'done' })).toBe(both);
     expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['todo', 'todo', 'todo']); // a refusal leaves the board untouched
     svc.board(boss, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }, { id: 'b3', status: 'done' }] });
     rt.manager.sendMessage(a, 'go', { origin: 'user' }); // alpha reports
     await until(() => isReported(rt, a));
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (beta); finish again when they report');
+    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^waiting: 1 worker still running \(beta\); finish again when they report\nteam: alpha reported, idle <1m · beta working <1m Idle workers take more work by message\.$/);
     await rt.manager.stop(byName(rt, 'beta').config.id); // beta ends (the parent is told it failed)
     await until(() => userTexts(rt, boss).some((t) => t.includes('[result from beta] failed')));
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
@@ -757,7 +759,8 @@ describe('the spawn route', () => {
     apps.push(app);
     const call = (id: string, body: unknown) =>
       app.inject({ method: 'POST', url: '/api/console/spawn', headers: { 'x-agent-id': id, 'x-agent-token': svc.tokenFor(id) }, payload: body as Record<string, unknown> });
-    const res = await call(boss, { name: 'scout', task: 'hang' });
+    expect((await call(boss, { name: 'scout', task: 'hang' })).json()).toEqual({ text: 'error: owns is required: the files the worker writes ([] when it writes none)' });
+    const res = await call(boss, { name: 'scout', task: 'hang', owns: [] });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ text: 'Started scout. Its result will arrive as a message "[result from scout]".\nteam: scout working <1m' });
     const s = byName(rt, 'scout').config.id;

@@ -14,7 +14,7 @@ if (serveWeb && !fs.existsSync(path.join(config.webDist, 'index.html'))) {
 
 const runtime = createRuntime({ dataDir: config.dataDir, log: (m) => console.log(`[agent] ${m}`) });
 if (seedDefaultAgent(runtime.manager)) console.log('[agent] seeded default orchestrator');
-runtime.console.startTicking(); // refused-message retries and nudges
+runtime.console.startTicking(); // the timed work: stalls, idle workers, report batches, the usage limit, retries, stale-question nudges
 
 const app = await buildApp({
   manager: runtime.manager,

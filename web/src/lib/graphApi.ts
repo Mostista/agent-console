@@ -1,5 +1,5 @@
 /**
- * The graph's server calls (phase 4): save a dragged position, "Tidy up", and the messages two agents exchanged.
+ * The graph's server calls: save a dragged position, "Tidy up", and the messages two agents exchanged.
  * Same secret handling as api.ts: the per-run UI secret is fetched once from /api/session and sent as x-console-secret;
  * it is fetched again when the server restarted and rejects it.
  */

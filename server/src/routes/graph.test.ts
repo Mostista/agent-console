@@ -19,8 +19,9 @@ async function setup() {
   apps.push(app);
   const m = rt.manager;
   const boss = m.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-  const w1 = m.createAgent({ name: 'scraper', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' }).config.id;
-  const w2 = m.createAgent({ name: 'tester', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' }).config.id;
+  // Top-level agents beside the orchestrator (one the user made under an orchestrator would be its worker, without these tools).
+  const w1 = m.createAgent({ name: 'scraper', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+  const w2 = m.createAgent({ name: 'tester', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
   return { rt, app, boss, w1, w2 };
 }
 
@@ -199,10 +200,6 @@ describe('what finishing does to the agent', () => {
     expect(rt.manager.sendMessage(w1, 'queued-for-w1-behind-the-turn', { origin: 'user' }).queued).toBe(false);
     expect(rt.manager.getAgent(w1).status.queued).toBe(2); // written to the process, not taken up yet
     const requestId = rt.console.request(boss, { title: 'Pick one', kind: 'question' }).split(' ')[1]!;
-    const reqOfW1 = rt.console.request(w1, { title: 'Open from w1', kind: 'question' });
-    expect(reqOfW1).toMatch(/sent to boss/); // routed to the orchestrator, not the inbox
-    // an inbox item of w1 itself (it has no orchestrator after this): use the free agent's request instead
-    rt.manager.updateAgent(w1, { reportsTo: null });
     const w1Request = rt.console.request(w1, { title: 'For the user', kind: 'question' }).split(' ')[1]!;
     expect(rt.store.getInboxItem(w1Request)!.status).toBe('pending');
 
@@ -358,9 +355,8 @@ describe('timeline', () => {
     rt.console.board(w1, { add: ['Draft intro', 'Write body', 'Edit'] });
     rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
     rt.console.message(w1, { to: 'boss', text: 'hey' });
-    rt.console.request(w1, { title: 'Which site first?', kind: 'question' }); // routed to boss
+    rt.console.request(w1, { title: 'Which site first?', kind: 'question' });
     rt.console.handoffNote(w1, 'notes');
-    rt.manager.updateAgent(w1, { reportsTo: null });
     rt.console.request(w1, { title: 'Need a decision', kind: 'approval' });
     await app.inject({ method: 'POST', url: `/api/agents/${w1}/finish` });
     await app.inject({ method: 'POST', url: `/api/agents/${w1}/revive` });
@@ -372,8 +368,8 @@ describe('timeline', () => {
     const byKind = (k: string) => events.filter((e) => e.kind === k);
     expect(byKind('milestone')[0]!.text).toBe('Reached milestone 2 of 3: Write body');
     expect(byKind('message_sent')[0]).toMatchObject({ text: 'Messaged boss', otherAgentId: boss });
-    expect(byKind('request').map((e) => e.text)).toEqual(['Asked you: Need a decision', 'Asked boss: Which site first?']);
-    expect(byKind('request')[1]!.otherAgentId).toBe(boss);
+    expect(byKind('request').map((e) => e.text)).toEqual(['Asked you: Need a decision', 'Asked you: Which site first?']);
+    expect(byKind('request')[1]!.otherAgentId).toBeUndefined();
     expect(byKind('finished')[0]!.text).toBe('Marked as finished');
     for (const e of events) {
       expect(e.agentId).toBe(w1);
@@ -397,6 +393,25 @@ describe('timeline', () => {
     const live = rt.messages.filter((m): m is Extract<ServerMessage, { type: 'timeline.appended' }> => m.type === 'timeline.appended' && m.event.agentId === w1);
     expect(live.map((m) => m.event.kind)).toEqual(['started', 'milestone']);
     expect(live[1]!.event.text).toBe('Reached milestone 1 of 3: a');
+  });
+
+  it('GET /api/timeline: every agent, newest first, with the same limit rules', async () => {
+    const { rt, app, boss, w1, w2 } = await setup();
+    await idle(rt, w1);
+    rt.console.board(w1, { add: ['a'] });
+    rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }] });
+    expect(rt.console.message(w2, { to: 'boss', text: 'hey' })).toBe('ok');
+    await until(() => stateOf(rt, boss) === 'waiting');
+    const res = await app.inject({ method: 'GET', url: '/api/timeline' });
+    expect(res.statusCode).toBe(200);
+    const { events } = res.json() as { events: TimelineEvent[] };
+    expect(new Set(events.map((e) => e.agentId))).toEqual(new Set([boss, w1, w2]));
+    const at = events.map((e) => Date.parse(e.at));
+    expect([...at].sort((x, y) => y - x)).toEqual(at); // newest first
+    expect(events).toEqual(rt.store.listTeamTimeline(500));
+    expect(events.find((e) => e.agentId === w2 && e.kind === 'message_sent')).toMatchObject({ text: 'Messaged boss', otherAgentId: boss });
+    expect(((await app.inject({ method: 'GET', url: '/api/timeline?limit=2' })).json() as { events: TimelineEvent[] }).events).toEqual(events.slice(0, 2));
+    for (const limit of ['0', '501', 'x']) expect((await app.inject({ method: 'GET', url: `/api/timeline?limit=${limit}` })).statusCode).toBe(400);
   });
 
   it('a new milestone list is not a "reached" event, and a repeated done is not recorded twice', async () => {

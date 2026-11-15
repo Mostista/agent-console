@@ -70,6 +70,8 @@ export interface PendingUser {
   sentAt: number;
   /** The server (or a busy agent) will deliver it later. */
   queued: boolean;
+  /** Why the server holds it ("held until you resume"); null or missing when it is only queued. */
+  held?: string | null;
   /** Set when the POST failed. */
   failed: string | null;
 }
@@ -212,7 +214,7 @@ export function addPending(state: TranscriptState, p: PendingUser): TranscriptSt
   return { ...state, pending: [...state.pending, p] };
 }
 
-export function updatePending(state: TranscriptState, localId: string, patch: Partial<Pick<PendingUser, 'queued' | 'failed'>>): TranscriptState {
+export function updatePending(state: TranscriptState, localId: string, patch: Partial<Pick<PendingUser, 'queued' | 'held' | 'failed'>>): TranscriptState {
   return { ...state, pending: state.pending.map((p) => (p.localId === localId ? { ...p, ...patch } : p)) };
 }
 

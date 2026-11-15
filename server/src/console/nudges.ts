@@ -5,10 +5,9 @@ import { clip } from '../text.js';
 import type { GuardReason } from './guard.js';
 
 /**
- * Pure pieces of the self-driving loop: the wording of guard refusals and when they lift, the
- * queue of refused messages the console delivers itself once the guard lifts, and the `[console]` nudges that wake a parked
- * orchestrator (a worker that reported nothing, a question the user never answered). Nothing here touches
- * the store, the manager or a process: the service drives it with its clock.
+ * Pure pieces of the self-driving loop: the wording of guard refusals, and the `[console]` nudges that wake a parked orchestrator
+ * (a worker that reported nothing, a question the user never answered). Nothing here touches the store, the manager or a process:
+ * the service drives it with its clock.
  */
 
 /** At most one nudge per cause (and subject) in this long. */
@@ -23,21 +22,21 @@ export interface Nudge {
   /** The agent it is written to. */
   to: string;
   text: string;
-  /** Never repeated for the same key, however long the cause lasts. */
-  once?: boolean;
+  /** The stale-question nudge: the inbox item it is about (it is sent once per item, recorded in the store). */
+  itemId?: string;
 }
 
-/** Remembers what went out, so a lasting cause is mentioned once per NUDGE_EVERY_MS (or once ever). */
+/** Remembers what went out, so a lasting cause is mentioned once per NUDGE_EVERY_MS. */
 export class NudgeLog {
   private readonly sent = new Map<string, number>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** True, and records it, when nothing with this key went out in the last NUDGE_EVERY_MS (or ever, for `once`). */
-  allow(key: string, once = false): boolean {
+  /** True, and records it, when nothing with this key went out in the last NUDGE_EVERY_MS. */
+  allow(key: string): boolean {
     const t = this.now();
     const last = this.sent.get(key);
-    if (last !== undefined && (once || t - last < NUDGE_EVERY_MS)) return false;
+    if (last !== undefined && t - last < NUDGE_EVERY_MS) return false;
     this.sent.set(key, t);
     return true;
   }
@@ -55,8 +54,9 @@ export function noReportNudge(worker: { id: string; name: string; parentId: stri
 }
 
 /**
- * "decide it yourself and continue unless it is irreversible": one nudge, once, per open question or approval (the `request`
- * tool or a chat-made card) that has waited STALE_REQUEST_MS for the user. `items` are the pending, non-blocking ones.
+ * "decide it yourself and continue unless it is irreversible": one nudge per open question or approval (the `request` tool or a
+ * chat-made card) that has waited STALE_REQUEST_MS for the user. `items` are the pending ones whose nudge has not gone out yet (the
+ * service records each one it sends, so it goes out once per item, restart or not).
  */
 export function staleRequestNudges(items: readonly InboxItem[], now: number): Nudge[] {
   const out: Nudge[] = [];
@@ -68,7 +68,7 @@ export function staleRequestNudges(items: readonly InboxItem[], now: number): Nu
     out.push({
       key: `stale|${item.id}`,
       to: item.agentId,
-      once: true,
+      itemId: item.id,
       text: `[console] your ${what} "${clip(oneLine(item.title), 80)}" has had no answer for ${Math.floor(age / 60_000)} min. Decide it yourself and continue unless it is irreversible; an answer still arrives as a [console] line if it comes.`,
     });
   }
@@ -76,14 +76,15 @@ export function staleRequestNudges(items: readonly InboxItem[], now: number): Nu
 }
 
 /** The line an orchestrator gets when its turn ends with the whole team idle and nothing open */
-export const IDLE_TEAM_TEXT = '[console] all workers have reported and nothing is open: retire the workers you no longer need and finish, or give them more work.';
+export const IDLE_TEAM_TEXT = '[console] all workers have reported and nothing is open: check the result and finish, or give a worker more work with message.';
 
 /**
- * The idle-team nudge for an orchestrator whose turn just ended: it has workers, none of them is working, and `openItems` (board items
- * todo, doing or blocked) is zero. Null otherwise. The caller adds the guards that need the store (questions, finished, pending finish).
+ * The idle-team nudge for an orchestrator whose turn just ended: it has workers, at least one of them has had a task (members the user
+ * made that never got one do not count), none of them is working, and `openItems` (board items todo, doing or blocked) is zero. Null
+ * otherwise. The caller adds the guards that need the store (questions, finished, pending finish).
  */
 export function idleTeamNudge(agentId: string, team: readonly TeamEntry[], openItems: number): Nudge | null {
-  if (team.length === 0 || openItems > 0 || team.some((e) => RUNNING_TEAM_STATES.has(e.state))) return null;
+  if (openItems > 0 || !team.some((e) => e.state !== 'idle') || team.some((e) => RUNNING_TEAM_STATES.has(e.state))) return null;
   return { key: `idleteam|${agentId}`, to: agentId, text: IDLE_TEAM_TEXT };
 }
 
@@ -93,15 +94,14 @@ export function formatClock(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-/** What the sender reads when a guard refuses its message: the reason, when it lifts, and that the console delivers the message then. */
-export function refusalReply(reason: GuardReason, recipientName: string, liftsAt: number, replaced: boolean): string {
+/**
+ * What the sender reads when a guard refuses its message: why, and when it may send it again. Nothing is kept: the message is
+ * dropped, and whether it still matters later is the sender's call.
+ */
+export function refusalReply(reason: GuardReason, recipientName: string, liftsAt: number): string {
   const to = oneLine(recipientName);
-  const at = formatClock(liftsAt);
-  const then = `The console will deliver this message after ${at}; do not resend it, carry on with your work.`;
-  const tail = replaced ? ` (It replaces your earlier waiting message to ${to}.)` : '';
-  if (reason === 'loop') return `blocked: you and ${to} have been going back and forth (3 round trips). ${then.replace(`after ${at}`, `after ${at}, or sooner if the user writes to either of you`)}${tail}`;
-  if (reason === 'inbound') return `rate limited: ${to} has too many incoming messages right now. ${then}${tail}`;
-  return `rate limited: you sent 6 messages to ${to} in 5 minutes. ${then}${tail}`;
+  const why = reason === 'loop' ? `you and ${to} have been going back and forth (3 round trips)` : `you sent 6 messages to ${to} in 5 minutes`;
+  return `refused: ${why}. Send it again after ${formatClock(liftsAt)} if it still matters.`;
 }
 
 /** The quiet inbox note the user sees for a refusal (title and detail). */
@@ -112,62 +112,13 @@ export function refusalNote(reason: GuardReason, senderName: string, recipientNa
   if (reason === 'loop') {
     return {
       title: `${s} and ${r} were going back and forth`,
-      detail: `${s} and ${r} exchanged 3 round trips without you saying anything. Their messages are blocked until ${at}, or until you write to either of them; the last one is delivered then.`,
-    };
-  }
-  if (reason === 'inbound') {
-    return {
-      title: `${r} was receiving too many messages`,
-      detail: `${r} got 10 messages from other agents in 5 minutes (the last one from ${s}), which can mean a ring of agents answering each other. Further messages to ${r} are refused until ${at}; the last one is delivered then.`,
+      detail: `${s} and ${r} exchanged 3 round trips without you saying anything. Their messages are refused until ${at}, or until you write to either of them.`,
     };
   }
   return {
     title: `Messages from ${s} to ${r} were rate limited`,
-    detail: `${s} tried to send more than 6 messages to ${r} in 5 minutes. It was told to wait until ${at}; the console delivers the last one then.`,
+    detail: `${s} tried to send more than 6 messages to ${r} in 5 minutes. Further messages are refused until ${at}.`,
   };
-}
-
-/** "[console] your message to X was delivered now": the sender hears its refused message went through. */
-export function deliveredNowNote(recipientName: string, text: string): string {
-  return `[console] your message to ${oneLine(recipientName)} was delivered now ("${clip(oneLine(text), 60)}").`;
-}
-
-/** A message a guard refused, kept for one retry when the guard lifts. */
-export interface RefusedMessage {
-  from: string;
-  to: string;
-  text: string;
-  reason: GuardReason;
-  liftsAt: number;
-}
-
-/** One waiting message per sender and recipient; a newer one replaces it. */
-export class RetryQueue {
-  private readonly items = new Map<string, RefusedMessage>();
-
-  /** Queues the message. True when it replaced one already waiting for the same recipient. */
-  put(m: RefusedMessage): boolean {
-    const key = `${m.from}>${m.to}`;
-    const replaced = this.items.has(key);
-    this.items.set(key, m);
-    return replaced;
-  }
-
-  /** Removes and returns the messages whose guard has lifted: by time, or because `lifted` says so (the user wrote to a blocked pair). */
-  takeDue(now: number, lifted: (m: RefusedMessage) => boolean = () => false): RefusedMessage[] {
-    const due: RefusedMessage[] = [];
-    for (const [key, m] of this.items) {
-      if (m.liftsAt <= now || lifted(m)) {
-        this.items.delete(key);
-        due.push(m);
-      }
-    }
-    return due;
-  }
-
-  get size(): number {
-    return this.items.size;
-  }
 }
 
 /** What the console writes to a top-level agent with no workers that ended a working turn without calling finish */

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HELPER = path.resolve(here, '..', '..', 'hooks', 'console-check.mjs');
-const GOOD_APP = path.resolve(here, '..', '..', '..', 'evals', 'subagents', 'fixtures', 'team-shared-good');
+const GOOD_APP = path.resolve(here, '..', '..', 'test', 'fixtures', 'page-check');
 
 interface Summary {
   ok: boolean;
@@ -41,7 +41,7 @@ describe('server/hooks/console-check.mjs', () => {
     expect(text).toContain('process.env.CONSOLE_CHECK_REPO');
   });
 
-  it('runs the finished app (evals fixture team-shared-good) in a headless browser: no errors, exit 0', () => {
+  it('runs the finished app (fixture page-check) in a headless browser: no errors, exit 0', () => {
     const { code, summary } = run(GOOD_APP);
     expect(summary).toMatchObject({ ok: true, mode: 'playwright', title: 'Shared notes', consoleErrors: [], pageErrors: [] });
     expect(code).toBe(0);

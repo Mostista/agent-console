@@ -6,7 +6,7 @@ import { IDLE_TEAM_TEXT, NUDGE_EVERY_MS, STALE_REQUEST_MS, formatClock } from '.
 
 /**
  * The self-driving loop end to end, on the fake CLI with a fake clock shared by the manager and the
- * console service: team-scoped guards, refusals that say when they lift, the one retry, and the nudges (a silent worker is
+ * console service: team-scoped guards, refusals that say when they lift (nothing is kept to be sent later), and the nudges (a silent worker is
  * the stall watchdog's business: agent/stall.test.ts).
  */
 
@@ -44,7 +44,7 @@ describe('team-scoped guards', () => {
   it('a parent briefs 6 workers and exchanges 10 messages with each inside a minute, nothing refused', async () => {
     const { rt, svc, orch, advance } = team();
     const names = Array.from({ length: MAX_RUNNING_SUBAGENTS }, (_, i) => `w${i}`);
-    for (const n of names) expect(svc.spawn(orch, { name: n, task: 'hello' })).toMatch(/^Started /);
+    for (const n of names) expect(svc.spawn(orch, { owns: [], name: n, task: 'hello' })).toMatch(/^Started /);
     await until(() => names.every((n) => byName(rt, n).reported === true));
     for (let i = 0; i < 10; i++) {
       for (const n of names) expect(svc.message(orch, { to: n, text: `follow-up ${i}` })).toBe('ok');
@@ -69,9 +69,9 @@ describe('team-scoped guards', () => {
       expect(svc.message(free, { to: 'judge', text: 'q' })).toBe('ok');
       expect(svc.message(rev, { to: 'loner', text: 'a' })).toBe('ok');
     }
-    expect(svc.message(free, { to: 'judge', text: 'again' })).toMatch(/^blocked: /);
+    expect(svc.message(free, { to: 'judge', text: 'again' })).toMatch(/^refused: /);
     advance(LOOP_BLOCK_MS - 1);
-    expect(svc.message(free, { to: 'judge', text: 'again' })).toMatch(/^blocked: /);
+    expect(svc.message(free, { to: 'judge', text: 'again' })).toMatch(/^refused: /);
     advance(1);
     expect(svc.message(free, { to: 'judge', text: 'fresh' })).toBe('ok');
   });
@@ -90,102 +90,56 @@ describe('team-scoped guards', () => {
   });
 });
 
-describe('a refused message is retried once when the guard lifts', () => {
-  it('rate limited: delivered on the tick after the window, and the sender is told', async () => {
+describe('a refused message is dropped: the sender decides whether to send it again', () => {
+  it('rate limited: never delivered later by the console; the sender may send it again after the time it was given', async () => {
     const { rt, svc, free, rev, advance } = team();
     for (let i = 0; i < 6; i++) svc.message(free, { to: 'judge', text: `n${i}` });
-    expect(svc.message(free, { to: 'judge', text: 'one more thing' })).toMatch(/^rate limited/);
-    svc.tick();
+    expect(svc.message(free, { to: 'judge', text: 'one more thing' })).toMatch(/^refused: you sent 6 messages to judge in 5 minutes\. Send it again after \d\d:\d\d if it still matters\.$/);
     await until(() => userTexts(rt, rev).length === 6); // the six deliveries take longer than a pause under load
-    await pause();
-    expect(userTexts(rt, rev)).toHaveLength(6); // not yet
-    advance(GUARD_WINDOW_MS - 1);
-    svc.tick();
-    await pause();
-    expect(userTexts(rt, rev)).toHaveLength(6);
-    advance(1);
-    svc.tick();
-    await until(() => userTexts(rt, rev).length === 7);
-    expect(userTexts(rt, rev)[6]).toBe('[message from loner] one more thing');
-    await until(() => consoleLines(rt, free).length === 1);
-    expect(consoleLines(rt, free)[0]).toBe('[console] your message to judge was delivered now ("one more thing").');
-    // once: a later tick delivers nothing more
     advance(GUARD_WINDOW_MS);
     svc.tick();
     await pause();
-    expect(userTexts(rt, rev)).toHaveLength(7);
-    expect(rt.manager.timeline(free, 50).some((e) => e.kind === 'message_sent')).toBe(true);
+    expect(userTexts(rt, rev)).toHaveLength(6); // nothing was kept for later
+    expect(consoleLines(rt, free)).toEqual([]); // and nobody is told about a delivery
+    expect(svc.message(free, { to: 'judge', text: 'one more thing' })).toBe('ok');
+    await until(() => userTexts(rt, rev).length === 7);
+    expect(userTexts(rt, rev)[6]).toBe('[message from loner] one more thing');
   });
 
-  it('loop blocked: delivered as soon as the user writes to either agent, without waiting for a tick', async () => {
+  it('loop blocked: the user writing to either agent lifts the block, and the refused message stays dropped', async () => {
     const { rt, svc, free, rev } = team();
     for (let i = 0; i < 3; i++) {
       svc.message(free, { to: 'judge', text: 'q' });
       svc.message(rev, { to: 'loner', text: 'a' });
     }
-    expect(svc.message(free, { to: 'judge', text: 'last word' })).toMatch(/^blocked: /);
+    expect(svc.message(free, { to: 'judge', text: 'last word' })).toMatch(/^refused: you and judge have been going back and forth/);
     svc.noteUserMessage(rev); // the user wrote to the reviewer in chat
-    await until(() => userTexts(rt, rev).length === 4);
-    expect(userTexts(rt, rev)[3]).toBe('[message from loner] last word');
-    await until(() => consoleLines(rt, free).length === 1);
-  });
-
-  it('a newer refused message to the same recipient replaces the waiting one', async () => {
-    const { rt, svc, free, rev, advance } = team();
-    for (let i = 0; i < 6; i++) svc.message(free, { to: 'judge', text: `n${i}` });
-    expect(svc.message(free, { to: 'judge', text: 'first draft' })).not.toMatch(/replaces/);
-    expect(svc.message(free, { to: 'judge', text: 'second draft' })).toMatch(/replaces your earlier waiting message to judge/);
-    advance(GUARD_WINDOW_MS);
-    svc.tick();
-    await until(() => userTexts(rt, rev).length === 7);
-    expect(userTexts(rt, rev)[6]).toBe('[message from loner] second draft');
-  });
-
-  it('refused again at the retry: the sender is told and the message is dropped', async () => {
-    const { rt, svc, orch, free, rev, advance } = team();
-    // the reviewer is flooded by peers: the free worker's message waits for the inbound cap
-    const peers = Array.from({ length: 5 }, (_, i) => rt.manager.createAgent({ name: `peer${i}`, role: 'reviewer' }).config.id);
-    const flood = () => {
-      for (let i = 0; i < 10; i++) expect(svc.message(peers[i % peers.length]!, { to: 'judge', text: `p${i}` })).toBe('ok');
-    };
-    flood();
-    expect(svc.message(free, { to: 'judge', text: 'me too' })).toMatch(/^rate limited: judge has too many incoming/);
-    advance(GUARD_WINDOW_MS);
-    flood(); // full again right when the retry is due
-    svc.tick();
-    await until(() => consoleLines(rt, free).length === 1);
-    expect(consoleLines(rt, free)[0]).toMatch(/^\[console\] your waiting message to judge was not delivered: still rate limited\. Send it again after \d\d:\d\d if it still matters\.$/);
-    expect(userTexts(rt, rev).some((t) => t.includes('me too'))).toBe(false);
-    advance(GUARD_WINDOW_MS);
-    svc.tick();
+    await until(() => userTexts(rt, rev).length === 3);
     await pause();
-    expect(userTexts(rt, rev).some((t) => t.includes('me too'))).toBe(false); // dropped, not retried twice
-    void orch;
+    expect(userTexts(rt, rev).some((t) => t.includes('last word'))).toBe(false);
+    expect(svc.message(free, { to: 'judge', text: 'last word' })).toBe('ok');
   });
 
-  it('the recipient finished meanwhile: the sender is told', async () => {
-    const { rt, svc, free, rev, advance } = team();
-    for (let i = 0; i < 6; i++) svc.message(free, { to: 'judge', text: `n${i}` });
-    svc.message(free, { to: 'judge', text: 'late' });
-    expect(svc.finish(rev, { outcome: 'done' })).toMatch(/you are finished/);
-    await until(() => rt.manager.getAgent(rev).finished != null);
-    advance(GUARD_WINDOW_MS);
-    svc.tick();
-    await until(() => consoleLines(rt, free).length === 1);
-    expect(consoleLines(rt, free)[0]).toBe('[console] your waiting message to judge was not delivered: it has finished.');
+  it('there is no cap on incoming messages: a reviewer that hears from many peers at once still gets every one', async () => {
+    const { rt, svc, free, rev } = team();
+    const peers = Array.from({ length: 5 }, (_, i) => rt.manager.createAgent({ name: `peer${i}`, role: 'reviewer' }).config.id);
+    for (let i = 0; i < 10; i++) expect(svc.message(peers[i % peers.length]!, { to: 'judge', text: `p${i}` })).toBe('ok');
+    expect(svc.message(free, { to: 'judge', text: 'me too' })).toBe('ok');
+    await until(() => userTexts(rt, rev).some((t) => t === '[message from loner] me too'));
+    expect(svc.list().filter((i) => i.kind === 'system')).toEqual([]);
   });
 });
 
 describe('nudges wake a parked orchestrator', () => {
   it('a worker that ended its turn without a report: the parent is told what to do, right after the empty result', async () => {
     const { rt, svc, orch } = team();
-    svc.spawn(orch, { name: 'mute', task: 'hookstop' }); // a turn that ends with no text at all
+    svc.spawn(orch, { owns: [], name: 'mute', task: 'hookstop' }); // a turn that ends with no text at all
     await until(() => consoleLines(rt, orch).length === 1);
     const texts = userTexts(rt, orch);
     expect(texts[0]).toMatch(/^\[result from mute\]\n\(no output\)\n/);
     expect(texts[1]).toBe('[console] mute ended its turn without a report. Send it a follow-up asking what it did and what is left, or check its chat.');
     // a worker that reports properly earns no nudge
-    svc.spawn(orch, { name: 'talker', task: 'hello' });
+    svc.spawn(orch, { owns: [], name: 'talker', task: 'hello' });
     await until(() => byName(rt, 'talker').reported === true);
     await pause();
     expect(consoleLines(rt, orch)).toHaveLength(1);

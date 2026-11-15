@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_MAX_CONCURRENT, type ServerMessage } from '@console/shared';
 import { FINISH_NUDGE } from '../console/nudges.js';
 import { makeRuntime, statesOf, until, FAKE_CLAUDE, type TestRuntime } from '../../test/helpers.js';
+import { config } from '../config.js';
 import { createRuntime, seedDefaultAgent } from '../runtime.js';
 import { ERROR_RETRY_MS, RESTART_GRACE_MS } from './manager.js';
 
@@ -136,11 +137,30 @@ describe('AgentManager', () => {
     expect(leanLaunch?.cwd).toBe(rt.manager.getSettings().workspaceDir);
 
     const offLaunch = rt.manager.inspect(off.id).launch;
-    // off mode: no read guard; the PostToolUse hook that ends the turn after an accepted finish, and the long-command hook
+    // off mode: no read guard; the PostToolUse hook that ends the turn after an accepted finish, the long-command hook and the write guard
     const offSettings = JSON.parse(fs.readFileSync(offLaunch!.args[offLaunch!.args.indexOf('--settings') + 1]!, 'utf8')) as { hooks: Record<string, Array<{ matcher: string }>> };
     expect(Object.keys(offSettings.hooks)).toEqual(['PostToolUse', 'PreToolUse']);
-    expect(offSettings.hooks.PreToolUse!.map((e) => e.matcher)).toEqual(['Bash']);
+    expect(offSettings.hooks.PreToolUse!.map((e) => e.matcher)).toEqual(['Bash', 'Bash']);
     expect(offLaunch?.env.FILTER_LOG_DIR).toBeUndefined();
+  });
+
+  it('C10: every agent, lean or off, has the write-guard hook on Bash in its settings file', async () => {
+    const rt = setup();
+    const lean = rt.manager.createAgent({ name: 'lean', mode: 'lean' }).config;
+    const off = rt.manager.createAgent({ name: 'off', mode: 'off' }).config;
+    const lead = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', mode: 'off' }).config;
+    for (const id of [lean.id, off.id, lead.id]) rt.manager.sendMessage(id, 'x', { origin: 'user' });
+    await until(() => [lean.id, off.id, lead.id].every((id) => stateOf(rt, id) === 'waiting'));
+    const script = path.join(path.dirname(config.readGuardHook), 'write-guard-hook.mjs').split('\\').join('/');
+    expect(fs.existsSync(script)).toBe(true);
+    for (const id of [lean.id, off.id, lead.id]) {
+      const settings = JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', id, 'settings.json'), 'utf8')) as { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> } };
+      const guard = settings.hooks.PreToolUse.filter((e) => e.hooks.some((h) => h.command === `node "${script}"`));
+      expect(guard.map((e) => e.matcher)).toEqual(['Bash']);
+    }
+    // the hook words its refusal by role: CONSOLE_ROLE is set for the orchestrator only
+    expect(rt.manager.inspect(lead.id).launch!.env.CONSOLE_ROLE).toBe('orchestrator');
+    expect(rt.manager.inspect(off.id).launch!.env.CONSOLE_ROLE).toBeUndefined();
   });
 
   it('applies config changes on the next process start, but name/threshold immediately', async () => {
@@ -176,8 +196,8 @@ describe('AgentManager', () => {
     expect(rt.manager.sendMessage(a.id, 'slow', { origin: 'user' }).queued).toBe(false);
     expect(rt.manager.sendMessage(b.id, 'slow', { origin: 'user' }).queued).toBe(false); // top-level: no cap
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config;
-    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow' }).config;
-    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi' });
+    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow', owns: [] }).config;
+    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi', owns: [] });
     expect(rt.manager.spawnWait(w1.id)).toBeNull();
     expect(rt.manager.spawnWait(w2.config.id)).toBe('it starts when a worker slot is free (1 working, cap 1)');
     expect(w2.status).toMatchObject({ queued: 1, work: 'queued', state: 'idle' });
@@ -195,8 +215,8 @@ describe('AgentManager', () => {
     const rt = setup();
     rt.manager.updateSettings({ maxConcurrentAgents: 1 });
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config;
-    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow' }).config;
-    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi' }).config;
+    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow', owns: [] }).config;
+    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi', owns: [] }).config;
     const s = await rt.manager.stop(w2.id);
     expect(s.status).toMatchObject({ queued: 0, work: 'stopped' });
     expect(rt.store.listQueue(w2.id)).toEqual([]);

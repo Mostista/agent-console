@@ -1,6 +1,5 @@
 import type { AgentMode, AgentRole, AgentSummary, EffortLevel, PermissionMode } from './agent.js';
 import type { NotificationSettings } from './graph.js';
-import type { ImageInput } from './attachments.js';
 import type { TranscriptItem } from './transcript.js';
 
 export interface CreateAgentRequest {
@@ -30,7 +29,7 @@ export interface UpdateAgentResponse {
 }
 
 export interface SendMessageResponse {
-  /** True when the message is waiting for a free working slot rather than sent to the process. */
+  /** True when the message is stored and waits: for a worker slot, a pause, a usage limit or the end of the current turn. */
   queued: boolean;
   agent: AgentSummary;
 }
@@ -49,7 +48,7 @@ export const DEFAULT_MESSAGE_POLICY: MessagePolicy = 'anyone';
 /** The model and effort a spawned worker starts with until the user picks others in Settings. */
 export const DEFAULT_WORKER_MODEL = 'claude-sonnet-5-5';
 export const DEFAULT_WORKER_EFFORT: EffortLevel = 'medium';
-/** How many agents may be starting or working at once until the user picks another number. */
+/** How many workers may be starting or working at once until the user picks another number. */
 export const DEFAULT_MAX_CONCURRENT = 8;
 
 /** Everything the user can change in the Settings page. Behaviour that is not listed here has no switch. */
@@ -57,7 +56,7 @@ export interface Settings {
   permissionMode: PermissionMode;
   messagePolicy: MessagePolicy;
   workspaceDir: string;
-  /** Concurrency cap on agents that are starting or working; the rest wait for a slot. */
+  /** Caps workers (agents with a parent) that are starting or working; the rest wait for a slot. Agents you talk to always run. */
   maxConcurrentAgents: number;
   /**
    * Fraction of the weekly Max window (WEEKLY_CUTOFF_MIN..WEEKLY_CUTOFF_MAX) at which the console stops starting turns
@@ -75,7 +74,7 @@ export interface Settings {
 export type UpdateSettingsRequest = Partial<Settings>;
 
 export interface PauseAllResponse {
-  /** Number of agents that were working, starting or had queued messages, and are now stopped. */
+  /** Number of agents whose running turn was interrupted (they continue on Resume all). */
   stopped: number;
   names: string[];
 }

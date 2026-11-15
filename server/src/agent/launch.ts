@@ -47,6 +47,9 @@ export const AUTO_COMPACT_WINDOW = 300_000;
 /** Env vars removed from the inherited environment (every CLAUDE* / ANTHROPIC* variable, any case). */
 const STRIPPED_ENV = /^(CLAUDE|ANTHROPIC)/i;
 
+/** The hooks' variables (owns guard, write guard): removed from the inherited environment of every agent, then set per agent. */
+const CONSOLE_HOOK_ENV = ['CONSOLE_ROLE', 'CONSOLE_OWNS', 'CONSOLE_OWNS_SET', 'CONSOLE_OWNS_MODE', 'CONSOLE_WORKDIR'] as const;
+
 export const LEAN_ENV: Readonly<Record<string, string>> = {
   ENABLE_TOOL_SEARCH: 'false',
   CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
@@ -86,7 +89,10 @@ export interface LaunchLevers {
   worker: boolean;
   /** A top-level agent whose role is orchestrator: it gets COORDINATOR_TOOLS instead of LEAN_TOOLS. */
   orchestrator: boolean;
-  /** A worker's `owns` (non-empty): the owns-guard hook gets them as CONSOLE_OWNS / CONSOLE_WORKDIR. */
+  /**
+   * A spawned worker's `owns`: the owns-guard hook gets them as CONSOLE_OWNS / CONSOLE_WORKDIR, with CONSOLE_OWNS_SET=1 saying the list
+   * is real (an empty list blocks every write). Omitted: no list (an agent the user made), no guard.
+   */
   owns?: string[];
 }
 
@@ -168,12 +174,14 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
     if (config.settingsPath && config.hookLogDir) env.FILTER_LOG_DIR = config.hookLogDir;
   }
   env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(globals.autoCompactWindow ?? AUTO_COMPACT_WINDOW);
-  if (levers?.worker && levers.owns && levers.owns.length > 0) {
+  // The hooks' own variables are never inherited from the server's environment: only the agent's values below count.
+  for (const key of CONSOLE_HOOK_ENV) delete env[key];
+  if (levers?.worker && levers.owns !== undefined) {
     env.CONSOLE_OWNS = JSON.stringify(levers.owns);
+    env.CONSOLE_OWNS_SET = '1';
     env.CONSOLE_WORKDIR = globals.workspaceDir;
   }
-  // The write guard (hooks/write-guard-hook.mjs) words its refusal by role. Never inherited from the server's own environment.
-  delete env.CONSOLE_ROLE;
+  // The write guard (hooks/write-guard-hook.mjs) words its refusal by role.
   if (levers?.orchestrator === true) env.CONSOLE_ROLE = 'orchestrator';
 
   return { file: globals.claudeExe, args, env, cwd: globals.workspaceDir };
@@ -213,7 +221,7 @@ export interface AgentSettingsInput {
   readGuardHook: string;
   /** finish-stop hook script (any mode; top-level agents only). Null or omitted: no hook. */
   finishStopHook?: string | null;
-  /** owns-guard hook script: adds the PreToolUse Write/Edit hook. Null or omitted: none (the agent is not a worker with `owns`). */
+  /** owns-guard hook script: adds the PreToolUse Write/Edit hook. Null or omitted: none (the agent is not a spawned worker with `owns`). */
   ownsGuardHook?: string | null;
   /**
    * long-bash hook (hooks/long-bash-hook.mjs): adds a PreToolUse Bash hook that writes a command too long for Git Bash's -c argument
@@ -228,7 +236,7 @@ export interface AgentSettingsInput {
   writeGuardHook?: string | null;
 }
 
-/** The PreToolUse hook that keeps a worker to its `owns` files (hooks/owns-guard-hook.mjs; env CONSOLE_OWNS and CONSOLE_WORKDIR come from buildLaunch). */
+/** The PreToolUse hook that keeps a worker to its `owns` files (hooks/owns-guard-hook.mjs; env CONSOLE_OWNS, CONSOLE_OWNS_SET and CONSOLE_WORKDIR come from buildLaunch). */
 export const OWNS_GUARD_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit';
 export function buildOwnsGuardHookEntry(hookScriptPath: string): { matcher: string; hooks: Array<{ type: 'command'; command: string }> } {
   return { matcher: OWNS_GUARD_MATCHER, hooks: [{ type: 'command', command: `node "${hookScriptPath.split('\\').join('/')}"` }] };

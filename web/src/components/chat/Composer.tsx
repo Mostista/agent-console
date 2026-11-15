@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { MAX_IMAGES_PER_MESSAGE, type AgentFileEntry, type AgentSummary, type ImageInput, type ModelImageType } from '@console/shared';
-import { isBusy } from '../../lib/agentView';
-import { resumeOne, reviveAgent } from '../../lib/agentActions';
+import { isBusy, isSpawned } from '../../lib/agentView';
+import { resumeOne } from '../../lib/agentActions';
 import { api } from '../../lib/api';
 import { errText } from '../../lib/errText';
 import {
@@ -31,7 +31,7 @@ const ERROR_MS = 7000;
 
 /** One muted line above the box of a subagent's chat: who it works for, and that its final reply goes back to that agent. */
 function SubagentNote({ agent }: { agent: AgentSummary }) {
-  const parentId = agent.config.spawnedBy ?? null;
+  const parentId = isSpawned(agent.config) ? (agent.config.spawnedBy ?? null) : null;
   const parent = useStore((s) => (parentId ? s.agents[parentId] : undefined));
   const show = useStore((s) => s.showAgent);
   if (!parentId) return null;
@@ -363,17 +363,9 @@ export function Composer({ agent }: { agent: AgentSummary }) {
     }
   };
 
-  // ---- sending ----
-  const [reviving, setReviving] = useState(false);
-  const submit = async () => {
-    if (!hasContent || uploading || reviving) return;
-    // A finished agent is revived first; when that fails the toast says why and the typed text stays.
-    if (agent.finished) {
-      setReviving(true);
-      const ok = await reviveAgent(id);
-      setReviving(false);
-      if (!ok || idRef.current !== id) return;
-    }
+  // ---- sending (the server stores every message; it revives a finished agent itself) ----
+  const submit = () => {
+    if (!hasContent || uploading) return;
     const body = composeMessage(
       text,
       files.flatMap((f) => (f.path ? [f.path] : [])),
@@ -414,7 +406,7 @@ export function Composer({ agent }: { agent: AgentSummary }) {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void submit();
+      submit();
     }
   };
 
@@ -547,8 +539,8 @@ export function Composer({ agent }: { agent: AgentSummary }) {
                 className="send"
                 aria-label="Send"
                 title={uploading ? 'Waiting for the upload to finish' : busy ? 'Send (it waits until the agent has finished its step)' : 'Send'}
-                disabled={!hasContent || uploading || reviving}
-                onClick={() => void submit()}
+                disabled={!hasContent || uploading}
+                onClick={submit}
               >
                 <Icon name="up" />
               </button>

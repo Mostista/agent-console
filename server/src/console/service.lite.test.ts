@@ -34,7 +34,7 @@ describe('the console service reads agents through the cheap accessors', () => {
     const { rt, orch, w } = team();
     const lite = rt.manager.agentLite(w)!;
     const summary = rt.manager.getAgent(w);
-    expect(lite).toMatchObject({ id: w, name: 'scraper', role: 'worker', reportsTo: orch, spawnedBy: null, finished: false, state: summary.status.state });
+    expect(lite).toMatchObject({ id: w, name: 'scraper', role: 'worker', reportsTo: orch, spawnedBy: orch, finished: false, state: summary.status.state });
     expect(lite.board).toEqual(summary.status.board);
     expect(rt.manager.agentLites().map((a) => a.id)).toEqual(rt.manager.listAgents().map((a) => a.config.id));
     expect(rt.manager.agentLite('nope')).toBeUndefined();

@@ -31,9 +31,9 @@ export type ServerMessage =
   /** A request was created or resolved. `item` is its new state. */
   | { type: 'inbox.updated'; item: InboxItem }
   | { type: 'usage.updated'; usage: UsageSummary }
-  /** One agent messaged another (phase 4): drives the talking animation on the graph. */
+  /** One agent messaged another: drives the talking animation on the graph. */
   | { type: 'agent.message'; message: AgentMessageRecord }
-  /** A new event on an agent's timeline (phase 4). */
+  /** A new event on an agent's timeline. */
   | { type: 'timeline.appended'; event: TimelineEvent }
   | { type: 'error'; message: string };
 

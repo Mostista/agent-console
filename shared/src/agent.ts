@@ -46,8 +46,13 @@ export interface AgentConfig {
   systemPrompt: string;
   /** Where the user dragged it on the graph; null or missing: auto layout. */
   position?: AgentPosition | null;
-  /** Set for a worker: the agent that spawned it. It stays alive after each report until the parent finishes. Null or missing: created by the user. */
+  /**
+   * Set for a worker: its parent, the orchestrator it works for. It stays alive after each report until the parent finishes. Set by
+   * `spawn`, and for an agent the user made that is not an orchestrator and reports to one. Null or missing: a top-level agent.
+   */
   spawnedBy?: string | null;
+  /** True for an agent created by `spawn` (the "sub" tag, the automatic sprite and name). False or missing: the user made it. */
+  spawned?: boolean;
 }
 
 /**

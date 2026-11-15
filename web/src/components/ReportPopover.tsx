@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentSummary, FinishedInfo } from '@console/shared';
 import { menuActions, reviveAgent } from '../lib/agentActions';
+import { isSpawned } from '../lib/agentView';
 import { clampLeft, reportMeta } from '../lib/shelfLogic';
 import { useShelf } from '../state/shelfStore';
 import { useStore } from '../state/store';
@@ -119,7 +120,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
               {agent.config.name}
             </div>
             <div className="rp-meta">{reportMeta(agent.finished)}</div>
-            {agent.config.spawnedBy && (
+            {isSpawned(agent.config) && (
               <div className="rp-meta" title={parent ? undefined : 'The agent that started it is gone'}>
                 Subagent of {parent ? parent.config.name : 'a removed agent'}
               </div>

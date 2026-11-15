@@ -137,10 +137,11 @@ describe('console-mcp tools', () => {
     expect(request.description).toMatch(/options \(kind question only\) for real choices\.$/i);
   });
 
-  it('spawn takes name, task (required), owns and items, and posts to its endpoint', async () => {
+  it('spawn takes name, task and owns (required), and items, and posts to its endpoint', async () => {
     const spawn = TOOLS.find((t) => t.name === 'spawn')!;
     expect(Object.keys(spawn.inputSchema.properties as object)).toEqual(['name', 'task', 'owns', 'items']);
-    expect(spawn.inputSchema.required).toEqual(['name', 'task']);
+    expect(spawn.inputSchema.required).toEqual(['name', 'task', 'owns']);
+    expect((spawn.inputSchema.properties as Record<string, { description?: string }>).owns!.description).toBe('files it writes, or []');
     // The brief hint lives in the schema: the full brief, then the follow-up pointer.
     const task = (spawn.inputSchema.properties as Record<string, { description?: string }>).task!.description!;
     expect(task).toBe(

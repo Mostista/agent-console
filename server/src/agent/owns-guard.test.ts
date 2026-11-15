@@ -64,10 +64,28 @@ describe('hooks/owns-guard-hook.mjs', () => {
 
   it('never blocks without an owns list, with a broken one, or on bad input', () => {
     expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: undefined }).status).toBe(0);
-    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '[]' }).status).toBe(0);
+    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '[]' }).status).toBe(0); // no CONSOLE_OWNS_SET: not a real list
     expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '{nope' }).status).toBe(0);
+    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '{nope', CONSOLE_OWNS_SET: '1' }).status).toBe(0);
     const bad = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8' });
     expect(bad.status).toBe(0);
+  });
+
+  it('C10: an empty owns list that is real (CONSOLE_OWNS_SET=1) blocks every Write and Edit, and nothing else', () => {
+    const none = { CONSOLE_OWNS: '[]', CONSOLE_OWNS_SET: '1' };
+    for (const [tool, input] of [
+      ['Write', { file_path: 'index.html' }],
+      ['Edit', { file_path: path.join(WORK, 'src', 'a.ts') }],
+      ['MultiEdit', { file_path: 'tests/x.ts' }],
+      ['NotebookEdit', { notebook_path: 'n.ipynb' }],
+    ] as const) {
+      const r = run(tool, input, none);
+      expect(r.status, `${tool} ${JSON.stringify(input)}`).toBe(2);
+      expect(r.stderr).toMatch(/^\[console\] .+ is owned by another worker or your parent \(your task owns no files\): message your parent instead of writing it\n$/);
+    }
+    expect(run('Write', { file_path: 'index.html' }, none).stderr).toBe('[console] index.html is owned by another worker or your parent (your task owns no files): message your parent instead of writing it\n');
+    expect(run('Read', { file_path: 'index.html' }, none).status).toBe(0);
+    expect(run('Write', {}, none).status).toBe(0);
   });
 });
 

@@ -1,16 +1,65 @@
 import { describe, expect, it } from 'vitest';
-import type { CutoffState, UsageSummary } from '@console/shared';
+import type { UsageLimit, UsageSummary } from '@console/shared';
 import { formatCutoffDate } from '@console/shared';
-import { CUTOFF_PCT_DEFAULT, CUTOFF_PCT_MAX, CUTOFF_PCT_MIN, cutoffChip, cutoffLabel, cutoffToPercent, percentToCutoff, weekCell } from './cutoff';
+import { CUTOFF_PCT_DEFAULT, CUTOFF_PCT_MAX, CUTOFF_PCT_MIN, cutoffLabel, cutoffToPercent, dayClock, limitText, percentToCutoff, resumeClock, teamStatus, weekCell } from './cutoff';
 
 const RESET = new Date(2026, 10, 10, 14, 0, 0).toISOString(); // Tue 10 Nov 14:00 local
 const RESET_TEXT = formatCutoffDate(RESET);
+const SAME_DAY = new Date(2026, 10, 10, 9, 15, 0).getTime();
+const DAY_BEFORE = new Date(2026, 10, 9, 23, 0, 0).getTime();
 
-const usage = (seven: number | null, cutoff: CutoffState | null = null): UsageSummary => ({
+const usage = (seven: number | null, extra: Partial<UsageSummary> = {}): UsageSummary => ({
   pastHourTokens: 0,
   windows: { fiveHour: null, sevenDay: seven === null ? null : { utilization: seven, resetsAt: RESET }, updatedAt: RESET },
   perAgent: [],
-  cutoff,
+  limit: null,
+  teamPaused: false,
+  resumeAfterRestart: null,
+  ...extra,
+});
+const limit = (kind: UsageLimit['kind'], extra: Partial<UsageLimit> = {}): UsageLimit => ({ kind, resetsAt: RESET, since: RESET, ...extra });
+
+describe('reset times', () => {
+  it('reads HH:MM today and adds the date on another day', () => {
+    expect(resumeClock(RESET, SAME_DAY)).toBe('14:00');
+    expect(resumeClock(RESET, DAY_BEFORE)).toBe(RESET_TEXT);
+    expect(resumeClock('nope', SAME_DAY)).toBe('');
+    expect(resumeClock(null, SAME_DAY)).toBe('');
+  });
+  it('day and clock for the weekly limits', () => {
+    expect(dayClock(RESET)).toBe('Tue 14:00');
+    expect(dayClock('nope')).toBe('');
+  });
+});
+
+describe('usage bar: what the team waits for', () => {
+  it('names each kind of limit with its reset time', () => {
+    expect(limitText(limit('five_hour'), SAME_DAY)).toBe('Usage limit reached · resumes 14:00');
+    expect(limitText(limit('five_hour'), DAY_BEFORE)).toBe(`Usage limit reached · resumes ${RESET_TEXT}`);
+    expect(limitText(limit('weekly'), SAME_DAY)).toBe('Weekly limit reached · resumes Tue 14:00');
+    expect(limitText(limit('weekly_cutoff', { utilization: 0.962, cutoff: 0.96 }), SAME_DAY)).toBe('Weekly cutoff reached (96%) · resumes Tue 14:00');
+    expect(limitText(limit('five_hour', { resetsAt: 'nope' }), SAME_DAY)).toBe('Usage limit reached');
+  });
+
+  it('nothing to say: empty text and Pause all', () => {
+    expect(teamStatus(usage(0.1), SAME_DAY)).toEqual({ text: '', amber: false, button: 'pause' });
+    expect(teamStatus(null, SAME_DAY)).toEqual({ text: '', amber: false, button: 'pause' });
+  });
+
+  it('a limit is amber, and the button stays Pause all unless the team is paused', () => {
+    expect(teamStatus(usage(0.1, { limit: limit('five_hour') }), SAME_DAY)).toEqual({ text: 'Usage limit reached · resumes 14:00', amber: true, button: 'pause' });
+    expect(teamStatus(usage(0.1, { limit: limit('five_hour'), teamPaused: true }), SAME_DAY)).toMatchObject({ amber: true, button: 'resume' });
+  });
+
+  it('counts down to continuing the interrupted agents and offers Keep paused', () => {
+    const at = new Date(SAME_DAY + 12_400).toISOString();
+    expect(teamStatus(usage(0.1, { resumeAfterRestart: { at, agents: ['a', 'b'] } }), SAME_DAY)).toEqual({ text: 'Continuing 2 interrupted agents in 13s', amber: false, button: 'keep' });
+    expect(teamStatus(usage(0.1, { resumeAfterRestart: { at, agents: ['a'] } }), SAME_DAY + 60_000).text).toBe('Continuing 1 interrupted agent in 0s');
+  });
+
+  it('a paused team reads Team paused with Resume all', () => {
+    expect(teamStatus(usage(0.1, { teamPaused: true }), SAME_DAY)).toEqual({ text: 'Team paused', amber: false, button: 'resume' });
+  });
 });
 
 describe('usage bar: the Week cell', () => {
@@ -19,18 +68,20 @@ describe('usage bar: the Week cell', () => {
     expect(weekCell(usage(0.95), 0.96).over).toBe(false);
   });
 
-  it('turns red past the cutoff and shows the reset time, also when the server has not cut off yet', () => {
+  it('turns red past the cutoff and shows the reset time, also before the server reports the limit', () => {
     const cell = weekCell(usage(0.97), 0.96);
     expect(cell).toMatchObject({ pct: 97, over: true, reset: `resets ${RESET_TEXT}` });
-    expect(cell.title).toBe(`97% of your weekly Max plan limit: past the 96% cutoff, so everything is stopped until it resets ${RESET_TEXT}`);
+    expect(cell.title).toBe(`97% of your weekly Max plan limit: past the 96% cutoff, so nothing starts until it resets ${RESET_TEXT}`);
     expect(weekCell(usage(0.96), 0.96).over).toBe(true); // at the cutoff counts
   });
 
-  it('is red while the console is cut off, using the cutoff\'s reset time', () => {
+  it('is red while a weekly limit is in force, using its reset time; a five-hour limit does not turn it red', () => {
     const later = new Date(2026, 10, 12, 9, 30, 0).toISOString();
-    const cell = weekCell(usage(0.97, { utilization: 0.97, cutoff: 0.96, resetsAt: later, since: RESET }), 0.99);
+    const cell = weekCell(usage(0.97, { limit: limit('weekly_cutoff', { resetsAt: later, utilization: 0.97, cutoff: 0.96 }) }), 0.99);
     expect(cell.over).toBe(true);
     expect(cell.reset).toBe(`resets ${formatCutoffDate(later)}`);
+    expect(weekCell(usage(0.5, { limit: limit('weekly') }), 0.96).over).toBe(true);
+    expect(weekCell(usage(0.5, { limit: limit('five_hour') }), 0.96).over).toBe(false);
   });
 
   it('uses the default cutoff when the settings have not loaded, and handles no data', () => {
@@ -38,22 +89,6 @@ describe('usage bar: the Week cell', () => {
     expect(weekCell(usage(0.9), undefined).over).toBe(false);
     expect(weekCell(usage(null), 0.96)).toEqual({ pct: null, over: false, reset: '', title: 'No usage data yet. It appears after the first agent run.' });
     expect(weekCell(null, 0.96).pct).toBeNull();
-  });
-});
-
-describe('header: the "cut off" chip', () => {
-  it('is absent while not cut off', () => {
-    expect(cutoffChip(null)).toBeNull();
-    expect(cutoffChip(undefined)).toBeNull();
-  });
-
-  it('names the reset time and explains itself in the tooltip', () => {
-    const chip = cutoffChip({ utilization: 0.971, cutoff: 0.96, resetsAt: RESET, since: RESET })!;
-    expect(chip.text).toBe(`cut off · resets ${RESET_TEXT}`);
-    expect(chip.title).toBe(
-      `Weekly cutoff: usage is at 97% of the week (the cutoff is 96%). Every agent is stopped; starts, messages and spawns are refused, and messages agents send are held until the week resets ${RESET_TEXT}.`,
-    );
-    expect(cutoffChip({ utilization: 0.97, cutoff: 0.96, resetsAt: 'nope', since: RESET })!.text).toBe('cut off');
   });
 });
 

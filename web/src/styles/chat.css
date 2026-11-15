@@ -454,7 +454,7 @@
   border: 1.5px solid var(--bg);
 }
 
-/* ---------- subagents (docs/subagents-spec.md) ---------- */
+/* ---------- subagents ---------- */
 
 /* a `spawn` tool call in the parent's chat: "Started <name>", the first line of the task, the model chip */
 .spawn {

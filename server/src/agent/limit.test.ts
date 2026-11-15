@@ -132,8 +132,8 @@ describe('C4: the weekly cutoff', () => {
     const boss = mk(rt, 'boss', { role: 'orchestrator' });
     const idleOne = mk(rt, 'idle');
     rt.manager.sendMessage(hanging, 'hang', { origin: 'user' });
-    rt.manager.spawnSubagent(boss, { name: 'w1', task: 'hang' });
-    const queued = rt.manager.spawnSubagent(boss, { name: 'w2', task: 'later' }).config.id;
+    rt.manager.spawnSubagent(boss, { name: 'w1', task: 'hang', owns: [] });
+    const queued = rt.manager.spawnSubagent(boss, { name: 'w2', task: 'later', owns: [] }).config.id;
     expect(status(rt, queued)).toMatchObject({ work: 'queued', queued: 1 });
     await until(() => status(rt, hanging).state === 'working');
     rt.manager.sendMessage(reporter, FIXTURE, { origin: 'user' });
@@ -164,7 +164,7 @@ describe('C4: the weekly cutoff', () => {
     const app = await buildTestApp(rt);
     apps.push(app);
     const boss = mk(rt, 'boss', { role: 'orchestrator' });
-    const worker = mk(rt, 'worker', { role: 'worker', reportsTo: boss });
+    const worker = mk(rt, 'worker', { role: 'worker' }); // a top-level peer: the boss's message to it is an agent message
     rt.manager.sendMessage(boss, FIXTURE, { origin: 'user' });
     await until(() => rt.manager.usage().limit !== null);
     await until(() => idle(rt));
@@ -173,7 +173,7 @@ describe('C4: the weekly cutoff', () => {
     expect(res.statusCode).toBe(202);
     expect(res.json<SendMessageResponse>().queued).toBe(true);
     expect(rt.console.message(boss, { to: 'worker', text: 'two' })).toBe('ok');
-    expect(rt.console.spawn(boss, { name: 'scout', task: 'look around' })).toMatch(/^Queued scout: the usage limit was reached, it starts at \d{2}:\d{2}\./);
+    expect(rt.console.spawn(boss, { owns: [], name: 'scout', task: 'look around' })).toMatch(/^Queued scout: the usage limit was reached, it starts at \d{2}:\d{2}\./);
     expect((await app.inject('/api/usage')).json<UsageSummary>().limit?.kind).toBe('weekly_cutoff');
     await new Promise((r) => setTimeout(r, 150));
     expect(status(rt, worker)).toMatchObject({ state: 'idle', queued: 2, work: 'limit' });

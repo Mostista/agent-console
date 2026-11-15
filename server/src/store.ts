@@ -171,7 +171,7 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
   {
     id: 7,
     name: 'graph-finish-messages-timeline',
-    // Phase 4. Existing agents keep everything: no saved position, not finished. pos_x/pos_y are UI-only (never part of
+    // Graph, finishing, messages, timeline. Existing agents keep everything: no saved position, not finished. pos_x/pos_y are UI-only (never part of
     // the launch signature). finished_report holds the CompletionReport as JSON. agent_messages is the log of delivered
     // agent-to-agent messages; timeline_events is the per-agent event list.
     sql: `
@@ -313,6 +313,19 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
       ALTER TABLE agents ADD COLUMN user_requests TEXT;
       ALTER TABLE agents ADD COLUMN asked_parent INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE inbox_items ADD COLUMN nudged_at TEXT;
+    `,
+  },
+  {
+    id: 16,
+    name: 'spawned',
+    // spawned: the agent was created by `spawn`. spawned_by now also names the orchestrator of a member the user made (not an
+    // orchestrator itself, reporting to one), so every agent that had a parent before this migration was spawned; such members
+    // made before it join their orchestrator's team now, owing nothing. The index serves the team-wide timeline (newest first).
+    sql: `
+      ALTER TABLE agents ADD COLUMN spawned INTEGER NOT NULL DEFAULT 0;
+      UPDATE agents SET spawned = 1 WHERE spawned_by IS NOT NULL;
+      UPDATE agents SET spawned_by = reports_to, result_sent = 1 WHERE spawned_by IS NULL AND reports_to IS NOT NULL AND role != 'orchestrator';
+      CREATE INDEX timeline_events_at ON timeline_events (at);
     `,
   },
 ];
@@ -533,10 +546,10 @@ export class Store {
 
   insertAgent(config: AgentConfig, createdAt: string): void {
     this.run(
-      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, spawned, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
       config.id, config.name, config.role, config.customRole, config.model, config.effort ?? '', config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
-      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, createdAt,
+      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, config.spawned ? 1 : 0, createdAt,
     );
   }
 
@@ -551,8 +564,8 @@ export class Store {
 
   updateAgentConfig(config: AgentConfig): void {
     this.run(
-      `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ?, reports_to = ?, cwd = ? WHERE id = ?`,
-      config.name, config.customRole, config.model, config.effort ?? '', config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.id,
+      `UPDATE agents SET name = ?, custom_role = ?, model = ?, effort = ?, fallback_model = ?, fast_mode = ?, mode = ?, handoff_threshold = ?, sprite = ?, system_prompt = ?, reports_to = ?, cwd = ?, spawned_by = ? WHERE id = ?`,
+      config.name, config.customRole, config.model, config.effort ?? '', config.fallbackModel, config.fastMode ? 1 : 0, config.mode, config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, config.id,
     );
   }
 
@@ -704,14 +717,12 @@ export class Store {
 
   /** Newest first. */
   listTimeline(agentId: string, limit: number): TimelineEvent[] {
-    return this.all('SELECT * FROM timeline_events WHERE agent_id = ? ORDER BY at DESC, rowid DESC LIMIT ?', agentId, limit).map((r) => ({
-      id: String(r.id),
-      agentId: String(r.agent_id),
-      at: String(r.at),
-      kind: String(r.kind) as TimelineKind,
-      text: String(r.text),
-      ...(r.other_agent_id === null ? {} : { otherAgentId: String(r.other_agent_id) }),
-    }));
+    return this.all('SELECT * FROM timeline_events WHERE agent_id = ? ORDER BY at DESC, rowid DESC LIMIT ?', agentId, limit).map(toTimelineEvent);
+  }
+
+  /** The whole team's timeline (every agent, deleted ones included), newest first. */
+  listTeamTimeline(limit: number): TimelineEvent[] {
+    return this.all('SELECT * FROM timeline_events ORDER BY at DESC, rowid DESC LIMIT ?', limit).map(toTimelineEvent);
   }
 
   /** Expires every pending inbox item of an agent (it was deleted, nobody can act on them). */
@@ -1012,6 +1023,17 @@ export class Store {
   }
 }
 
+function toTimelineEvent(r: Row): TimelineEvent {
+  return {
+    id: String(r.id),
+    agentId: String(r.agent_id),
+    at: String(r.at),
+    kind: String(r.kind) as TimelineKind,
+    text: String(r.text),
+    ...(r.other_agent_id === null ? {} : { otherAgentId: String(r.other_agent_id) }),
+  };
+}
+
 function toAgentRow(r: Row): AgentRow {
   return {
     config: {
@@ -1031,6 +1053,7 @@ function toAgentRow(r: Row): AgentRow {
       reportsTo: r.reports_to === null || r.reports_to === undefined ? null : String(r.reports_to),
       cwd: r.cwd === null || r.cwd === undefined ? null : String(r.cwd),
       spawnedBy: r.spawned_by === null || r.spawned_by === undefined ? null : String(r.spawned_by),
+      spawned: Number(r.spawned ?? 0) === 1,
       position: typeof r.pos_x === 'number' && typeof r.pos_y === 'number' ? { x: r.pos_x, y: r.pos_y } : null,
     },
     finished: parseFinished(r),

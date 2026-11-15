@@ -1,7 +1,7 @@
 import { MAX_REQUEST_OPTIONS, neutralizeAgentText } from '@console/shared';
 import { clip } from '../text.js';
 
-/** Questions with options (docs/interaction-spec.md): validation of what the agent offers and the text of what the user's answer becomes. */
+/** Questions with options: validation of what the agent offers and the text of what the user's answer becomes. */
 
 /** Longest single option kept. */
 const MAX_OPTION_CHARS = 80;

@@ -39,9 +39,9 @@ describe('C2: pause all and resume all', () => {
     const solo = mk(rt, 'solo');
     rt.manager.sendMessage(boss, 'busy', { origin: 'user' });
     rt.manager.sendMessage(solo, 'busy', { origin: 'user' });
-    expect(rt.console.spawn(boss, { name: 'w1', task: 'busy' })).toMatch(/^Started w1\./);
+    expect(rt.console.spawn(boss, { owns: [], name: 'w1', task: 'busy' })).toMatch(/^Started w1\./);
     // Spawned before the pause, its task waits for the worker slot.
-    expect(rt.console.spawn(boss, { name: 'w2', task: 'hello' })).toMatch(/^Queued w2: it starts when a worker slot is free \(1 working, cap 1\)\./);
+    expect(rt.console.spawn(boss, { owns: [], name: 'w2', task: 'hello' })).toMatch(/^Queued w2: it starts when a worker slot is free \(1 working, cap 1\)\./);
     const w1 = byName(rt, 'w1');
     const w2 = byName(rt, 'w2');
     await until(() => [boss, solo, w1].every((id) => status(rt, id).state === 'working' && toolDone(rt, id)));
@@ -59,7 +59,7 @@ describe('C2: pause all and resume all', () => {
     // Resuming one agent while the team is paused: refused, nothing moves.
     expect(() => rt.manager.resume(boss)).toThrow(/the team is paused: use Resume all/);
     // A spawn from a turn that was still running when the pause began is refused.
-    expect(rt.console.spawn(boss, { name: 'late', task: 'x' })).toBe('error: the user paused the team; end your turn');
+    expect(rt.console.spawn(boss, { owns: [], name: 'late', task: 'x' })).toBe('error: the user paused the team; end your turn');
     // Messages meanwhile are stored and wait.
     expect(rt.manager.sendMessage(solo, 'while paused', { origin: 'user' }).queued).toBe(true);
     expect(rt.manager.transcript(solo, 0, 100).items.some((i) => i.kind === 'status' && i.status === 'held' && i.detail === 'team paused')).toBe(true);
@@ -75,7 +75,7 @@ describe('C2: pause all and resume all', () => {
     await until(() => userTexts(rt, solo).includes(PAUSED_LINE('thinking')) && userTexts(rt, solo).includes('while paused'));
     await until(() => userTexts(rt, boss).includes(PAUSED_LINE('thinking')) && userTexts(rt, w1).includes(PAUSED_LINE('thinking')));
     // w1 continues its own turn and reports; then the slot frees and w2's task starts.
-    await until(() => userTexts(rt, w2).includes('hello'), 10_000);
+    await until(() => userTexts(rt, w2).some((t) => t.startsWith('hello')), 10_000); // the task, with the user's request after it
     await until(() => userTexts(rt, boss).some((t) => t.includes('[result from w1]')) && userTexts(rt, boss).some((t) => t.includes('[result from w2]')), 10_000);
     expect(userTexts(rt, boss).some((t) => t.includes('failed'))).toBe(false);
     expect(status(rt, solo).interrupted).toBeNull();
@@ -107,7 +107,7 @@ describe('C2/C3: pausing one agent', () => {
   it('pause mid-turn stops the worker as interrupted; resume continues it on the same session with the interrupted line; its reply reaches the parent as its result, not as a failure', async () => {
     const rt = setup();
     const boss = mk(rt, 'boss', { role: 'orchestrator' });
-    expect(rt.console.spawn(boss, { name: 'w', task: 'busy' })).toMatch(/^Started w\./);
+    expect(rt.console.spawn(boss, { owns: [], name: 'w', task: 'busy' })).toMatch(/^Started w\./);
     const w = byName(rt, 'w');
     await until(() => status(rt, w).state === 'working' && toolDone(rt, w));
     const sessionId = status(rt, w).sessionId;

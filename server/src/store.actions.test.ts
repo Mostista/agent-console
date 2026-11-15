@@ -52,3 +52,49 @@ describe('Store migration 5 (agent actions: cwd, archive)', () => {
     }
   });
 });
+
+describe('Store migration 16 (spawned)', () => {
+  it('marks every agent that had a parent as spawned; a member the user made joins its orchestrator, unspawned and owing nothing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-store-'));
+    try {
+      const file = path.join(dir, 'console.db');
+      const db = new DatabaseSync(file);
+      db.exec('CREATE TABLE migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);');
+      for (const m of MIGRATIONS.filter((x) => x.id <= 15)) {
+        db.exec(m.sql);
+        m.after?.(db);
+        db.prepare('INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, ?)').run(m.id, m.name, 't');
+      }
+      db.exec(
+        `INSERT INTO agents (id, name, role, model, effort, mode, handoff_threshold, sprite, system_prompt, reports_to, spawned_by, state, created_at) VALUES
+           ('boss', 'boss', 'orchestrator', 'claude-haiku-5-5', 'low', 'lean', 100000, 'wizard', '', NULL, NULL, 'stopped', 't'),
+           ('w', 'w', 'worker', 'claude-haiku-5-5', 'low', 'lean', 100000, 'knight', '', 'boss', 'boss', 'stopped', 't'),
+           ('m', 'm', 'worker', 'claude-haiku-5-5', 'low', 'lean', 100000, 'knight', '', 'boss', NULL, 'stopped', 't');`,
+      );
+      db.close();
+
+      const store = new Store(file);
+      expect(store.appliedMigrations().map((x) => x.id)).toContain(16);
+      expect(store.listAgents().map((a) => [a.config.id, a.config.spawnedBy, a.config.spawned])).toEqual([
+        ['boss', null, false],
+        ['w', 'boss', true],
+        ['m', 'boss', false],
+      ]);
+      expect(store.getAgent('m')!.resultSent).toBe(true);
+      expect(store.getAgent('w')!.resultSent).toBe(false);
+      store.updateAgentConfig({ ...store.getAgent('m')!.config, reportsTo: null, spawnedBy: null });
+      expect(store.getAgent('m')!.config).toMatchObject({ spawnedBy: null, spawned: false });
+      store.insertAgent({ ...store.getAgent('w')!.config, id: 'w2', name: 'w2' }, 't');
+      expect(store.getAgent('w2')!.config).toMatchObject({ spawnedBy: 'boss', spawned: true });
+      // the team timeline: every agent, newest first
+      store.insertTimelineEvent({ id: 'e1', agentId: 'boss', at: '2026-01-01T00:00:01.000Z', kind: 'started', text: 'Started' });
+      store.insertTimelineEvent({ id: 'e2', agentId: 'w', at: '2026-01-01T00:00:02.000Z', kind: 'started', text: 'Started' });
+      store.insertTimelineEvent({ id: 'e3', agentId: 'm', at: '2026-01-01T00:00:02.000Z', kind: 'started', text: 'Started' });
+      expect(store.listTeamTimeline(10).map((e) => e.id)).toEqual(['e3', 'e2', 'e1']);
+      expect(store.listTeamTimeline(1).map((e) => e.id)).toEqual(['e3']);
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

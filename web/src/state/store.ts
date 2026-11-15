@@ -15,6 +15,7 @@ import type {
   UsageSummary,
 } from '@console/shared';
 import { activityFor, isBusy } from '../lib/agentView';
+import { heldReason } from '../lib/composer';
 import { api, LATEST } from '../lib/api';
 import { errText } from '../lib/errText';
 import { DEFAULT_INBOX_POS, deriveInbox, parseInboxPos, pruneInbox, type InboxPos } from '../lib/inbox';
@@ -553,7 +554,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       try {
         const res = await api.sendMessage(id, text, images);
         upsertAgent(res.agent);
-        if (res.queued) patchTranscript(id, (t) => updatePending(t, localId, { queued: true }));
+        if (res.queued) patchTranscript(id, (t) => updatePending(t, localId, { queued: true, held: heldReason(res.agent.status.work) }));
       } catch (e) {
         patchTranscript(id, (t) => updatePending(t, localId, { failed: errText(e) }));
       }

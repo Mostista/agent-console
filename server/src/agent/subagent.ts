@@ -74,7 +74,7 @@ export function subagentPrompt(own: string, parentName: string | null, helperPat
     CHECK_HINT(helperPath) +
     BRIEF_REPORT_ASK +
     `That reply goes to ${boss}, who may send follow-ups; treat each as more work on the same task. ` +
-    'Ask your parent with `request` only when you cannot proceed.';
+    'You cannot message other workers: put what another worker must know in your report under Open. Ask your parent with `request` only when you cannot proceed.';
   return own.trim() === '' ? note : `${own.trim()}\n\n${note}`;
 }
 
@@ -83,11 +83,19 @@ export function neutralizeResultText(text: string): string {
   return neutralizeAgentText(text).replace(/^([ \t]*)(\[result from)/gim, (_m, indent: string, prefix: string) => `${indent}\\${prefix}`);
 }
 
-/** The result text as the parent will read it, cut to MAX_RESULT_CHARS with a short note (the full text stays in the subagent's chat). */
-export function capResult(text: string, max: number = MAX_RESULT_CHARS): string {
+/** What a report longer than MAX_RESULT_CHARS keeps of its start and of its end (the end holds what is still open). */
+export const RESULT_HEAD_CHARS = 5000;
+export const RESULT_TAIL_CHARS = 2500;
+
+/**
+ * The result text as the parent will read it. A report longer than `max` keeps its first RESULT_HEAD_CHARS and last RESULT_TAIL_CHARS
+ * characters around a short note (the full text stays in the worker's chat).
+ */
+export function capResult(text: string, name: string, max: number = MAX_RESULT_CHARS): string {
   const t = text.trim();
   if (t.length <= max) return t;
-  return `${t.slice(0, max).trimEnd()}\n[cut: ${t.length - max} more characters, see the subagent's chat]`;
+  const cut = t.length - RESULT_HEAD_CHARS - RESULT_TAIL_CHARS;
+  return `${t.slice(0, RESULT_HEAD_CHARS)}\n[cut: ${cut} characters, see ${name}'s chat]\n${t.slice(t.length - RESULT_TAIL_CHARS)}`;
 }
 
 /** Tokens as "82k" / "23.4k" / "0.6k": one decimal at most, no trailing ".0". */
@@ -112,7 +120,7 @@ export function formatUsageFooter(name: string, usage: WorkerUsage): string {
 
 /** "[result from <name>]\n<final text>\n(<name>: ...)": what the parent receives when a subagent is done. The footer is left out when `usage` is. */
 export function formatResultMessage(name: string, text: string, usage?: WorkerUsage): string {
-  const body = capResult(neutralizeResultText(text));
+  const body = capResult(neutralizeResultText(text), name);
   const footer = usage ? `\n${formatUsageFooter(name, usage)}` : '';
   return `${RESULT_PREFIX}${name}]\n${body === '' ? '(no output)' : body}${footer}`;
 }
@@ -138,7 +146,7 @@ export interface TeamEntry {
 /** The most workers the roster line names; the rest are counted as "(+N)". */
 export const ROSTER_MAX = 6;
 /** Closing words of the roster line when at least one worker is idle after a report. */
-export const ROSTER_IDLE_HINT = 'Idle workers: follow-up, retire, or leave.';
+export const ROSTER_IDLE_HINT = 'Idle workers take more work by message.';
 
 const minutes = (seconds: number): string => (seconds < 60 ? '<1m' : `${Math.floor(seconds / 60)}m`);
 
@@ -161,11 +169,21 @@ export function formatRoster(entries: readonly TeamEntry[]): string {
   return `team: ${ordered.slice(0, ROSTER_MAX).map(rosterPart).join(' · ')}${more}${hint}`;
 }
 
-/** The `team` tool's reply: one line per worker ("scout: working, 0 reports, 12.5k tokens, 41s"), or a short note when there are none. */
+/** What the `team` tool says about a member that has never been given a task. */
+export const IDLE_MEMBER_NOTE = 'idle (no task yet: message it to give it work)';
+
+/**
+ * The `team` tool's reply: one line per worker ("scout: working, 0 reports, 12.5k tokens, 41s"; a member with no task yet:
+ * "designer: idle (no task yet: message it to give it work)"), or a short note when there are none.
+ */
 export function formatTeam(entries: readonly TeamEntry[]): string {
   if (entries.length === 0) return 'no workers';
   return entries
-    .map((e) => `${e.name}: ${e.state}, ${e.reports} report${e.reports === 1 ? '' : 's'}, ${formatK(e.tokens)} tokens${e.seconds === null ? '' : `, ${e.seconds}s`}`)
+    .map((e) =>
+      e.state === 'idle'
+        ? `${e.name}: ${IDLE_MEMBER_NOTE}`
+        : `${e.name}: ${e.state}, ${e.reports} report${e.reports === 1 ? '' : 's'}, ${formatK(e.tokens)} tokens${e.seconds === null ? '' : `, ${e.seconds}s`}`,
+    )
     .join('\n');
 }
 
@@ -186,9 +204,9 @@ export function taskHeadline(task: string): string {
 
 // ---- the worker's files and the report it ends with ----
 
-/** The optional structured field of `spawn`: the files the worker owns. */
+/** The structured field of `spawn`: the files the worker owns (required; empty when it writes no files). */
 export interface BriefFields {
-  owns?: string[];
+  owns: string[];
 }
 
 /** The three headings of a report, in the order the worker writes them. */
@@ -268,21 +286,38 @@ const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every(
 const cleanList = (v: string[], max: number): string[] => v.map((x) => oneLine(x).slice(0, max)).filter((x) => x !== '');
 const unsafePath = (p: string): boolean => /^([a-z]:|[\\/])/i.test(p) || p.split(/[\\/]/).includes('..');
 
-/** The structured fields of a `spawn` call. A malformed field is an error with a short text the parent sees. */
+/** The structured fields of a `spawn` call. A malformed field is an error with a short text the parent sees. `owns` is required. */
 export function parseSpawnFields(input: Record<string, unknown>): { ok: true; fields: SpawnFields } | { ok: false; error: string } {
   const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
-  const brief: BriefFields = {};
-  if (input.owns !== undefined && input.owns !== null) {
-    if (!isStringList(input.owns)) return fail('error: owns must be a list of relative paths');
-    const owns = cleanList(input.owns, 200).slice(0, 30);
-    const bad = owns.find(unsafePath);
-    if (bad) return fail(`error: owns must be relative paths inside the work folder (${bad})`);
-    if (owns.length > 0) brief.owns = owns;
-  }
+  if (input.owns === undefined || input.owns === null) return fail('error: owns is required: the files the worker writes ([] when it writes none)');
+  if (!isStringList(input.owns)) return fail('error: owns must be a list of relative paths');
+  const owns = cleanList(input.owns, 200).slice(0, 30);
+  const bad = owns.find(unsafePath);
+  if (bad) return fail(`error: owns must be relative paths inside the work folder (${bad})`);
+  const brief: BriefFields = { owns };
   let items: string[] = [];
   if (input.items !== undefined && input.items !== null) {
     if (!isStringList(input.items)) return fail('error: items must be a list of board item ids');
     items = cleanList(input.items, 20).slice(0, 20);
   }
   return { ok: true, fields: { brief, items } };
+}
+
+/** An `owns` entry as the owns guard compares it: lower-case, forward slashes, no leading ./ or trailing /. */
+const ownsKey = (p: string): string => p.split('\\').join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '').toLowerCase();
+
+/** True when two `owns` entries cover a common file: the same path, or one is a folder the other is inside. */
+export function ownsOverlap(a: string, b: string): boolean {
+  const x = ownsKey(a);
+  const y = ownsKey(b);
+  if (x === '' || y === '') return false;
+  return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+}
+
+/** The first of `owns` that overlaps what a sibling owns, with that sibling's name; null when none does. */
+export function ownsConflict(owns: readonly string[], siblings: ReadonlyArray<{ name: string; owns: readonly string[] }>): { path: string; owner: string } | null {
+  for (const p of owns) {
+    for (const s of siblings) if (s.owns.some((o) => ownsOverlap(p, o))) return { path: p, owner: s.name };
+  }
+  return null;
 }

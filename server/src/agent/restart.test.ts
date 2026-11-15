@@ -156,8 +156,8 @@ describe('pauseAll', () => {
     rt.manager.updateSettings({ maxConcurrentAgents: 1 });
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config.id;
     const c = rt.manager.createAgent({ name: 'gamma' }).config.id;
-    const a = rt.manager.spawnSubagent(boss, { name: 'alpha', task: 'hang' }).config.id;
-    const b = rt.manager.spawnSubagent(boss, { name: 'beta', task: 'hello' }).config.id;
+    const a = rt.manager.spawnSubagent(boss, { name: 'alpha', task: 'hang', owns: [] }).config.id;
+    const b = rt.manager.spawnSubagent(boss, { name: 'beta', task: 'hello', owns: [] }).config.id;
     await until(() => stateOf(rt, a) === 'working');
     expect(rt.manager.getAgent(b).status.queued).toBe(1); // no free worker slot
 

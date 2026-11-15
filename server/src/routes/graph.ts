@@ -9,8 +9,8 @@ export interface GraphRoutesDeps {
 }
 
 /**
- * Phase 4 routes (contract: shared/src/graph.ts): positions reset, finish and revive, the Completed shelf, the message log
- * and the per-agent timeline. All of them are the user's side (the per-run secret is checked for every change in app.ts).
+ * The graph's routes (contract: shared/src/graph.ts): positions reset, finish and revive, the Completed shelf, the message log
+ * and the timelines. All of them are the user's side (the per-run secret is checked for every change in app.ts).
  */
 export async function registerGraphRoutes(app: FastifyInstance, deps: GraphRoutesDeps): Promise<void> {
   const { manager } = deps;
@@ -42,6 +42,12 @@ export async function registerGraphRoutes(app: FastifyInstance, deps: GraphRoute
   app.get<{ Params: { id: string } }>('/api/agents/:id/timeline', async (req): Promise<{ events: TimelineEvent[] }> => {
     const { limit } = parseTimelineQuery(req.query);
     return { events: manager.timeline(req.params.id, limit) };
+  });
+
+  // The whole team's timeline, newest first.
+  app.get('/api/timeline', async (req): Promise<{ events: TimelineEvent[] }> => {
+    const { limit } = parseTimelineQuery(req.query);
+    return { events: manager.teamTimeline(limit) };
   });
 
   // The handoff chain behind the gen pill (contract: GenerationInfo in shared/src/graph.ts), oldest first.

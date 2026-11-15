@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { renameAgent } from '../lib/agentActions';
+import { isSpawned } from '../lib/agentView';
 import { useMenu } from '../state/menuStore';
 import { GRAPH_TAB, useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -71,7 +72,10 @@ function RenameField({ id, name }: { id: string; name: string }) {
 export function InlineName({ id, className }: { id: string; className?: string }) {
   const name = useStore((s) => s.agents[id]?.config.name ?? '');
   const renaming = useMenu((s) => s.renaming === id);
-  const sub = useStore((s) => Boolean(s.agents[id]?.config.spawnedBy));
+  const sub = useStore((s) => {
+    const c = s.agents[id]?.config;
+    return c ? isSpawned(c) : false;
+  });
   if (renaming) return <RenameField id={id} name={name} />;
   // A subagent's card (className given: the graph node, not the tab) carries a small "sub" tag after the name.
   if (sub && className) {

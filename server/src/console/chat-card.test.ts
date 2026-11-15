@@ -60,7 +60,7 @@ describe('onAgentIdle: the card', () => {
 
   it('makes no card for a subagent, a finished agent, or an unknown agent', async () => {
     const { rt, svc, boss, w } = setup();
-    expect(svc.spawn(boss, { name: 'helper', task: 'hang' })).toMatch(/^Started helper/);
+    expect(svc.spawn(boss, { owns: [], name: 'helper', task: 'hang' })).toMatch(/^Started helper/);
     const sub = rt.manager.listAgents().find((a) => a.config.name === 'helper')!.config.id;
     expect(svc.onAgentIdle(sub, QUESTION)).toBeNull();
     expect(svc.onAgentIdle('ghost', QUESTION)).toBeNull();
@@ -204,7 +204,7 @@ describe('end to end with the fake CLI: the turn ends asking', () => {
 
   it('a subagent whose result is a question makes no card (the parent gets the result)', async () => {
     const { rt, svc, boss } = setup();
-    expect(svc.spawn(boss, { name: 'helper', task: 'ask' })).toMatch(/^Started helper/);
+    expect(svc.spawn(boss, { owns: [], name: 'helper', task: 'ask' })).toMatch(/^Started helper/);
     const sub = rt.manager.listAgents().find((a) => a.config.name === 'helper')!.config.id;
     await until(() => rt.manager.getAgent(sub).reported === true);
     expect(items(rt, sub)).toEqual([]);

@@ -1,61 +1,111 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentSummary } from '@console/shared';
-import { ACTIVITY_MAX, activityFor, clipActivity, firstRunPanel, present, reportsLabel, teamPauseAction, toolPhrase } from './agentView';
+import type { AgentSummary, InterruptCause, WorkState } from '@console/shared';
+import { ACTIVITY_MAX, activityFor, clipActivity, countWork, firstRunPanel, isSpawned, present, reportsLabel, toolPhrase } from './agentView';
 
-function agent(state: AgentSummary['status']['state'], queued = 0): AgentSummary {
+function agent(state: AgentSummary['status']['state'], queued = 0, work: WorkState = 'ready', interrupted: InterruptCause | null = null): AgentSummary {
   return {
     config: { id: 'a', name: 'a', role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null },
     status: {
       agentId: 'a', state, generation: 1, sessionId: null, contextTokens: 0, contextWindow: null, handoffThreshold: 100_000,
-      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued, paused: false, board: null, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
+      tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0, fastMode: null, queued, paused: false, work, interrupted, board: null, error: null, updatedAt: '2026-10-30T10:00:00.000Z',
     },
   };
 }
+const w = (work: WorkState, extra: { queued?: number; interrupted?: InterruptCause | null; error?: string } = {}): AgentSummary => {
+  const a = agent('waiting', extra.queued ?? 0, work, extra.interrupted ?? null);
+  if (extra.error !== undefined) a.status.error = extra.error;
+  return a;
+};
+const line = (p: { label: string; detail: string }) => (p.detail ? `${p.label} · ${p.detail}` : p.label);
 
-describe('present', () => {
-  it('a working agent reads "Working" with what it is doing, and no waiting flag', () => {
-    expect(present(agent('working'), 'running Bash')).toEqual({ tone: 'work', label: 'Working', detail: 'running Bash', waiting: false });
+describe('present: one status line from status.work', () => {
+  const RESET = new Date(2026, 10, 10, 14, 0, 0).toISOString();
+  const NOW = new Date(2026, 10, 10, 9, 0, 0).getTime();
+  const limit = { kind: 'five_hour' as const, resetsAt: RESET, since: RESET };
+
+  it('every work state has its label and detail', () => {
+    expect(line(present(w('idle'), undefined))).toBe('Idle · not started');
+    expect(line(present(w('queued'), undefined))).toBe('Queued · waiting for a worker slot');
+    expect(line(present(w('starting'), undefined))).toBe('Starting · launching claude');
+    expect(line(present(w('working'), 'running Bash'))).toBe('Working · running Bash');
+    expect(line(present(w('working'), undefined))).toBe('Working');
+    expect(line(present(w('ready'), undefined))).toBe('Idle · ready');
+    expect(line(present(w('asking'), undefined, false, { parentName: 'lead' }))).toBe('Waiting · asked lead');
+    expect(line(present(w('stopped'), undefined))).toBe('Stopped');
+    expect(line(present(w('error', { error: 'boom\nstack' }), undefined))).toBe('Error · boom');
+    expect(line(present(w('finished'), undefined))).toBe('Finished');
   });
 
-  it('a pending blocking approval reads "Waiting for you" and drops the activity detail', () => {
-    expect(present(agent('working'), 'running Bash', true)).toEqual({ tone: 'work', label: 'Waiting for you', detail: '', waiting: true });
+  it('reported shows the report count only where there is room', () => {
+    const r = { ...w('reported'), reports: 3 };
+    expect(line(present(r, undefined))).toBe('Reported');
+    expect(line(present(r, undefined, false, { reports: true }))).toBe('Reported · 3 reports');
   });
 
-  it('keeps the queued count next to the waiting label', () => {
-    expect(present(agent('working', 2), undefined, true)).toMatchObject({ label: 'Waiting for you', detail: '2 queued' });
+  it('paused says what happens on resume, else how many messages are held', () => {
+    expect(line(present(w('paused', { interrupted: 'pause', queued: 2 }), undefined))).toBe('Paused · continues its turn on resume');
+    expect(line(present(w('paused', { queued: 2 }), undefined))).toBe('Paused · 2 held');
+    expect(line(present(w('paused'), undefined))).toBe('Paused');
+  });
+
+  it('interrupted names what the console does next', () => {
+    expect(line(present(w('interrupted', { interrupted: 'restart' }), undefined))).toBe('Interrupted · resuming');
+    expect(line(present(w('interrupted', { interrupted: 'stall' }), undefined))).toBe('Interrupted · restarting');
+    expect(line(present(w('interrupted', { interrupted: 'error' }), undefined))).toBe('Interrupted · retrying in a minute');
+    expect(line(present(w('interrupted', { interrupted: 'pause' }), undefined))).toBe('Interrupted');
+    expect(line(present(w('interrupted', { interrupted: 'limit' }), undefined))).toBe('Interrupted');
+  });
+
+  it('limit reads Waiting with the reset time, the date added when it is not today', () => {
+    expect(line(present(w('limit'), undefined, false, { limit, now: NOW }))).toBe('Waiting · usage limit, resumes 14:00');
+    expect(present(w('limit'), undefined, false, { limit, now: NOW - 86_400_000 }).detail).toMatch(/^usage limit, resumes \w{3} 10 Nov 14:00$/);
+    expect(line(present(w('limit'), undefined))).toBe('Waiting · usage limit');
+  });
+
+  it('tones: working and starting work, error error, paused paused, the rest idle', () => {
+    expect(present(w('working'), undefined).tone).toBe('work');
+    expect(present(w('starting'), undefined).tone).toBe('work');
+    expect(present(w('error'), undefined).tone).toBe('error');
+    expect(present(w('paused'), undefined).tone).toBe('paused');
+    for (const s of ['idle', 'queued', 'ready', 'reported', 'asking', 'interrupted', 'limit', 'stopped', 'finished'] as const) expect(present(w(s), undefined).tone).toBe('idle');
+  });
+
+  it('appends the queued count only for working and ready', () => {
+    expect(line(present(w('working', { queued: 2 }), 'thinking'))).toBe('Working · thinking · 2 queued');
+    expect(line(present(w('ready', { queued: 1 }), undefined))).toBe('Idle · ready · 1 queued');
+    expect(line(present(w('reported', { queued: 1 }), undefined))).toBe('Reported');
+    expect(line(present(w('queued', { queued: 1 }), undefined))).toBe('Queued · waiting for a worker slot');
+  });
+
+  it('a pending blocking approval reads "Waiting for you" and drops the detail, keeping the queued count', () => {
+    expect(present(w('working'), 'running Bash', true)).toEqual({ tone: 'work', label: 'Waiting for you', detail: '', waiting: true });
+    expect(present(w('working', { queued: 2 }), undefined, true)).toMatchObject({ label: 'Waiting for you', detail: '2 queued' });
+    expect(present(w('reported'), undefined, true).label).toBe('Waiting for you');
+  });
+
+  it('reportsLabel counts results', () => {
+    expect(reportsLabel(w('ready'))).toBe('');
+    expect(reportsLabel({ ...w('reported'), reports: 1 })).toBe('1 report');
+    expect(reportsLabel({ ...w('working'), reports: 3 })).toBe('3 reports');
   });
 });
 
-describe('reported workers', () => {
-  const reported = (state: AgentSummary['status']['state'], reports = 1, extra: Partial<AgentSummary> = {}): AgentSummary => ({ ...agent(state), reported: true, reports, ...extra });
+describe('header counts', () => {
+  it('sorts every work state into one count, and the counts add up', () => {
+    const all: WorkState[] = ['idle', 'queued', 'starting', 'working', 'ready', 'reported', 'asking', 'paused', 'interrupted', 'limit', 'stopped', 'error', 'finished'];
+    const c = countWork([...all.map((s) => w(s)), undefined]);
+    expect(c).toEqual({ total: 13, working: 2, waiting: 5, idle: 4, failed: 1, done: 1 });
+    expect(c.working + c.waiting + c.idle + c.failed + c.done).toBe(c.total);
+    expect(countWork([])).toEqual({ total: 0, working: 0, waiting: 0, idle: 0, failed: 0, done: 0 });
+  });
+});
 
-  it('an idle worker that delivered a result reads "Reported" in the idle tone', () => {
-    expect(present(reported('waiting'), undefined)).toEqual({ tone: 'idle', label: 'Reported', detail: '', waiting: false });
-    expect(present(reported('idle'), undefined).label).toBe('Reported');
-  });
-  it('is not reported while it works on a follow-up, nor after an error, a pause or finishing', () => {
-    expect(present(reported('working', 1, { reported: false }), 'thinking').label).toBe('Working');
-    expect(present(reported('working'), 'thinking').label).toBe('Working');
-    expect(present(reported('error'), undefined).label).toBe('Error');
-    const paused = reported('waiting');
-    paused.status.paused = true;
-    expect(present(paused, undefined).label).toBe('Paused');
-    expect(present({ ...reported('waiting'), finished: { at: '', durationMs: 0, tokens: 0, report: { outcome: '', workedWith: [], decisions: [], source: 'agent' } } }, undefined).label).toBe('Finished');
-  });
-  it('keeps the queued count and a pending approval wins over the label', () => {
-    expect(present(reported('waiting'), undefined).detail).toBe('');
-    const q = reported('waiting');
-    q.status.queued = 2;
-    expect(present(q, undefined).detail).toBe('2 queued');
-    expect(present(reported('waiting'), undefined, true).label).toBe('Waiting for you');
-  });
-  it('an agent without the new fields behaves as before', () => {
-    expect(present(agent('waiting'), undefined)).toEqual({ tone: 'idle', label: 'Idle', detail: 'ready', waiting: false });
-  });
-  it('reportsLabel counts results', () => {
-    expect(reportsLabel(agent('waiting'))).toBe('');
-    expect(reportsLabel(reported('waiting', 1))).toBe('1 report');
-    expect(reportsLabel(reported('working', 3))).toBe('3 reports');
+describe('isSpawned', () => {
+  it('is true only for an agent created by spawn, not for one put under an orchestrator', () => {
+    const a = w('ready');
+    expect(isSpawned(a.config)).toBe(false);
+    expect(isSpawned({ ...a.config, spawnedBy: 'lead' })).toBe(false);
+    expect(isSpawned({ ...a.config, spawnedBy: 'lead', spawned: true })).toBe(true);
   });
 });
 
@@ -117,21 +167,6 @@ describe('activity phrases', () => {
     expect(activityFor('thinking')).toBe('thinking');
     expect(activityFor('assistant_text')).toBe('writing');
     expect(activityFor('turn_end')).toBeNull();
-  });
-});
-
-describe('Pause all / Resume all', () => {
-  const paused = (finished = false): AgentSummary => {
-    const a = agent('waiting');
-    return { ...a, status: { ...a.status, paused: true }, finished: finished ? { at: '', durationMs: 0, tokens: 0, report: { outcome: '', workedWith: [], decisions: [], source: 'agent' } } : null };
-  };
-  it('reads Resume all while any unfinished agent is paused', () => {
-    expect(teamPauseAction([agent('working'), paused()])).toBe('resume');
-  });
-  it('reads Pause all when none is paused, or only finished agents are', () => {
-    expect(teamPauseAction([])).toBe('pause');
-    expect(teamPauseAction([agent('working'), agent('idle')])).toBe('pause');
-    expect(teamPauseAction([agent('working'), paused(true)])).toBe('pause');
   });
 });
 

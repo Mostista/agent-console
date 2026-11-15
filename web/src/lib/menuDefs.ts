@@ -4,7 +4,6 @@
  * structure (what is shown, hidden or disabled, and which action each item calls) without a browser.
  */
 import type { AgentMode, AgentSummary, EffortLevel } from '@console/shared';
-import { isBusy } from './agentView';
 import { finishNeedsConfirm, isFinished } from './shelfLogic';
 
 type EntryId = string;
@@ -189,7 +188,7 @@ export function buildAgentMenu(input: AgentMenuInput): Entry[] {
   const session: Entry[] = [
     agent.status.paused
       ? { type: 'item', id: 'session-resume', label: 'Resume', hint: agent.status.queued > 0 ? `${agent.status.queued} held` : undefined, onSelect: () => actions.resume(ids) }
-      : { type: 'item', id: 'session-pause', label: 'Pause', hint: isBusy(agent.status.state) ? 'after this turn' : undefined, onSelect: () => actions.pause(ids) },
+      : { type: 'item', id: 'session-pause', label: 'Pause', onSelect: () => actions.pause(ids) },
     {
       type: 'item',
       id: 'session-fresh',

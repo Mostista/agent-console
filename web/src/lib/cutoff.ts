@@ -1,14 +1,79 @@
-/** The weekly cutoff as the UI shows it (docs/autonomy-plan.md T2). Pure, so the bar, the chip and the slider are unit-tested. */
-import type { CutoffState, UsageSummary } from '@console/shared';
+/** Usage limits and the weekly cutoff as the UI shows them. Pure, so the usage bar, the status lines and the slider are unit-tested. */
+import type { UsageLimit, UsageSummary } from '@console/shared';
 import { WEEKLY_CUTOFF_DEFAULT, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN, cutoffPercent, formatCutoffDate, pastCutoff } from '@console/shared';
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** A reset time as "14:00" when it is today (local time), else with the date: "Tue 10 Nov 14:00". Empty when unparsable. */
+export function resumeClock(iso: string | null | undefined, now: number = Date.now()): string {
+  const t = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  const today = new Date(now);
+  const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  return sameDay ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : formatCutoffDate(iso);
+}
+
+/** A reset time as day and clock: "Tue 14:00". Empty when unparsable. */
+export function dayClock(iso: string | null | undefined): string {
+  const t = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  return `${DAYS[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** The usage bar's line for a limit in force: "Usage limit reached · resumes 14:00" and so on. */
+export function limitText(limit: UsageLimit, now: number = Date.now()): string {
+  switch (limit.kind) {
+    case 'five_hour': {
+      const when = resumeClock(limit.resetsAt, now);
+      return `Usage limit reached${when ? ` · resumes ${when}` : ''}`;
+    }
+    case 'weekly': {
+      const when = dayClock(limit.resetsAt);
+      return `Weekly limit reached${when ? ` · resumes ${when}` : ''}`;
+    }
+    case 'weekly_cutoff': {
+      const when = dayClock(limit.resetsAt);
+      const pct = limit.utilization === undefined ? '' : ` (${cutoffPercent(limit.utilization)}%)`;
+      return `Weekly cutoff reached${pct}${when ? ` · resumes ${when}` : ''}`;
+    }
+  }
+}
+
+/** What the usage bar says the team is waiting for, and which team button sits next to it. */
+export interface TeamStatus {
+  /** Empty when nothing is waited for. */
+  text: string;
+  /** Amber: only for a usage limit. */
+  amber: boolean;
+  /** pause: "Pause all"; resume: "Resume all"; keep: "Keep paused" (pauses the team before the restart grace ends). */
+  button: 'pause' | 'resume' | 'keep';
+}
+
+export function teamStatus(usage: UsageSummary | null | undefined, now: number = Date.now()): TeamStatus {
+  const button: TeamStatus['button'] = usage?.teamPaused ? 'resume' : usage?.resumeAfterRestart ? 'keep' : 'pause';
+  if (!usage) return { text: '', amber: false, button };
+  if (usage.limit) return { text: limitText(usage.limit, now), amber: true, button };
+  const restart = usage.resumeAfterRestart;
+  if (restart && !usage.teamPaused) {
+    const at = Date.parse(restart.at);
+    const secs = Number.isNaN(at) ? 0 : Math.max(0, Math.ceil((at - now) / 1000));
+    const n = restart.agents.length;
+    return { text: `Continuing ${n} interrupted ${n === 1 ? 'agent' : 'agents'} in ${secs}s`, amber: false, button };
+  }
+  if (usage.teamPaused) return { text: 'Team paused', amber: false, button };
+  return { text: '', amber: false, button };
+}
 
 /** The "Week" cell of the usage bar. */
 export interface WeekCell {
   /** Whole percent of the week used; null without data. */
   pct: number | null;
-  /** Past the cutoff (or cut off): the fill and the percent turn red. */
+  /** Past the cutoff (or a weekly limit is in force): the fill and the percent turn red. */
   over: boolean;
-  /** "resets Tue 10 Nov 14:00" while past the cutoff; empty otherwise. */
+  /** "resets Tue 10 Nov 14:00" while over; empty otherwise. */
   reset: string;
   /** Tooltip of the track. */
   title: string;
@@ -19,23 +84,14 @@ export function weekCell(usage: UsageSummary | null | undefined, weeklyCutoff: n
   const limit = weeklyCutoff ?? WEEKLY_CUTOFF_DEFAULT;
   if (!week) return { pct: null, over: false, reset: '', title: 'No usage data yet. It appears after the first agent run.' };
   const pct = cutoffPercent(week.utilization);
-  const over = usage?.cutoff != null || pastCutoff(week, limit);
-  const when = formatCutoffDate(usage?.cutoff?.resetsAt ?? week.resetsAt);
+  const weekly = usage?.limit && usage.limit.kind !== 'five_hour' ? usage.limit : null;
+  const over = weekly !== null || pastCutoff(week, limit);
+  const when = formatCutoffDate(weekly?.resetsAt ?? week.resetsAt);
   const reset = over && when ? `resets ${when}` : '';
   const title = over
-    ? `${pct}% of your weekly Max plan limit: past the ${cutoffPercent(limit)}% cutoff, so everything is stopped until it ${reset || 'resets'}`
+    ? `${pct}% of your weekly Max plan limit: past the ${cutoffPercent(limit)}% cutoff, so nothing starts until it ${reset || 'resets'}`
     : `${pct}% of your weekly Max plan limit (everything stops at ${cutoffPercent(limit)}%)`;
   return { pct, over, reset, title };
-}
-
-/** The "cut off" chip in the header, or null while the console is not cut off. */
-export function cutoffChip(cutoff: CutoffState | null | undefined): { text: string; title: string } | null {
-  if (!cutoff) return null;
-  const when = formatCutoffDate(cutoff.resetsAt);
-  return {
-    text: `cut off${when ? ` · resets ${when}` : ''}`,
-    title: `Weekly cutoff: usage is at ${cutoffPercent(cutoff.utilization)}% of the week (the cutoff is ${cutoffPercent(cutoff.cutoff)}%). Every agent is stopped; starts, messages and spawns are refused, and messages agents send are held until the week resets${when ? ` ${when}` : ''}.`,
-  };
 }
 
 // ---- the slider: whole percents between the setting's bounds ----

@@ -24,7 +24,10 @@ import {
   inboxFootprint,
   inboxResizeEdge,
   isCompactTop,
+  loadActivitySeen,
   loadInboxView,
+  newSinceSplit,
+  saveActivitySeen,
   loadLayoutPrefs,
   loadRolePick,
   saveInboxView,
@@ -266,6 +269,30 @@ describe('inbox column view', () => {
     s.data.set('console.layout.inboxView', 'nonsense');
     expect(loadInboxView(s)).toBe('inbox');
     expect(loadInboxView(null)).toBe('inbox');
+  });
+});
+
+describe('Activity: new since you last looked', () => {
+  const T = Date.parse('2026-11-16T10:00:00.000Z');
+  const ev = (id: string, offsetS: number) => ({ id, at: new Date(T + offsetS * 1000).toISOString() });
+  it('remembers when the view was last visible', () => {
+    const s = fakeStorage();
+    expect(loadActivitySeen(s)).toBeNull();
+    saveActivitySeen(T, s);
+    expect(loadActivitySeen(s)).toBe(T);
+    s.data.set('console.layout.activitySeen', 'nonsense');
+    expect(loadActivitySeen(s)).toBeNull();
+    expect(loadActivitySeen(null)).toBeNull();
+  });
+  it('puts the line above the first event that is not newer, only when something new sits above it', () => {
+    const feed = [ev('c', 30), ev('b', 10), ev('a', -5), ev('z', -60)];
+    expect(newSinceSplit(feed, T)).toBe('a');
+    expect(newSinceSplit(feed, T + 20_000)).toBe('b');
+    expect(newSinceSplit(feed, T + 60_000)).toBeNull(); // nothing new
+    expect(newSinceSplit(feed, T - 120_000)).toBeNull(); // nothing older
+    expect(newSinceSplit(feed, null)).toBeNull(); // never looked
+    expect(newSinceSplit([], T)).toBeNull();
+    expect(newSinceSplit([ev('b', 0)], T)).toBeNull(); // at the time counts as seen
   });
 });
 

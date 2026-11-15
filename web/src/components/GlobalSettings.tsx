@@ -290,7 +290,7 @@ function TeamSection() {
       <Row label="Worker effort" hint="Lower effort is faster and uses fewer tokens; workers check their work less." stack>
         <EffortControl value={settings?.workerEffort ?? null} onChange={(workerEffort) => void updateSettings({ workerEffort })} />
       </Row>
-      <Row label="Agents working at once" htmlFor="gs-max" hint="More agents than this wait for a free slot.">
+      <Row label="Workers working at once" htmlFor="gs-max" hint="More workers than this wait for a free slot. Agents you talk to always run.">
         <input
           id="gs-max"
           className="txt num"

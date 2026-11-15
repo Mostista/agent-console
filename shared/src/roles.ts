@@ -1,6 +1,6 @@
 import type { AgentConfig, AgentRole, EffortLevel } from './agent.js';
 
-/** Roles offered in pickers, in order. 'governor' exists in the type only (phase 5) and is never offered. */
+/** Roles offered in pickers, in order. 'governor' exists in the type only and is never offered. */
 export const PICKER_ROLES = ['orchestrator', 'worker', 'reviewer', 'none'] as const satisfies readonly AgentRole[];
 export type PickerRole = (typeof PICKER_ROLES)[number];
 

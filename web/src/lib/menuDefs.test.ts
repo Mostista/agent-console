@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSummary } from '@console/shared';
 import { describeFailures } from './agentActions';
-import { present } from './agentView';
 import { buildAgentMenu, buildBatchMenu, buildCanvasMenu, commonValue, isConfigPanel, isItem, type Entry, type Item, type MenuActions } from './menuDefs';
 
 function agent(id: string, over: Partial<AgentSummary['config']> = {}, status: Partial<AgentSummary['status']> = {}): AgentSummary {
@@ -9,7 +8,7 @@ function agent(id: string, over: Partial<AgentSummary['config']> = {}, status: P
     config: { id, name: id, role: 'worker', customRole: null, fallbackModel: null, fastMode: false, model: 'claude-haiku-5-5', effort: 'medium', mode: 'lean', handoffThreshold: 100_000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null, ...over },
     status: {
       agentId: id, state: 'waiting', generation: 1, sessionId: 's', contextTokens: 10, contextWindow: null, handoffThreshold: 100_000, tokensUsedTotal: 0, tokensThisGen: 0, costUsd: 0,
-      fastMode: null, queued: 0, paused: false, board: null, error: null, updatedAt: 't', ...status,
+      fastMode: null, queued: 0, paused: false, work: 'ready', interrupted: null, board: null, error: null, updatedAt: 't', ...status,
     },
   };
 }
@@ -261,11 +260,5 @@ describe('helpers', () => {
         name,
       ),
     ).toBe('A: boom; B: failed and 1 more');
-  });
-
-  it('a paused agent presents as Paused, finishing its turn and counting held messages', () => {
-    expect(present(agent('a', {}, { paused: true }), undefined)).toEqual({ tone: 'paused', label: 'Paused', detail: '', waiting: false });
-    expect(present(agent('a', {}, { paused: true, state: 'working', queued: 2 }), 'thinking')).toEqual({ tone: 'paused', label: 'Paused', detail: 'finishing turn · 2 held', waiting: false });
-    expect(present(agent('a', {}, { paused: false, queued: 1 }), undefined).detail).toBe('ready · 1 queued');
   });
 });

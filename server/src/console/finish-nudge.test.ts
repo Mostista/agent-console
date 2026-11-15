@@ -59,9 +59,31 @@ describe('the finish nudge', () => {
     expect(count(rt, boss)).toBe(0);
   });
 
+  it('a turn that started a background command delivers nothing (it waits for the command); the next turn is judged on its own', async () => {
+    const { rt, svc, boss } = setup();
+    svc.onAgentToolCall(boss, 'Bash', { command: 'npm run dev', run_in_background: true });
+    svc.onAgentToolCall(boss, 'Bash', { command: 'ls' });
+    svc.onAgentTurnEnd(boss, DONE);
+    expect(count(rt, boss)).toBe(0);
+    svc.onAgentToolCall(boss, 'Bash', { command: 'ls', run_in_background: false });
+    svc.onAgentTurnEnd(boss, DONE);
+    await until(() => count(rt, boss) === 1);
+  });
+
+  it('the real path: a top-level agent whose turn ran a Bash call in the background gets no nudge (fake CLI)', async () => {
+    const { rt } = setup();
+    const solo = rt.manager.createAgent({ name: 'solo', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+    rt.manager.sendMessage(solo, 'bgbash', { origin: 'user' });
+    await until(() => rt.manager.getAgent(solo).status.state === 'waiting' && rt.manager.transcript(solo, 0, 100).items.some((i) => i.kind === 'turn_end'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(count(rt, solo)).toBe(0);
+    rt.manager.sendMessage(solo, 'bash', { origin: 'user' }); // a plain tool call: the nudge comes
+    await until(() => count(rt, solo) === 1);
+  });
+
   it('an agent with a worker gets nothing from this rule', () => {
     const { rt, svc, boss } = setup();
-    svc.spawn(boss, { name: 'w', task: 'hang' });
+    svc.spawn(boss, { owns: [], name: 'w', task: 'hang' });
     svc.onAgentToolCall(boss, 'Bash', { command: 'ls' });
     svc.onAgentTurnEnd(boss, DONE);
     expect(count(rt, boss)).toBe(0);

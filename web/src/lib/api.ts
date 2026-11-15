@@ -123,6 +123,8 @@ export const api = {
   setCwd: (id: string, path: string | null, create = false) => request<UpdateAgentResponse>('POST', `/api/agents/${id}/cwd`, { path, create }),
   workspaceAll: (path: string, create = false) => request<SetWorkspaceAllResponse>('POST', '/api/workspace/all', { path, create }),
   stop: (id: string) => request<AgentSummary>('POST', `/api/agents/${id}/stop`),
+  /** Ends the agent's own pause. 409 `team_paused` while the whole team is paused. */
+  resumeAgent: (id: string) => request<AgentSummary>('POST', `/api/agents/${id}/resume`),
   /** `before`: the newest `limit` items below that seq. `after`: items above that seq (catch-up). */
   transcript: (id: string, q: { before?: number; after?: number; limit?: number }) => {
     const params = new URLSearchParams();

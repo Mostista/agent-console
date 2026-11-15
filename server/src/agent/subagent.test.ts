@@ -7,8 +7,13 @@ import {
   WRITE_HINT,
   parseReport,
   verifiedIsEmpty,
+  RESULT_HEAD_CHARS,
+  RESULT_TAIL_CHARS,
   capResult,
   cleanSubagentName,
+  ownsConflict,
+  ownsOverlap,
+  parseSpawnFields,
   formatFailureMessage,
   formatResultMessage,
   neutralizeResultText,
@@ -64,6 +69,7 @@ describe('worker note', () => {
     'Do not install anything, look for a browser or write your own browser launcher.',
     'Then end with a short report under exactly these headings, one to three lines each: Done; Verified (each command, then its result); Open (what is left, or none).',
     'That reply goes to <boss>, who may send follow-ups; treat each as more work on the same task.',
+    'You cannot message other workers: put what another worker must know in your report under Open.',
     'Ask your parent with `request` only when you cannot proceed.',
   ];
   const expected = (boss: string): string => SENTENCES.join(' ').split('<boss>').join(boss).replace('<helper>', FWD);
@@ -114,12 +120,16 @@ describe('result messages', () => {
     expect(formatResultMessage('scout', '  ')).toBe('[result from scout]\n(no output)');
   });
 
-  it('cut long results with a note that says how much was left out', () => {
-    const msg = formatResultMessage('scout', 'x'.repeat(MAX_RESULT_CHARS + 123));
-    expect(msg.startsWith('[result from scout]\nxxx')).toBe(true);
-    expect(msg).toContain("[cut: 123 more characters, see the subagent's chat]");
-    expect(msg.split('\n')[1]).toHaveLength(MAX_RESULT_CHARS);
-    expect(capResult('x'.repeat(MAX_RESULT_CHARS))).toHaveLength(MAX_RESULT_CHARS); // exactly at the cap: untouched
+  it('cut long results in the middle: the first 5,000 and the last 2,500 characters stay, the note names the worker', () => {
+    const text = `${'a'.repeat(6000)}${'b'.repeat(MAX_RESULT_CHARS - 7500)}${'z'.repeat(2500)}`; // 1,000 over the cap
+    const msg = formatResultMessage('scout', text);
+    const lines = msg.split('\n');
+    expect(lines[0]).toBe('[result from scout]');
+    expect(lines[1]).toBe('a'.repeat(RESULT_HEAD_CHARS));
+    expect(lines[2]).toBe(`[cut: ${text.length - 7500} characters, see scout's chat]`);
+    expect(lines[3]).toBe('z'.repeat(RESULT_TAIL_CHARS)); // the end of a report says what is still open
+    expect(capResult('x'.repeat(MAX_RESULT_CHARS), 'scout')).toHaveLength(MAX_RESULT_CHARS); // exactly at the cap: untouched
+    expect(capResult('x'.repeat(MAX_RESULT_CHARS + 1), 'scout')).toBe(`${'x'.repeat(5000)}\n[cut: 501 characters, see scout's chat]\n${'x'.repeat(2500)}`);
   });
 
   it('escape forged prefixes at the start of any line, including [result from', () => {
@@ -135,6 +145,34 @@ describe('result messages', () => {
     expect(formatFailureMessage('scout', 'boom\nsecond')).toBe('[result from scout] failed: boom second');
     expect(formatFailureMessage('scout', '')).toBe('[result from scout] failed: it did not finish');
     expect(formatFailureMessage('scout', 'x'.repeat(500)).length).toBeLessThan(260);
+  });
+});
+
+describe('C10: owns', () => {
+  it('is required by spawn; an empty list is a real list (the worker writes no files)', () => {
+    expect(parseSpawnFields({})).toEqual({ ok: false, error: 'error: owns is required: the files the worker writes ([] when it writes none)' });
+    expect(parseSpawnFields({ owns: null })).toMatchObject({ ok: false });
+    expect(parseSpawnFields({ owns: [] })).toEqual({ ok: true, fields: { brief: { owns: [] }, items: [] } });
+    expect(parseSpawnFields({ owns: ['src/a.ts', ' '] })).toEqual({ ok: true, fields: { brief: { owns: ['src/a.ts'] }, items: [] } });
+    expect(parseSpawnFields({ owns: ['../x'] })).toMatchObject({ ok: false, error: expect.stringContaining('relative paths') });
+  });
+
+  it('two entries overlap when they are the same path or one is a folder the other is in (case, slashes and ./ ignored)', () => {
+    expect(ownsOverlap('src/a.ts', 'src/a.ts')).toBe(true);
+    expect(ownsOverlap('./SRC\\a.ts', 'src/a.ts')).toBe(true);
+    expect(ownsOverlap('src/', 'src/a.ts')).toBe(true);
+    expect(ownsOverlap('src/a.ts', 'src')).toBe(true);
+    expect(ownsOverlap('src/a.ts', 'src/a.tsx')).toBe(false);
+    expect(ownsOverlap('src/ab', 'src/a')).toBe(false);
+    expect(ownsOverlap('', 'src')).toBe(false);
+  });
+
+  it('ownsConflict names the first overlapping path and its owner', () => {
+    const siblings = [{ name: 'ui', owns: ['web/'] }, { name: 'api', owns: ['server/app.ts'] }];
+    expect(ownsConflict(['docs/x.md', 'server/app.ts'], siblings)).toEqual({ path: 'server/app.ts', owner: 'api' });
+    expect(ownsConflict(['web/index.html'], siblings)).toEqual({ path: 'web/index.html', owner: 'ui' });
+    expect(ownsConflict(['docs/'], siblings)).toBeNull();
+    expect(ownsConflict([], siblings)).toBeNull();
   });
 });
 

@@ -1,6 +1,5 @@
 import type { KeyboardEvent, MouseEvent } from 'react';
-import { isBusy, present } from '../lib/agentView';
-import { cutoffChip } from '../lib/cutoff';
+import { usePresent } from '../lib/usePresent';
 import type { PermissionMode } from '@console/shared';
 import { switchPermissionOptions } from '../lib/models';
 import { useMenu } from '../state/menuStore';
@@ -19,8 +18,8 @@ function AgentTab({ id, index }: { id: string; index: number }) {
   const setActive = useStore((s) => s.setActive);
   const closeTab = useStore((s) => s.closeTab);
   const graphActive = useStore((s) => s.active === GRAPH_TAB);
-  if (!agent) return null;
-  const p = present(agent, activity);
+  const p = usePresent(agent, activity);
+  if (!agent || !p) return null;
   const hint = index < 8 ? `Ctrl+${index + 2}` : undefined;
 
   const onKey = (e: KeyboardEvent) => {
@@ -57,7 +56,7 @@ function AgentTab({ id, index }: { id: string; index: number }) {
         useMenu.getState().openMenu({ kind: 'agent', agentId: id, source: 'tab', x: e.clientX, y: e.clientY });
       }}
     >
-      <Sprite sprite={agent.config.sprite} size={16} working={isBusy(agent.status.state)} />
+      <Sprite sprite={agent.config.sprite} size={16} working={p.tone === 'work'} />
       <InlineName id={id} />
       <span className={`dot ${waiting ? 'wait' : p.tone}`} title={waiting ? 'Waiting for your approval' : p.label} />
       {!graphActive && <StatusBubble id={id} />}
@@ -133,8 +132,6 @@ export function TabStrip() {
   const setNewAgentOpen = useStore((s) => s.setNewAgentOpen);
   const updateSettings = useStore((s) => s.updateSettings);
   const openSettings = useStore((s) => s.openSettings);
-  const cutoff = useStore((s) => s.usage?.cutoff ?? null);
-  const chip = cutoffChip(cutoff);
 
   return (
     <header className="tabbar">
@@ -156,11 +153,6 @@ export function TabStrip() {
         </button>
       </nav>
       <div className="tabbar-right">
-        {chip && (
-          <span className="cutoff-chip" role="status" title={chip.title} data-cutoff-chip>
-            {chip.text}
-          </span>
-        )}
         <span className="lbl">Permissions</span>
         <Segmented
           label="Permission mode"

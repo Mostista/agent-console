@@ -291,6 +291,43 @@ export function saveInboxView(view: InboxView, storage: StorageLike | null = def
   }
 }
 
+// ---- Activity view: when it was last visible ----
+
+const ACTIVITY_SEEN_KEY = 'console.layout.activitySeen';
+
+/** Epoch ms when the Activity view was last visible; null when never (or unreadable). */
+export function loadActivitySeen(storage: StorageLike | null = defaultStorage()): number | null {
+  try {
+    const n = Number(storage?.getItem(ACTIVITY_SEEN_KEY) ?? Number.NaN);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActivitySeen(at: number, storage: StorageLike | null = defaultStorage()): void {
+  try {
+    storage?.setItem(ACTIVITY_SEEN_KEY, String(Math.round(at)));
+  } catch {
+    // Blocked storage: the "new since" line just does not survive a reload.
+  }
+}
+
+/**
+ * Where the "New since you last looked" line goes in a newest-first feed: the id of the first event at or before `seenAt`, when
+ * at least one event above it is newer. Null when there is nothing new, nothing old, or the view was never seen.
+ */
+export function newSinceSplit(events: readonly { id: string; at: string }[], seenAt: number | null): string | null {
+  if (seenAt === null) return null;
+  let sawNew = false;
+  for (const e of events) {
+    const t = Date.parse(e.at);
+    if (Number.isFinite(t) && t > seenAt) sawNew = true;
+    else return sawNew ? e.id : null;
+  }
+  return null;
+}
+
 // ---- shared in-memory copy (every panel instance and the graph read the same sizes) ----
 
 let current: LayoutPrefs | null = null;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GUARD_WINDOW_MS, LOOP_BLOCK_MS, LoopGuard, MAX_INCOMING_PER_WINDOW, MAX_MESSAGES_PER_WINDOW } from './guard.js';
+import { GUARD_WINDOW_MS, LOOP_BLOCK_MS, LoopGuard, MAX_MESSAGES_PER_WINDOW } from './guard.js';
 
 const T0 = 1_000_000;
 
@@ -57,7 +57,7 @@ describe('LoopGuard: a parent and its own worker (family)', () => {
     }
     // nothing of it counts: the workers are still free to message a peer, and the boss to receive from peers
     for (const w of workers) expect(guard.attempt(w, 'peer')).toEqual({ ok: true });
-    for (let i = 0; i < MAX_INCOMING_PER_WINDOW; i++) expect(guard.attempt(`p${i}`, 'boss')).toEqual({ ok: true });
+    for (let i = 0; i < 10; i++) expect(guard.attempt(`p${i}`, 'boss')).toEqual({ ok: true });
   });
 
   it('a family message goes through even while the same pair would be blocked as peers', () => {
@@ -75,7 +75,6 @@ describe('LoopGuard: the loop guard between peers', () => {
     expect(guard.attempt('a', 'b')).toEqual({ ok: false, reason: 'loop', liftsAt: T0 + LOOP_BLOCK_MS });
     // the reply that would continue the ping-pong stays blocked while the chain is full
     expect(guard.attempt('b', 'a')).toEqual({ ok: false, reason: 'loop', liftsAt: T0 + LOOP_BLOCK_MS });
-    expect(guard.isBlocked('a', 'b')).toBe(true);
   });
 
   it('one report and one reply is nowhere near the limit', () => {
@@ -90,7 +89,6 @@ describe('LoopGuard: the loop guard between peers', () => {
     for (const [f, t] of SIX) guard.attempt(f, t);
     expect(guard.attempt('a', 'b')).toMatchObject({ ok: false });
     guard.noteUserMessage('b');
-    expect(guard.isBlocked('a', 'b')).toBe(false);
     expect(guard.attempt('a', 'b')).toEqual({ ok: true });
   });
 
@@ -102,7 +100,6 @@ describe('LoopGuard: the loop guard between peers', () => {
     expect(guard.attempt('a', 'b')).toEqual({ ok: false, reason: 'loop', liftsAt: T0 + LOOP_BLOCK_MS }); // the time it lifts does not move
     expect(guard.attempt('a', 'c')).toEqual({ ok: true }); // other pairs are unaffected
     advance(1);
-    expect(guard.isBlocked('a', 'b')).toBe(false);
     // started over: a full 3 round trips again
     for (const [f, t] of SIX) expect(guard.attempt(f, t)).toEqual({ ok: true });
     expect(guard.attempt('a', 'b')).toEqual({ ok: false, reason: 'loop', liftsAt: T0 + 2 * LOOP_BLOCK_MS });
@@ -122,29 +119,12 @@ describe('LoopGuard: the loop guard between peers', () => {
   });
 });
 
-describe('LoopGuard: the incoming cap', () => {
-  it('caps incoming peer messages per recipient (10 in 5 minutes, all senders together) and says when it lifts', () => {
+describe('LoopGuard: no incoming cap', () => {
+  it('a recipient may hear from many peers at once: 30 messages from 10 senders in a minute all go through', () => {
     const { guard, advance } = setup();
-    for (let i = 0; i < MAX_INCOMING_PER_WINDOW; i++) expect(guard.attempt(`s${i % 5}`, 'x')).toEqual({ ok: true });
-    expect(guard.attempt('s9', 'x')).toEqual({ ok: false, reason: 'inbound', liftsAt: T0 + GUARD_WINDOW_MS });
-    expect(guard.attempt('s9', 'y')).toEqual({ ok: true }); // another recipient is fine
-    advance(GUARD_WINDOW_MS);
-    expect(guard.attempt('s9', 'x')).toEqual({ ok: true });
-  });
-
-  it("excludes the recipient's own parent and workers: they neither count nor are refused", () => {
-    const { guard } = setup();
-    for (let i = 0; i < MAX_INCOMING_PER_WINDOW; i++) guard.attempt(`s${i % 5}`, 'boss');
-    expect(guard.attempt('s9', 'boss')).toMatchObject({ ok: false, reason: 'inbound' });
-    expect(guard.attempt('worker', 'boss', FAMILY)).toEqual({ ok: true });
-    expect(guard.attempt('parent', 'boss', FAMILY)).toEqual({ ok: true });
-  });
-
-  it('a refused message does not count toward the recipient cap', () => {
-    const { guard, advance } = setup();
-    for (let i = 0; i < 6; i++) guard.attempt('a', 'x');
-    for (let i = 0; i < 30; i++) guard.attempt('a', 'x'); // all refused as rate
-    advance(GUARD_WINDOW_MS + 1);
-    for (let i = 0; i < MAX_INCOMING_PER_WINDOW; i++) expect(guard.attempt(`s${i % 5}`, 'x')).toEqual({ ok: true });
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 10; i++) expect(guard.attempt(`s${i}`, 'x')).toEqual({ ok: true });
+      advance(20_000);
+    }
   });
 });
