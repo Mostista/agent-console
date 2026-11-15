@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AgentMode, AgentRole, EffortLevel } from '@console/shared';
+import { loadRolePick, saveRolePick } from '../lib/layoutPrefs';
 import { ROLE_DEFAULTS, SPRITES, TOKEN_MODES } from '../lib/models';
 import { useStore } from '../state/store';
 import { EffortControl } from './EffortControl';
@@ -22,15 +23,16 @@ function Form() {
   const [name, setName] = useState('');
   const [role, setRole] = useState<AgentRole>('worker');
   const [customRole, setCustomRole] = useState('');
-  const [model, setModel] = useState(ROLE_DEFAULTS.worker.model);
-  const [effort, setEffort] = useState<EffortLevel>('medium');
+  // The model and effort last chosen for the role, else the role's defaults (lib/layoutPrefs.ts).
+  const [model, setModel] = useState(() => loadRolePick('worker').model);
+  const [effort, setEffort] = useState<EffortLevel>(() => loadRolePick('worker').effort);
   const [mode, setMode] = useState<AgentMode>('lean');
   const [sprite, setSprite] = useState(ROLE_DEFAULTS.worker.sprite);
   const [prompt, setPrompt] = useState('');
   const [reportsTo, setReportsTo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const touched = useRef({ model: false, sprite: false });
+  const touched = useRef({ model: false, effort: false, sprite: false });
   const nameRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -41,7 +43,9 @@ function Form() {
     setRole(r);
     const defaults = ROLE_DEFAULTS[r as keyof typeof ROLE_DEFAULTS];
     if (!defaults) return;
-    if (!touched.current.model) setModel(defaults.model);
+    const pick = loadRolePick(r as keyof typeof ROLE_DEFAULTS);
+    if (!touched.current.model) setModel(pick.model);
+    if (!touched.current.effort) setEffort(pick.effort);
     if (!touched.current.sprite && SPRITES.some((s) => s.id === defaults.sprite)) setSprite(defaults.sprite);
   };
 
@@ -62,6 +66,7 @@ function Form() {
         systemPrompt: prompt,
         ...(reportsTo ? { reportsTo } : {}),
       });
+      if (role in ROLE_DEFAULTS) saveRolePick(role as keyof typeof ROLE_DEFAULTS, { model, effort });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
@@ -115,7 +120,13 @@ function Form() {
               <span>Effort</span>
               <span className="h">thinking budget per turn</span>
             </div>
-            <EffortControl value={effort} onChange={setEffort} />
+            <EffortControl
+              value={effort}
+              onChange={(e) => {
+                touched.current.effort = true;
+                setEffort(e);
+              }}
+            />
           </div>
           <div className="set-sec">
             <div className="set-l">

@@ -380,11 +380,8 @@ describe('subagent results', () => {
 describe('spawnInfo', () => {
   const res = (preview: string, ok = true) => ({ kind: 'tool_result', seq: 1, ts: ts(), toolUseId: 't', ok, preview, fullLength: preview.length, durationMs: 5 }) as Extract<TranscriptItem, { kind: 'tool_result' }>;
 
-  it('takes name, first task line and model; the model defaults to sonnet, the server default', () => {
-    expect(spawnInfo({ name: 'scout', task: '\n  Read the logs\nthen summarise', model: 'sonnet' }, null)).toEqual({ name: 'scout', taskLine: 'Read the logs', model: 'sonnet', refused: null });
-    expect(spawnInfo({ name: 'scout', task: 'x' }, null)?.model).toBe('sonnet');
-    expect(spawnInfo({ name: 'scout', task: 'x', model: 'haiku' }, null)?.model).toBe('haiku');
-    expect(spawnInfo({ name: 'scout', task: 'x', model: 'opus' }, null)?.model).toBe('sonnet');
+  it('takes name and first task line', () => {
+    expect(spawnInfo({ name: 'scout', task: '\n  Read the logs\nthen summarise', model: 'sonnet' }, null)).toEqual({ name: 'scout', taskLine: 'Read the logs', refused: null });
   });
 
   it('uses the name the server really gave (suffix for a duplicate)', () => {

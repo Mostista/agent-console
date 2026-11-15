@@ -1,17 +1,15 @@
 node_modules/
 dist/
-data/
-*.log
 *.tsbuildinfo
-*.zip
+*.log
 .env
 .env.*
+
+# runtime data: the SQLite file, agent logs, the default workspace
+data/
+
+# local tooling and scratch
 .claude/
-
-evals/.runs/
-
-# e2e screenshots (removed from the repo on 2026-11-04; git history keeps the old ones)
-docs/screens/
-
-# scratch logs and analysis of the A/B rounds (2026-11-08)
 .tmp/
+evals/.runs/
+evals/node_modules/

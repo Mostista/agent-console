@@ -16,7 +16,6 @@ const ok: HandoffCheck = {
   contextTokens: 101_000,
   handoffThreshold: 100_000,
   finished: false,
-  external: false,
   paused: false,
   restarting: false,
   processAccepting: true,
@@ -31,14 +30,13 @@ describe('shouldAskHandoff', () => {
     expect(shouldAskHandoff({ ...ok, contextTokens: 0, handoffThreshold: 0 })).toBe(false);
   });
 
-  it('never for external, finished or paused agents, nor while a restart or a stop is in flight', () => {
-    expect(handoffBlocker({ ...ok, external: true })).toBe('external agent');
+  it('never for finished or paused agents, nor while a restart or a stop is in flight', () => {
     expect(handoffBlocker({ ...ok, finished: true })).toBe('finished');
     expect(handoffBlocker({ ...ok, paused: true })).toBe('paused');
     expect(handoffBlocker({ ...ok, restarting: true })).toBe('restart in flight');
     expect(handoffBlocker({ ...ok, processAccepting: false })).toBe('process stopping');
     expect(handoffBlocker(ok)).toBeNull();
-    for (const bad of [{ external: true }, { finished: true }, { paused: true }, { restarting: true }, { processAccepting: false }]) {
+    for (const bad of [{ finished: true }, { paused: true }, { restarting: true }, { processAccepting: false }]) {
       expect(shouldAskHandoff({ ...ok, ...bad })).toBe(false);
     }
   });

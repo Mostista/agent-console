@@ -82,8 +82,7 @@ export interface ResolveInboxResponse {
 }
 
 /**
- * The board (docs/looping-plan.md 3.1): the agent's work items, owned by the server and changed only through the `board` tool
- * (`milestones` is kept as an alias). Items are added at any time, so the total can grow; dropped items stay in the list (history)
+ * The board: the agent's work items, owned by the server and changed only through the `board` tool. Items are added at any time, so the total can grow; dropped items stay in the list (history)
  * but count for nothing. Drives the segmented bar on the graph node and the Board tab of the panel.
  */
 export type BoardStatus = 'todo' | 'doing' | 'done' | 'blocked' | 'dropped';
@@ -109,9 +108,6 @@ export interface Board {
   next: number;
 }
 
-/** The alias `milestones` `set` still takes 3 to 7 labels (the pinned protocol note says 3-5). */
-export const MIN_MILESTONES = 3;
-export const MAX_MILESTONES = 7;
 /** Most items a board holds, dropped ones included. */
 export const MAX_BOARD_ITEMS = 100;
 

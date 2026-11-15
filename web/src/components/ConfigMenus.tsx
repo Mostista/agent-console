@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AgentMode, EffortLevel } from '@console/shared';
-import { CURRENT_MODELS, EFFORT_OPTIONS, MODEL_SWITCH_NOTE, MODE_SHORT, OLDER_MODELS, TOKEN_MODES, formatWindow } from '../lib/models';
+import { CURRENT_MODELS, EFFORT_OPTIONS, MODEL_SWITCH_NOTE, OLDER_MODELS, TOKEN_MODES, formatWindow } from '../lib/models';
 import type { ModelInfo } from '../lib/models';
 import { CustomModelField } from './CustomModelField';
 import { Icon } from './Icon';
@@ -38,7 +38,7 @@ export function ModelMenuBody({ current, hasConversation, onPick }: { current: s
       <div className="menu-sep" />
       {custom ? (
         <div className="menu-custom">
-          <CustomModelField submitLabel="Use" onSubmit={onPick} />
+          <CustomModelField onSubmit={onPick} />
         </div>
       ) : (
         <button type="button" role="menuitem" className="opt" onClick={() => setCustom(true)}>
@@ -85,7 +85,7 @@ export function ModeMenuBody({ current, onPick }: { current: AgentMode | null; o
                 {m.label}
                 {m.tag && <span className="o-tag mono">{m.tag}</span>}
               </span>
-              <span className="o-hint">{MODE_SHORT[m.id]}</span>
+              <span className="o-hint">{m.text}</span>
             </span>
             <span className="o-check">{on && <Icon name="check" />}</span>
           </button>

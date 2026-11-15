@@ -7,13 +7,10 @@ import {
   pruneInbox,
   DEFAULT_INBOX_POS,
   decisionButtons,
-  floatHeight,
   handledItems,
-  hasBlockingPending,
   kindVerb,
+  needsUser,
   parseInboxPos,
-  pendingCounts,
-  pendingItems,
   relativeTime,
   requestPurpose,
   settleTop,
@@ -44,9 +41,9 @@ const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({
 describe('failed deliveries', () => {
   it('count as waiting for the user, and read "Delivery failed" instead of Accepted', () => {
     const failed = item('f', { status: 'accepted', resolvedAt: '2026-01-01T10:01:00.000Z', deliveryFailed: true });
-    expect(pendingItems([failed]).map((i) => i.id)).toEqual(['f']);
+    expect(needsUser(failed)).toBe(true);
     expect(handledItems([failed])).toEqual([]);
-    expect(pendingCounts([failed])).toEqual({ a1: 1 });
+    expect(deriveInbox({ f: failed }).pendingCount).toBe(1);
     expect(statusTag(failed)).toEqual({ label: 'Delivery failed', tone: 'no' });
   });
 });
@@ -58,8 +55,7 @@ describe('inbox ordering and counts', () => {
   const d = item('d', { createdAt: '2026-01-01T10:01:00.000Z', status: 'vetoed', resolvedAt: '2026-01-01T10:20:00.000Z' });
   const all = [a, b, c, d];
 
-  it('lists pending newest first', () => {
-    expect(pendingItems(all).map((i) => i.id)).toEqual(['b', 'a']);
+  it('lists newest first', () => {
     expect(sortNewestFirst(all).map((i) => i.id)).toEqual(['c', 'b', 'd', 'a']);
   });
 
@@ -68,16 +64,16 @@ describe('inbox ordering and counts', () => {
   });
 
   it('counts pending per agent', () => {
-    expect(pendingCounts(all)).toEqual({ a1: 1, a2: 1 });
-    expect(pendingCounts([c, d])).toEqual({});
+    const byId = (items: InboxItem[]) => Object.fromEntries(items.map((i) => [i.id, i]));
+    expect(deriveInbox(byId(all)).pendingByAgent).toEqual({ a1: 1, a2: 1 });
+    expect(deriveInbox(byId([c, d])).pendingByAgent).toEqual({});
   });
 
   it('only a pending blocking item counts as waiting', () => {
     const p = item('p', { blocking: true, kind: 'approval' });
-    expect(hasBlockingPending([a, p], 'a1')).toBe(true);
-    expect(hasBlockingPending([a, p], 'a2')).toBe(false);
-    expect(hasBlockingPending([a, { ...p, status: 'approved' }], 'a1')).toBe(false);
-    expect(hasBlockingPending([a, item('q', { kind: 'approval' })], 'a1')).toBe(false); // a non-blocking approval request
+    expect(deriveInbox({ a, p }).blockingByAgent).toEqual({ a1: true });
+    expect(deriveInbox({ a, p: { ...p, status: 'approved' } }).blockingByAgent).toEqual({});
+    expect(deriveInbox({ a, q: item('q', { kind: 'approval' }) }).blockingByAgent).toEqual({}); // a non-blocking approval request
   });
 });
 
@@ -172,11 +168,6 @@ describe('inbox placement', () => {
     expect(settleTop(20, 800, 500)).toBeNull();
     expect(settleTop(21, 800, 500)).toBe(21);
     expect(settleTop(790, 800, 500)).toBe(288);
-  });
-  it('floats at the area height, up to a maximum', () => {
-    expect(floatHeight(900)).toBe(620);
-    expect(floatHeight(500)).toBe(476);
-    expect(floatHeight(10)).toBe(0);
   });
   it('reads a stored position and falls back to the default', () => {
     expect(parseInboxPos(JSON.stringify({ side: 'left', top: 120.4 }))).toEqual({ side: 'left', top: 120 });

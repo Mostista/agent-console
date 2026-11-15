@@ -71,7 +71,7 @@ describe('isAway / decide', () => {
   });
 
   it('drops rules that are off and carries each rule\'s own sound flag', () => {
-    const s = settings({ when: 'always', waiting: { enabled: true, sound: true }, finished: { enabled: true, sound: false }, anyRequest: { enabled: false, sound: true } });
+    const s = settings({ when: 'always', waiting: { enabled: true, sound: true }, finished: { enabled: true, sound: false }, anyRequest: { enabled: false, sound: true }, errors: { enabled: false, sound: false } });
     const out = decide([cand('waiting'), cand('finished'), cand('anyRequest'), cand('errors')], s, true);
     expect(out.map((n) => [n.kind, n.sound])).toEqual([
       ['waiting', true],

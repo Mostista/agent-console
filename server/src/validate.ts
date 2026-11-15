@@ -11,43 +11,17 @@ import type {
   EffortLevel,
   ImageInput,
   PermissionMode,
-  TokenTools,
   UpdateAgentRequest,
   UpdateSettingsRequest,
-  WorkerCap,
 } from '@console/shared';
-import {
-  BRIEF_LIMIT_MAX,
-  BRIEF_LIMIT_MIN,
-  GATE_COMMAND_MAX,
-  GATE_MODES,
-  MAX_CUSTOM_ROLE,
-  MESSAGE_POLICIES,
-  ORCHESTRATOR_ADVISORS,
-  EVALUATOR_MODES,
-  ORCHESTRATOR_CACHE_TTLS,
-  ORCHESTRATOR_MODELS,
-  WORKER_EFFORTS,
-  WORKER_CAPS,
-  REPO_DIGEST_MODES,
-  WORKER_MODEL_MODES,
-  ORCHESTRATOR_EFFORTS,
-  ORCHESTRATOR_TOOLS,
-  OWNERSHIP_MODES,
-  PICKER_ROLES,
-  WEEKLY_CUTOFF_MAX,
-  WEEKLY_CUTOFF_MIN,
-  WORKER_CACHE_TTLS,
-  WORKER_MAX_TURNS_MAX,
-  WORKER_MAX_TURNS_MIN,
-} from '@console/shared';
+import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, MODELS, PICKER_ROLES, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN, findModel } from '@console/shared';
 import { parseImages } from './agent/input.js';
 import { badRequest } from './errors.js';
 
-/** Roles a request may set. 'governor' is internal (phase 5) and not accepted from the API. */
+/** Roles a request may set. 'governor' is internal and not accepted from the API. */
 const ROLES: readonly AgentRole[] = PICKER_ROLES;
 const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const MODES: readonly AgentMode[] = ['off', 'lean', 'ultra'];
+const MODES: readonly AgentMode[] = ['off', 'lean'];
 const INBOX_STATUSES: readonly InboxStatus[] = ['pending', 'accepted', 'vetoed', 'approved', 'denied', 'expired'];
 const PERMISSION_MODES: readonly PermissionMode[] = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
 
@@ -118,8 +92,8 @@ function position(value: unknown): AgentPosition | null {
   return { x: v.x as number, y: v.y as number };
 }
 
-const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt', 'reportsTo', 'external'] as const;
-const PATCH_FIELDS = [...AGENT_FIELDS.filter((k) => k !== 'role' && k !== 'external'), 'position'] as const;
+const AGENT_FIELDS = ['name', 'role', 'customRole', 'model', 'effort', 'fallbackModel', 'fastMode', 'mode', 'handoffThreshold', 'sprite', 'systemPrompt', 'reportsTo'] as const;
+const PATCH_FIELDS = [...AGENT_FIELDS.filter((k) => k !== 'role'), 'position'] as const;
 
 function agentFields(b: Body, sprites: readonly string[], partial: boolean): UpdateAgentRequest & { role?: AgentRole } {
   const out: UpdateAgentRequest & { role?: AgentRole } = {};
@@ -139,10 +113,6 @@ function agentFields(b: Body, sprites: readonly string[], partial: boolean): Upd
   if (has('handoffThreshold')) out.handoffThreshold = integer('handoffThreshold', b.handoffThreshold, 1000, 2_000_000);
   if (b.reportsTo !== undefined) out.reportsTo = b.reportsTo === null ? null : text('reportsTo', b.reportsTo, 1, 100);
   if (has('sprite')) out.sprite = sprite(b.sprite, sprites);
-  if (b.external !== undefined) {
-    if (typeof b.external !== 'boolean') throw badRequest('external must be true or false');
-    out.external = b.external;
-  }
   if (has('systemPrompt')) {
     if (typeof b.systemPrompt !== 'string' || b.systemPrompt.length > 20000) throw badRequest('systemPrompt must be a string of at most 20000 characters');
     out.systemPrompt = b.systemPrompt;
@@ -242,23 +212,12 @@ export function parseNotifications(value: unknown): NotificationSettings {
   };
 }
 
-/** The on/off switches of the team features (docs/efficiency-plan.md section 4). */
-const TEAM_SETTING_KEYS = ['teamActions', 'autoRevive', 'rosterReminders'] as const;
-
-/** Cycle 2 on/off switches (docs/cycle2-plan.md section 2). */
-const CYCLE2_FLAG_KEYS = ['boardAuto', 'textFirstChecks', 'briefSchema', 'reviewWorkers', 'testWriter', 'stallRule', 'claimGuard', 'teamShapes', 'finishWaits', 'reviewerRuns', 'advisorPrompt', 'scalingRules', 'redFirstCheck', 'doneEvidence', 'finishNudge', 'workerWriteHint', 'workerCheckHint', 'briefReports', 'verifyOnce', 'lateRetire', 'reportBatch', 'briefAttach', 'leanTeam', 'longBashFix', 'workerLeanCode'] as const;
-
-/** tokenTools must name both switches, so a PATCH replaces the whole object. */
-function parseTokenTools(value: unknown): TokenTools {
-  const b = asBody(value);
-  rejectUnknown(b, ['caveman', 'rtk']);
-  for (const k of ['caveman', 'rtk'] as const) if (typeof b[k] !== 'boolean') throw badRequest(`tokenTools.${k} must be true or false`);
-  return { caveman: b.caveman as boolean, rtk: b.rtk as boolean };
-}
+/** Every key of Settings: PATCH /api/settings accepts these and nothing else. */
+const SETTING_KEYS = ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'workerModel', 'workerEffort'] as const;
 
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
-  rejectUnknown(b, ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'orchestratorTools', 'workerCacheTtl', 'workerMaxTurns', 'tokenTools', 'orchestratorCacheTtl', 'orchestratorEffort', 'orchestratorAdvisor', 'briefLimit', 'gate', 'gateCommand', 'ownership', 'orchestratorModel', 'evaluator', 'workerEffort', 'workerCap', 'repoDigest', 'workerModel', ...CYCLE2_FLAG_KEYS, ...TEAM_SETTING_KEYS]);
+  rejectUnknown(b, SETTING_KEYS);
   const out: UpdateSettingsRequest = {};
   if (b.permissionMode !== undefined) out.permissionMode = oneOf('permissionMode', b.permissionMode, PERMISSION_MODES);
   if (b.messagePolicy !== undefined) out.messagePolicy = oneOf('messagePolicy', b.messagePolicy, MESSAGE_POLICIES);
@@ -276,51 +235,11 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
     }
     out.weeklyCutoff = Math.round(v * 100) / 100;
   }
-  for (const key of TEAM_SETTING_KEYS) {
-    const v = b[key];
-    if (v === undefined) continue;
-    if (typeof v !== 'boolean') throw badRequest(`${key} must be true or false`);
-    out[key] = v;
+  if (b.workerModel !== undefined) {
+    if (typeof b.workerModel !== 'string' || !findModel(b.workerModel)) throw badRequest(`workerModel must be one of: ${MODELS.map((m) => m.id).join(', ')}`);
+    out.workerModel = b.workerModel;
   }
-  if (b.orchestratorTools !== undefined) out.orchestratorTools = oneOf('orchestratorTools', b.orchestratorTools, ORCHESTRATOR_TOOLS);
-  if (b.workerCacheTtl !== undefined) out.workerCacheTtl = oneOf('workerCacheTtl', b.workerCacheTtl, WORKER_CACHE_TTLS);
-  if (b.workerMaxTurns !== undefined) {
-    const n = b.workerMaxTurns;
-    if (typeof n !== 'number' || !Number.isInteger(n) || (n !== 0 && (n < WORKER_MAX_TURNS_MIN || n > WORKER_MAX_TURNS_MAX))) {
-      throw badRequest(`workerMaxTurns must be 0 (off) or an integer from ${WORKER_MAX_TURNS_MIN} to ${WORKER_MAX_TURNS_MAX}`);
-    }
-    out.workerMaxTurns = n;
-  }
-  if (b.tokenTools !== undefined) out.tokenTools = parseTokenTools(b.tokenTools);
-  if (b.orchestratorCacheTtl !== undefined) out.orchestratorCacheTtl = oneOf('orchestratorCacheTtl', b.orchestratorCacheTtl, ORCHESTRATOR_CACHE_TTLS);
-  if (b.orchestratorEffort !== undefined) out.orchestratorEffort = oneOf('orchestratorEffort', b.orchestratorEffort, ORCHESTRATOR_EFFORTS);
-  if (b.orchestratorAdvisor !== undefined) out.orchestratorAdvisor = oneOf('orchestratorAdvisor', b.orchestratorAdvisor, ORCHESTRATOR_ADVISORS);
-  if (b.orchestratorModel !== undefined) out.orchestratorModel = oneOf('orchestratorModel', b.orchestratorModel, ORCHESTRATOR_MODELS);
-  if (b.evaluator !== undefined) out.evaluator = oneOf('evaluator', b.evaluator, EVALUATOR_MODES);
-  if (b.workerEffort !== undefined) out.workerEffort = oneOf('workerEffort', b.workerEffort, WORKER_EFFORTS);
-  if (b.repoDigest !== undefined) out.repoDigest = oneOf('repoDigest', b.repoDigest, REPO_DIGEST_MODES);
-  if (b.workerModel !== undefined) out.workerModel = oneOf('workerModel', b.workerModel, WORKER_MODEL_MODES);
-  if (b.workerCap !== undefined) {
-    const n = b.workerCap;
-    if (typeof n !== 'number' || !WORKER_CAPS.some((c) => c === n)) throw badRequest(`workerCap must be one of ${WORKER_CAPS.join(', ')}`);
-    out.workerCap = n as WorkerCap;
-  }
-  if (b.gate !== undefined) out.gate =oneOf('gate', b.gate, GATE_MODES);
-  if (b.ownership !== undefined) out.ownership = oneOf('ownership', b.ownership, OWNERSHIP_MODES);
-  if (b.gateCommand !== undefined) out.gateCommand = text('gateCommand', b.gateCommand, 0, GATE_COMMAND_MAX);
-  if (b.briefLimit !== undefined) {
-    const n = b.briefLimit;
-    if (typeof n !== 'number' || !Number.isInteger(n) || (n !== 0 && (n < BRIEF_LIMIT_MIN || n > BRIEF_LIMIT_MAX))) {
-      throw badRequest(`briefLimit must be 0 (off) or an integer from ${BRIEF_LIMIT_MIN} to ${BRIEF_LIMIT_MAX}`);
-    }
-    out.briefLimit = n;
-  }
-  for (const key of CYCLE2_FLAG_KEYS) {
-    const v = b[key];
-    if (v === undefined) continue;
-    if (typeof v !== 'boolean') throw badRequest(`${key} must be true or false`);
-    out[key] = v;
-  }
+  if (b.workerEffort !== undefined) out.workerEffort = oneOf('workerEffort', b.workerEffort, EFFORTS);
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;
 }

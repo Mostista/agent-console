@@ -24,7 +24,6 @@ import { roleName } from '../lib/models';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { Composer } from './chat/Composer';
-import { FinishedBar } from './FinishedBar';
 import { GenPill } from './GenPill';
 import { Transcript } from './chat/Transcript';
 import { Icon } from './Icon';
@@ -46,20 +45,6 @@ interface AgentPanelProps {
 
 function ContextMeter({ agent }: { agent: AgentSummary }) {
   const s = agent.status;
-  if (agent.config.external) {
-    return (
-      <div className="ctx">
-        <div className="ctx-row">
-          <span>
-            context <b>n/a</b> (external agent)
-          </span>
-        </div>
-        <div className="ctx-used">
-          used so far <span>n/a</span>
-        </div>
-      </div>
-    );
-  }
   const threshold = s.handoffThreshold || agent.config.handoffThreshold;
   const pct = threshold > 0 ? Math.min(100, Math.round((s.contextTokens / threshold) * 100)) : 0;
   return (
@@ -279,7 +264,7 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
         {tab === 'chat' ? (
           <section className="pane chat">
             <Transcript agent={agent} />
-            {agent.finished ? <FinishedBar agent={agent} /> : <Composer agent={agent} />}
+            <Composer agent={agent} />
           </section>
         ) : tab === 'requests' ? (
           <section className="pane">

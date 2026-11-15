@@ -912,11 +912,6 @@
 .set-sec.last {
   border-bottom: 0;
 }
-.set-sec.two {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--sp-6);
-}
 .set-l {
   display: flex;
   align-items: baseline;

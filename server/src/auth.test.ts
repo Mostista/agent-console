@@ -90,9 +90,9 @@ describe('user-side API auth', () => {
     expect((await call('POST', `/api/agents/${id}/messages`, agentHeaders, { text: 'x' })).statusCode).toBe(401);
     expect((await call('POST', '/api/inbox/abc/resolve', agentHeaders, { decision: 'approve' })).statusCode).toBe(401);
     // and the UI secret is no agent credential either
-    expect((await call('POST', '/api/console/milestones', { [USER_SECRET_HEADER]: SECRET }, { set: ['a', 'b', 'c'] })).statusCode).toBe(401);
+    expect((await call('POST', '/api/console/board', { [USER_SECRET_HEADER]: SECRET }, { add: ['a', 'b', 'c'] })).statusCode).toBe(401);
     // the agent token still does its own job, without any UI secret
-    expect((await call('POST', '/api/console/milestones', agentHeaders, { set: ['a', 'b', 'c'] })).statusCode).toBe(200);
+    expect((await call('POST', '/api/console/board', agentHeaders, { add: ['a', 'b', 'c'] })).statusCode).toBe(200);
   });
 
   it("rejects requests from another web page's origin, even with the secret", async () => {

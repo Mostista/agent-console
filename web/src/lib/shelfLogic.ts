@@ -5,11 +5,6 @@ import { formatClock, formatTokens } from './format';
 /** An agent on the Completed shelf (finished and not yet removed). */
 export const isFinished = (a: AgentSummary | undefined): a is AgentSummary & { finished: FinishedInfo } => a?.finished != null;
 
-/** Agents still on the graph, in the given order. */
-export function activeAgents(agents: Record<string, AgentSummary>, order: readonly string[]): AgentSummary[] {
-  return order.map((id) => agents[id]).filter((a): a is AgentSummary => a !== undefined && !isFinished(a));
-}
-
 /** Finished agents, the one that finished last first. */
 export function finishedAgents(agents: Record<string, AgentSummary>, order: readonly string[]): Array<AgentSummary & { finished: FinishedInfo }> {
   return order

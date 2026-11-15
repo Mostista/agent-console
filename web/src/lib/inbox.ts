@@ -11,11 +11,6 @@ const isPending = (i: InboxItem): boolean => i.status === 'pending';
 /** Still needs the user: unanswered, or answered but the answer never reached the agent (the card offers a retry). */
 export const needsUser = (i: InboxItem): boolean => i.status === 'pending' || i.deliveryFailed;
 
-/** What still needs the user: pending items, newest first. */
-export function pendingItems(items: Iterable<InboxItem>): InboxItem[] {
-  return sortNewestFirst(items).filter(needsUser);
-}
-
 /** Handled items (answered, expired, system notes), most recently handled first. */
 export function handledItems(items: Iterable<InboxItem>): InboxItem[] {
   return [...items]
@@ -25,19 +20,6 @@ export function handledItems(items: Iterable<InboxItem>): InboxItem[] {
       const tb = b.resolvedAt ?? b.createdAt;
       return ta === tb ? (a.id < b.id ? 1 : -1) : ta < tb ? 1 : -1;
     });
-}
-
-/** Pending items per agent. */
-export function pendingCounts(items: Iterable<InboxItem>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const i of items) if (needsUser(i)) out[i.agentId] = (out[i.agentId] ?? 0) + 1;
-  return out;
-}
-
-/** True when the agent has a permission prompt open: its tool call is waiting on the user. */
-export function hasBlockingPending(items: Iterable<InboxItem>, agentId: string): boolean {
-  for (const i of items) if (i.agentId === agentId && i.blocking && isPending(i)) return true;
-  return false;
 }
 
 /** The verb on a card head: "<agent> requests / asks / suggests / needs approval". */
@@ -255,17 +237,10 @@ export function clampTop(top: number, containerHeight: number, height: number, g
   return Math.max(gap, Math.min(top, containerHeight - height - gap));
 }
 
-/** A floating inbox is as tall as the area allows, up to this (matches the CSS in inbox.css). */
-const INBOX_FLOAT_MAX = 620;
 /** Dropped (or nudged) this close to the top, the inbox docks again: full height against its side. */
 const INBOX_DOCK_SNAP = 20;
 /** One arrow-key nudge of the drag handle. */
 export const INBOX_NUDGE = 32;
-
-/** Height of a floating, expanded inbox in a container of this height. */
-export function floatHeight(containerHeight: number, gap = INBOX_GAP): number {
-  return Math.max(0, Math.min(containerHeight - 2 * gap, INBOX_FLOAT_MAX));
-}
 
 /** Where to leave the inbox after a drop or nudge: `null` (docked) near the top edge, otherwise clamped inside the container. */
 export function settleTop(top: number, containerHeight: number, height: number, gap = INBOX_GAP): number | null {

@@ -177,8 +177,8 @@ describe('the finish guard for unanswered requests', () => {
     const sent: ServerMessage[] = [];
     const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: (m) => sent.push(m), now: () => t });
     expect(STALE_QUESTION_MS).toBe(10 * 60_000);
-    svc.milestones(w, { set: ['a', 'b', 'c'] });
-    svc.milestones(w, { completed: 3 });
+    svc.board(w, { add: ['a', 'b', 'c'] });
+    svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }, { id: 'b3', status: 'done' }] });
     const q1 = svc.request(w, { title: 'Which look?', kind: 'question', options: ['warm', 'cool'] }).split(' ')[1]!;
     t += 60_000;
     const q2 = svc.request(w, { title: 'Ratings?\nstars or hearts', kind: 'question' }).split(' ')[1]!;
@@ -206,8 +206,8 @@ describe('the finish guard for unanswered requests', () => {
   });
 
   it('stale questions do not help when a worker is still mid-turn, and an old approval counts like a question', async () => {
-    const { rt, w } = setup();
-    rt.manager.updateAgent(w, { reportsTo: null });
+    const { rt } = setup();
+    const w = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     let t = Date.now();
     const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined, now: () => t });
     const a = svc.request(w, { title: 'Delete the old files?', kind: 'approval' }).split(' ')[1]!;
@@ -215,15 +215,16 @@ describe('the finish guard for unanswered requests', () => {
     const spawned = svc.spawn(w, { name: 'scout', task: 'hang' });
     expect(spawned).toMatch(/^Started scout/);
     const blocked = svc.finish(w, { outcome: 'Done' });
-    expect(blocked).toMatch(/^error: you cannot finish yet: 1 subagent is still running \(scout\)/);
+    // the stale approval no longer holds the finish up, so only the running worker does: a wait
+    expect(blocked).toBe('waiting: 1 worker still running (scout); finish again when they report');
     expect(blocked).not.toContain('unanswered');
     expect(rt.store.getInboxItem(a)!.status).toBe('pending'); // a refusal changes nothing
   });
 
   it('marks the last milestone done and finishes when it is the only one open', async () => {
     const { rt, svc, w } = setup();
-    svc.milestones(w, { set: ['Plan', 'Write', 'Verify and finish'] });
-    svc.milestones(w, { completed: 2 });
+    svc.board(w, { add: ['Plan', 'Write', 'Verify and finish'] });
+    svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
     const reply = svc.finish(w, { outcome: 'Done' });
     expect(reply).toBe('Marked the last milestone done. ok: you are finished. Reply with one short closing line.');
     const items = rt.manager.getAgent(w).status.board!.items;
@@ -237,18 +238,18 @@ describe('the finish guard for unanswered requests', () => {
   it('leaves the milestones alone when finish is refused for another reason', () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });
-    svc.milestones(w, { set: ['a', 'b', 'c'] });
-    svc.milestones(w, { completed: 2 });
+    svc.board(w, { add: ['a', 'b', 'c'] });
+    svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
     svc.request(w, { title: 'Which one?', kind: 'question' });
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open .* your question "Which one\?" is still unanswered/);
-    expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'doing']);
+    expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'todo']);
     expect(rt.manager.getAgent(w).status.board!.items.some((i) => i.closedAtFinish)).toBe(false); // a refusal closes nothing
   });
 
   it('marks all open milestones done and finishes, however many are open', async () => {
     const { rt, svc, w } = setup();
-    svc.milestones(w, { set: ['a', 'b', 'c'] });
-    svc.milestones(w, { completed: 1 });
+    svc.board(w, { add: ['a', 'b', 'c'] });
+    svc.board(w, { update: [{ id: 'b1', status: 'done' }] });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
     const items = rt.manager.getAgent(w).status.board!.items;
     expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
@@ -262,7 +263,7 @@ describe('the finish guard for unanswered requests', () => {
 
   it('closes every milestone for an agent that never ticked any', async () => {
     const { rt, svc, w } = setup();
-    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    svc.board(w, { add: ['a', 'b', 'c'] });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open milestones done. ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     expect(rt.manager.getAgent(w).status.board!.items.every((i) => i.closedAtFinish)).toBe(true);
@@ -271,8 +272,8 @@ describe('the finish guard for unanswered requests', () => {
 
   it('says nothing about milestones when none are open', async () => {
     const { rt, svc, w } = setup();
-    svc.milestones(w, { set: ['a', 'b', 'c'] });
-    svc.milestones(w, { completed: 3 });
+    svc.board(w, { add: ['a', 'b', 'c'] });
+    svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }, { id: 'b3', status: 'done' }] });
     expect(svc.finish(w, { outcome: 'Done' })).toBe('ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(w).status.board!.items.some((i) => i.closedAtFinish)).toBe(false);
     await until(() => finishedOf(rt, w) !== null);
@@ -281,7 +282,7 @@ describe('the finish guard for unanswered requests', () => {
   it('is combined with the milestone guard in one line', () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });
-    svc.milestones(w, { set: ['a', 'b', 'c'] });
+    svc.board(w, { add: ['a', 'b', 'c'] });
     svc.request(w, { title: 'Which one?', kind: 'question' });
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/3 milestones still open .* your question "Which one\?" is still unanswered/);
   });

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { MAX_IMAGES_PER_MESSAGE, type AgentFileEntry, type AgentSummary, type ImageInput, type ModelImageType } from '@console/shared';
 import { isBusy } from '../../lib/agentView';
-import { resumeOne } from '../../lib/agentActions';
+import { resumeOne, reviveAgent } from '../../lib/agentActions';
 import { api } from '../../lib/api';
 import { errText } from '../../lib/errText';
 import {
@@ -18,7 +18,7 @@ import {
   type SlashCommand,
 } from '../../lib/composer';
 import { shortModel } from '../../lib/format';
-import { MODE_LABEL, effortLabel } from '../../lib/models';
+import { TOKEN_MODES, effortLabel } from '../../lib/models';
 import { useStore } from '../../state/store';
 import { EffortMenuBody, ModeMenuBody, ModelMenuBody } from '../ConfigMenus';
 import { Icon } from '../Icon';
@@ -364,8 +364,16 @@ export function Composer({ agent }: { agent: AgentSummary }) {
   };
 
   // ---- sending ----
-  const submit = () => {
-    if (!hasContent || uploading) return;
+  const [reviving, setReviving] = useState(false);
+  const submit = async () => {
+    if (!hasContent || uploading || reviving) return;
+    // A finished agent is revived first; when that fails the toast says why and the typed text stays.
+    if (agent.finished) {
+      setReviving(true);
+      const ok = await reviveAgent(id);
+      setReviving(false);
+      if (!ok || idRef.current !== id) return;
+    }
     const body = composeMessage(
       text,
       files.flatMap((f) => (f.path ? [f.path] : [])),
@@ -406,7 +414,7 @@ export function Composer({ agent }: { agent: AgentSummary }) {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
 
@@ -480,7 +488,7 @@ export function Composer({ agent }: { agent: AgentSummary }) {
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
-          placeholder={`Message ${c.name}…`}
+          placeholder={agent.finished ? `Message ${c.name} to continue` : `Message ${c.name}…`}
           aria-label={`Message ${c.name}`}
           role={popup ? 'combobox' : undefined}
           aria-autocomplete={popup ? 'list' : undefined}
@@ -494,7 +502,7 @@ export function Composer({ agent }: { agent: AgentSummary }) {
             {configChips([
               { key: 'model', label: 'Model', value: shortModel(c.model) },
               { key: 'effort', label: 'Effort', value: effortLabel(c.effort) },
-              { key: 'mode', label: 'Token mode', value: MODE_LABEL[c.mode] ?? c.mode },
+              { key: 'mode', label: 'Token mode', value: TOKEN_MODES.find((m) => m.id === c.mode)?.word ?? c.mode },
             ]).map((chip, i) => (
               <Fragment key={chip.key}>
                 {i > 0 && <span className="chip-dot">·</span>}
@@ -539,8 +547,8 @@ export function Composer({ agent }: { agent: AgentSummary }) {
                 className="send"
                 aria-label="Send"
                 title={uploading ? 'Waiting for the upload to finish' : busy ? 'Send (it waits until the agent has finished its step)' : 'Send'}
-                disabled={!hasContent || uploading}
-                onClick={submit}
+                disabled={!hasContent || uploading || reviving}
+                onClick={() => void submit()}
               >
                 <Icon name="up" />
               </button>

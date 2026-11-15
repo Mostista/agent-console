@@ -1,5 +1,5 @@
 /**
- * Threshold handoff (docs/autonomy-plan.md T4; docs/BUILD-PLAN.md §2.3; docs/research/handoff.md §5), the pure part.
+ * Threshold handoff (docs/research/handoff.md §5), the pure part.
  *
  * At a turn end with the context at or past the agent's handoff threshold, the manager asks the agent for a handoff note. At the
  * next turn end it takes the note written since the ask (or, for an agent without console tools, its reply), ends the session with
@@ -29,8 +29,6 @@ export interface HandoffCheck {
   handoffThreshold: number;
   /** The agent is on the Completed shelf (or its `finish` is being carried out). */
   finished: boolean;
-  /** Driven over HTTP: no process, no session to hand off. */
-  external: boolean;
   paused: boolean;
   /** A config-change restart is in flight: the next turn end decides. */
   restarting: boolean;
@@ -42,7 +40,6 @@ export interface HandoffCheck {
 
 /** Everything that forbids a handoff ask or completion right now, or null when nothing does. */
 export function handoffBlocker(c: HandoffCheck): string | null {
-  if (c.external) return 'external agent';
   if (c.finished) return 'finished';
   if (c.paused) return 'paused';
   if (c.restarting) return 'restart in flight';
@@ -97,7 +94,7 @@ export function pickHandoffNote(stored: { ts: string; text: string } | undefined
   return reply === '' ? null : { text: reply, source: 'reply' };
 }
 
-/** The note when the agent wrote none: the board it had (the only state the console holds; docs/looping-plan.md 3.5) and what to do about it. */
+/** The note when the agent wrote none: the board it had (the only state the console holds) and what to do about it. */
 export function fallbackHandoffNote(board: Board | null): string {
   const lines = ['No handoff note was written before the handoff.'];
   const items = activeItems(board);

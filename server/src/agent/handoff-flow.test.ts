@@ -1,5 +1,5 @@
 /**
- * Threshold handoff against the fake CLI (docs/autonomy-plan.md T4). The fake reports about 1.2k context from the first turn, so a
+ * Threshold handoff against the fake CLI. The fake reports about 1.2k context from the first turn, so a
  * threshold of 1000 is past at once: the first turn end asks for the note, the second completes the handoff.
  */
 import { afterEach, describe, expect, it } from 'vitest';
@@ -42,7 +42,7 @@ describe('threshold handoff with the fake CLI', () => {
     await until(() => asks(rt, id).length === 1);
     expect(genOf(rt, id)).toBe(1);
     expect(stateOf(rt, id)).toBe('working');
-    expect(rt.console.milestones(id, { set: ['plan', 'build', 'verify'], completed: 1 })).toMatch(/^ok/);
+    expect(rt.console.board(id, { add: ['plan', 'build', 'verify'], update: { id: 'b1', status: 'done' } })).toMatch(/^ok/);
     expect(asks(rt, id)[0]).toContain('Call handoff_note now');
     expect(asks(rt, id)[0]).toContain('goal, done, in progress, next steps, decisions, key files, how to verify');
     expect(rt.console.handoffNote(id, 'Goal: finish the thing.\nDone: half.\nNext: the rest.')).toBe('ok');
@@ -53,7 +53,7 @@ describe('threshold handoff with the fake CLI', () => {
     expect(argOf(rt, id, '--session-id')).toBe(s.sessionId);
     expect(argOf(rt, id, '--resume')).toBeUndefined();
     expect(rt.manager.inspect(id).pid).not.toBe(pid1);
-    expect(s.board!.items.map((i) => [i.title, i.status])).toEqual([['plan', 'done'], ['build', 'doing'], ['verify', 'todo']]);
+    expect(s.board!.items.map((i) => [i.title, i.status])).toEqual([['plan', 'done'], ['build', 'todo'], ['verify', 'todo']]);
     expect(s.contextTokens).toBeGreaterThan(0); // the new generation reported its first turn
     expect(s.tokensThisGen).toBeLessThan(s.tokensUsedTotal); // totals span both generations
 
@@ -106,17 +106,6 @@ describe('threshold handoff with the fake CLI', () => {
     ]);
   });
 
-  it('an agent without console tools is asked to reply in text, and its reply becomes the note', async () => {
-    const rt = setup({ plainAgents: true });
-    const id = rt.manager.createAgent({ name: 'plain', model: 'claude-haiku-5-5', handoffThreshold: 1000 }).config.id;
-    rt.manager.sendMessage(id, 'hello');
-    await until(() => genOf(rt, id) === 2 && stateOf(rt, id) === 'waiting');
-    expect(asks(rt, id)[0]).toContain('Reply with a handoff note as text');
-    expect(asks(rt, id)[0]).not.toContain('handoff_note');
-    // the fake echoes the ask: that echo is the "note"
-    expect(continuations(rt, id)[0]).toContain('Your note:\n\necho: [console] Your context is');
-  });
-
   it('a user message sent during the handoff reaches the new generation, after the note', async () => {
     const rt = setup();
     const id = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5', handoffThreshold: 1000 }).config.id;
@@ -138,17 +127,19 @@ describe('threshold handoff with the fake CLI', () => {
 
   it('a worker hands off too, and neither its note nor its reply to the note is reported to the parent', async () => {
     const rt = setup();
-    rt.manager.updateSettings({ rosterReminders: false }); // the idle-team nudge would add parent turns to this timing test
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     rt.manager.sendMessage(boss, 'hi');
     await until(() => stateOf(rt, boss) === 'waiting');
-    const sub = rt.manager.spawnSubagent(boss, { name: 'adder', task: 'add', model: 'haiku' });
+    const sub = rt.manager.spawnSubagent(boss, { name: 'adder', task: 'add' });
     const w = sub.config.id;
     rt.manager.updateAgent(w, { handoffThreshold: 1000 });
     await until(() => rt.manager.getAgent(w).reports === 1); // the task's result went to the parent
     await until(() => genOf(rt, w) === 2 && stateOf(rt, w) === 'waiting');
     await settle();
+    // a worker has no console tools: it is asked to reply in text, and its reply becomes the note
     expect(asks(rt, w)[0]).toContain('Reply with a handoff note as text');
+    expect(asks(rt, w)[0]).not.toContain('handoff_note');
+    expect(continuations(rt, w)[0]).toContain('Your note:\n\necho: [console] Your context is');
     expect(rt.manager.getAgent(w).reports).toBe(1); // the note turn and the continuation turn were not reports
     const bossInbound = userTexts(rt, boss).filter((t) => t.startsWith('[result from adder]'));
     expect(bossInbound).toHaveLength(1);
@@ -159,7 +150,7 @@ describe('threshold handoff with the fake CLI', () => {
     expect(userTexts(rt, boss).filter((t) => t.startsWith('[result from adder]'))).toHaveLength(2);
   });
 
-  it('never for a paused agent, an agent that is finishing, or an external agent', async () => {
+  it('never for a paused agent or an agent that is finishing', async () => {
     const rt = setup();
     // paused: the turn finishes, nothing is asked
     const p = rt.manager.createAgent({ name: 'p', model: 'claude-haiku-5-5', handoffThreshold: 1000 }).config.id;
@@ -179,13 +170,6 @@ describe('threshold handoff with the fake CLI', () => {
     await settle();
     expect(asks(rt, f)).toHaveLength(0);
     expect(genOf(rt, f)).toBe(1);
-    // external: no process, so no turn boundary ever; its context stays unknown and the chain has nothing to hand off
-    const x = rt.manager.createAgent({ name: 'x', external: true, handoffThreshold: 1000 }).config.id;
-    rt.manager.sendMessage(x, 'hello');
-    await settle();
-    expect(rt.manager.getAgent(x).status.contextTokens).toBe(0);
-    expect(asks(rt, x)).toHaveLength(0);
-    expect(rt.manager.generations(x)).toEqual([]);
   });
 
   it('below the threshold nothing happens', async () => {

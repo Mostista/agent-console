@@ -1,5 +1,11 @@
 # Claude Code headless overhead, MCP tool design and stream-json protocol: measured results
 
+> **Read with care (note added for v1, 2026-11-16).** Part 2 (the stream-json event shapes) is what the parser in
+> `server/src/agent/parser.ts` and the types in `shared/src/cli-events.ts` follow. The token counts in Part 1 were measured on
+> Haiku 4.5 with single-turn prompts: the per-flag differences hold, the absolute numbers differ per model. The scripts it
+> mentions (`mcp-test/`) are in git under the tag `research-archive`.
+
+
 Measured 2026-10-29 with Claude Code CLI 2.1.285 on Windows 11, Max subscription (`claude auth status`: loggedIn true, authMethod claude.ai, subscriptionType max), model `haiku` (claude-haiku-4-5-20251001), cwd = the `mcp-test` folder (not a git repo, no CLAUDE.md anywhere). Every run used a clean environment (all CLAUDE*/ANTHROPIC* vars stripped by `run.sh`; no API key; no `--bare`). About 36 claude runs in total. This report supersedes the earlier auth-blocked one. Raw outputs live in the original `mcp-test/raw/` (not copied to the repo; the scripts in `mcp-test/` next to this file reproduce everything).
 
 Token numbers below are the input-side usage the API reports: `input_tokens + cache_creation_input_tokens + cache_read_input_tokens` ("sum"). All Part 1 runs are single-turn, so the first main-loop `assistant` event and `result.usage` gave identical input/cache numbers (checked programmatically for all 24 runs). Run 1 vs run 2 shows the cache effect: the sum is the same, but run 2 reads everything from cache (cache_creation 0). Run 1's split between creation and read depends on which earlier runs warmed the shared prefix (cache entries here are 1-hour TTL, `ephemeral_1h`), so compare sums, not the split.

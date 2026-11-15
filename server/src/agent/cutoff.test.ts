@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { WEEKLY_CUTOFF_DEFAULT, type InboxItem, type Settings, type UsageSummary } from '@console/shared';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 
-// The weekly cutoff (docs/autonomy-plan.md T2). The fake CLI replays test/fixtures/rate-limit-97.jsonl, a real-shaped
+// The weekly cutoff. The fake CLI replays test/fixtures/rate-limit-97.jsonl, a real-shaped
 // rate_limit_event with the week at 97% and a reset at 2026-11-04T12:00Z, when it is sent "fixture rate-limit-97.jsonl".
 // The runtime clock is injected and starts before that reset, so the cutoff is live; moving it past the reset lifts it.
 
@@ -97,7 +97,7 @@ describe('weekly cutoff: a rate_limit_event at 97% stops everything', () => {
     // the agents' tools
     expect(rt.console.message(boss, { to: 'worker', text: 'go' })).toMatch(REFUSAL);
     expect(rt.console.spawn(boss, { name: 'scout', task: 'look around' })).toMatch(REFUSAL);
-    expect(() => rt.manager.spawnSubagent(boss, { name: 'scout', task: 'look around', model: 'haiku' })).toThrow(REFUSAL);
+    expect(() => rt.manager.spawnSubagent(boss, { name: 'scout', task: 'look around' })).toThrow(REFUSAL);
     expect(rt.manager.listAgents().map((a) => a.config.name).sort()).toEqual(['boss', 'worker']); // nothing was made
     expect(userTexts(rt, worker)).toEqual([]);
     // the refusal did not count against the loop guard: once the cutoff lifts the same message goes through

@@ -156,12 +156,6 @@
   border-radius: 0;
   background: linear-gradient(90deg, var(--muted) 0 2px, transparent 2px 5px, var(--muted) 5px 7px);
 }
-.sdot.paused {
-  background: transparent;
-}
-.st-paused {
-  color: var(--muted);
-}
 
 /* ---------- dialogs ---------- */
 .modal.sm {

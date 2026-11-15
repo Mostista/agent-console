@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CHECK_HELPER_MARKER } from '../agent/subagent.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HELPER = path.resolve(here, '..', '..', 'hooks', 'console-check.mjs');
@@ -36,10 +35,10 @@ describe('server/hooks/console-check.mjs', () => {
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('starts with the marker the server looks for before it overwrites a copy, and has a REPO_ROOT slot to fill in', () => {
+  it('is never copied, so it has no repo-root slot: it finds Playwright from its own folder (or CONSOLE_CHECK_REPO)', () => {
     const text = fs.readFileSync(HELPER, 'utf8');
-    expect(text.split(/\r?\n/, 1)[0]).toBe(CHECK_HELPER_MARKER);
-    expect(text).toContain('const REPO_ROOT = null;');
+    expect(text).not.toContain('REPO_ROOT');
+    expect(text).toContain('process.env.CONSOLE_CHECK_REPO');
   });
 
   it('runs the finished app (evals fixture team-shared-good) in a headless browser: no errors, exit 0', () => {

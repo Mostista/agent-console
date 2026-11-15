@@ -1,7 +1,7 @@
-import { activeItems, boardCounts, BOARD_STATUSES, isOpenItem, MAX_BOARD_ITEMS, MAX_MILESTONES, MIN_MILESTONES, type Board, type BoardItem, type BoardStatus } from '@console/shared';
+import { activeItems, boardCounts, BOARD_STATUSES, isOpenItem, MAX_BOARD_ITEMS, type Board, type BoardItem, type BoardStatus } from '@console/shared';
 
 /**
- * The `board` tool as pure functions (docs/looping-plan.md 3.1): the server owns the board, agents change it only through
+ * The `board` tool as pure functions: the server owns the board, agents change it only through
  * these operations, and every function returns an error text instead of throwing because the text goes back to the agent.
  */
 
@@ -15,14 +15,6 @@ export interface BoardInput {
   drop?: unknown;
   /** Ids in the wanted order; items not named keep their order after them. */
   order?: unknown;
-}
-
-/** The `milestones` alias: `set` (3-7 labels), `completed: n` (a count), `done: [i]` (0-based indexes), `current: i`. */
-export interface MilestoneInput {
-  set?: unknown;
-  completed?: unknown;
-  current?: unknown;
-  done?: unknown;
 }
 
 /** Who is calling. A worker (`ownerOnly`) may only update items whose owner is its own name. */
@@ -175,89 +167,6 @@ export function applyBoard(prev: Board | null, input: BoardInput, options: Board
   return { ok: true, board, changed: { done: newly('done'), blocked: newly('blocked'), added } };
 }
 
-/**
- * The `milestones` alias mapped onto the board, keeping the old meaning of every argument:
- * - `set` replaces the whole board with 3 to 7 todo items (the first one doing).
- * - `completed: n` is a COUNT: the first n active items are done, the rest are open again (a blocked item stays blocked), the
- *   first open one is doing. Out of range is an error, never clamped. A count sent as digits in a string is accepted.
- * - `done: [i, ...]` (0-based indexes among the active items, any order) marks those done, additively; a bare number is refused.
- * - `current: i` makes that item the one being worked on.
- * Several fields in one call apply in that order.
- */
-export function applyMilestones(prev: Board | null, input: MilestoneInput, options: BoardOptions = {}): BoardResult {
-  if (input.done !== undefined && !Array.isArray(input.done)) {
-    return { ok: false, error: 'done must be a list of 0-based indexes, e.g. done: [1]; or use completed: <how many are finished, counting from the first>' };
-  }
-  if (input.set === undefined && input.completed === undefined && input.done === undefined && input.current === undefined) {
-    return { ok: false, error: 'give set, completed or done' };
-  }
-  if (options.actor?.ownerOnly) return { ok: false, error: 'workers may only update the items they own (board update: {id, status, note})' };
-  let board: Board;
-  if (input.set !== undefined) {
-    if (!Array.isArray(input.set) || input.set.some((s) => typeof s !== 'string' || s.trim() === '')) {
-      return { ok: false, error: 'set must be a list of non-empty strings' };
-    }
-    if (input.set.length < MIN_MILESTONES || input.set.length > MAX_MILESTONES) {
-      return { ok: false, error: `set needs ${MIN_MILESTONES}-${MAX_MILESTONES} items (got ${input.set.length})` };
-    }
-    const fresh = applyBoard(null, { add: input.set }, options);
-    if (!fresh.ok) return fresh;
-    board = fresh.board;
-    board.items[0]!.status = 'doing';
-  } else {
-    if (!prev || activeItems(prev).length === 0) return { ok: false, error: 'no milestones yet: call with set first' };
-    board = clone(prev);
-  }
-  const items = activeItems(board);
-  const count = items.length;
-
-  if (input.completed !== undefined) {
-    const n = typeof input.completed === 'string' && /^\s*\d{1,3}\s*$/.test(input.completed) ? Number(input.completed) : input.completed;
-    if (!isIndex(n) || n > count) {
-      return { ok: false, error: `completed must be a whole number from 0 to ${count} (how many of your ${count} milestones are finished, counting from the first)` };
-    }
-    items.forEach((item, i) => {
-      if (i < n) {
-        item.status = 'done';
-      } else if (item.status === 'done' || item.status === 'doing') {
-        item.status = 'todo';
-        delete item.closedAtFinish;
-      }
-    });
-    markCurrent(items, 0);
-  }
-  if (input.done !== undefined) {
-    const list = input.done as unknown[];
-    const bad = list.find((i) => !isIndex(i) || i >= count);
-    if (bad !== undefined) return { ok: false, error: `done must be indexes from 0 to ${count - 1} (indexes start at 0; got ${typeof bad === 'string' ? `"${bad}"` : String(bad)})` };
-    for (const i of list as number[]) items[i]!.status = 'done';
-    if (!items.some((i) => i.status === 'doing')) markCurrent(items, 0);
-  }
-  if (input.current !== undefined) {
-    if (!isIndex(input.current) || input.current >= count) return { ok: false, error: `current must be an index 0-${count - 1} (indexes start at 0)` };
-    for (const item of items) if (item.status === 'doing') item.status = 'todo';
-    const item = items[input.current]!;
-    if (item.status !== 'done') item.status = 'doing';
-  }
-  if (!items.some((i) => i.status === 'doing')) markCurrent(items, 0);
-
-  const before = new Map((input.set === undefined ? (prev?.items ?? []) : []).map((i) => [i.id, i.status]));
-  const newly = (status: BoardStatus) => board.items.filter((i) => i.status === status && before.get(i.id) !== status);
-  return { ok: true, board, changed: { done: newly('done'), blocked: newly('blocked'), added: input.set === undefined ? [] : board.items } };
-}
-
-/** The first todo item at or after `from` (wrapping) becomes doing, when nothing is doing already. Blocked items are skipped. */
-function markCurrent(items: BoardItem[], from: number): void {
-  if (items.some((i) => i.status === 'doing')) return;
-  for (let step = 0; step < items.length; step++) {
-    const item = items[(from + step) % items.length]!;
-    if (item.status === 'todo') {
-      item.status = 'doing';
-      return;
-    }
-  }
-}
-
 /** `finish` closes every open item (todo, doing, blocked) as done and marks them `closedAtFinish`. Returns the items it closed, in board order. */
 export function closeOpenItems(prev: Board | null): { board: Board; closed: BoardItem[] } {
   const board = clone(prev);
@@ -281,7 +190,7 @@ export function positionOf(board: Board, item: BoardItem): number {
 
 /**
  * The one-line reply: "ok 3/7, 1 blocked: b5 Deploy (no credentials), open: b3 Write; b4 Test" ("all done" when nothing is open).
- * `ids`: name the items with their ids (the `board` tool) or by title only (the `milestones` alias, which never sees ids).
+ * `ids`: name the items with their ids (the `board` tool) or by title only.
  */
 export function boardProgress(board: Board | null, options: { ids?: boolean } = {}): string {
   const { done, total } = boardCounts(board);
@@ -312,7 +221,7 @@ export function boardFromMilestones(raw: unknown): Board | null {
 }
 
 /**
- * boardAuto: `spawn { items }`. The named open items get `owner` and status `doing`; ids that do not exist, or whose item is done
+ * `spawn { items }`: the named open items get `owner` and status `doing`; ids that do not exist, or whose item is done
  * or dropped, are returned in `skipped` and change nothing. Pure: the input board is not modified.
  */
 export function assignItems(prev: Board | null, ids: readonly string[], owner: string): { board: Board; assigned: string[]; skipped: string[] } {

@@ -3,7 +3,6 @@ import type { AgentSummary } from '@console/shared';
 import { describeFailures } from './agentActions';
 import { present } from './agentView';
 import { buildAgentMenu, buildBatchMenu, buildCanvasMenu, commonValue, isConfigPanel, isItem, type Entry, type Item, type MenuActions } from './menuDefs';
-import { NODE_H, NODE_W, freeSpotNextTo } from './graphLayout';
 
 function agent(id: string, over: Partial<AgentSummary['config']> = {}, status: Partial<AgentSummary['status']> = {}): AgentSummary {
   return {
@@ -101,7 +100,7 @@ describe('agent menu', () => {
     expect(items(menu).filter((i) => i.danger).map((i) => i.label)).toEqual(['Delete…']); // danger colour only for Delete
     expect((find(menu, 'configure').submenu as Entry[]).filter(isItem).map((i) => i.label)).toEqual(['Model', 'Effort', 'Mode', 'Edit role & prompt…', 'Rename…', 'Change sprite…']);
     expect(isConfigPanel(find(menu, 'config-model').submenu)).toBe(true);
-    expect((find(menu, 'session').submenu as Entry[]).filter(isItem).map((i) => i.label)).toEqual(['Pause', 'Start fresh session…', 'Mark as finished']); // Hand off: phase 6
+    expect((find(menu, 'session').submenu as Entry[]).filter(isItem).map((i) => i.label)).toEqual(['Pause', 'Start fresh session…', 'Mark as finished']);
   });
 
   it('hides "Message its team" for workers; orchestrators get it, disabled until someone reports to them', () => {
@@ -268,15 +267,5 @@ describe('helpers', () => {
     expect(present(agent('a', {}, { paused: true }), undefined)).toEqual({ tone: 'paused', label: 'Paused', detail: '', waiting: false });
     expect(present(agent('a', {}, { paused: true, state: 'working', queued: 2 }), 'thinking')).toEqual({ tone: 'paused', label: 'Paused', detail: 'finishing turn · 2 held', waiting: false });
     expect(present(agent('a', {}, { paused: false, queued: 1 }), undefined).detail).toBe('ready · 1 queued');
-  });
-
-  it('freeSpotNextTo puts a copy right of the original, skipping occupied spots', () => {
-    const origin = { x: 0, y: 0 };
-    const first = freeSpotNextTo(origin, [origin]);
-    expect(first).toEqual({ x: NODE_W + 24, y: 0 });
-    const second = freeSpotNextTo(origin, [origin, first]);
-    expect(second.x).toBe(2 * (NODE_W + 24));
-    const blockedRow = freeSpotNextTo(origin, Array.from({ length: 13 }, (_, i) => ({ x: i * (NODE_W + 24), y: 0 })));
-    expect(blockedRow).toEqual({ x: NODE_W + 24, y: NODE_H + 24 });
   });
 });

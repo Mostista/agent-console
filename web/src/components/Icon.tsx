@@ -33,6 +33,7 @@ const PATHS: Record<string, ReactNode> = {
   down: <path d="M8 3v10M4 9l4 4 4-4" />,
   stop: <rect x="4.5" y="4.5" width="7" height="7" rx="1.2" />,
   pause: <path d="M5.5 3.5v9M10.5 3.5v9" />,
+  play: <path d="M5.5 3.5l7 4.5-7 4.5z" />,
   check: <path d="M3.5 8.5l3 3 6-7" />,
   person: (
     <>

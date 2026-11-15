@@ -1,11 +1,10 @@
-import { useShallow } from 'zustand/react/shallow';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentSummary, FinishedInfo } from '@console/shared';
 import { menuActions, reviveAgent } from '../lib/agentActions';
-import { closedAtFinishTitles } from '../lib/board';
 import { clampLeft, reportMeta } from '../lib/shelfLogic';
 import { useShelf } from '../state/shelfStore';
 import { useStore } from '../state/store';
+import { ReportBody } from './ReportBody';
 import { Sprite } from './Sprite';
 
 const GAP = 8;
@@ -29,14 +28,10 @@ interface Place {
 export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finished: FinishedInfo }; shelf: HTMLElement }) {
   const id = agent.config.id;
   const report = agent.finished.report;
-  const workedWith = report.workedWith ?? [];
-  const decisions = report.decisions ?? [];
-  const closedAtFinish = closedAtFinishTitles(agent.status.board);
   const close = useShelf((s) => s.closeReport);
   const reviving = useShelf((s) => id in s.busy);
   const ref = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<Place | null>(null);
-  const others = useStore(useShallow((s) => workedWith.map((w) => s.agents[w.agentId])));
   const parent = useStore((s) => (agent.config.spawnedBy ? s.agents[agent.config.spawnedBy] : undefined));
 
   // Position above the clicked item (and the zoom controls), inside the shelf's width, and no taller than the room left above.
@@ -132,61 +127,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
           </div>
         </div>
 
-        <h3>Outcome</h3>
-        <p className="rp-outcome">{report.outcome.trim() === '' ? 'No outcome was written.' : report.outcome}</p>
-
-        <h3>Worked with</h3>
-        {workedWith.length === 0 ? (
-          <p className="rp-none">Worked alone</p>
-        ) : (
-          <div className="rp-chips">
-            {workedWith.map((w, i) => {
-              const other = others[i];
-              const label = other?.config.name ?? w.name;
-              return other ? (
-                <button
-                  key={w.agentId}
-                  type="button"
-                  className="rp-chip"
-                  title={`Open ${label}'s chat`}
-                  onClick={() => {
-                    close();
-                    menuActions.openChat(w.agentId, 'node');
-                  }}
-                >
-                  <Sprite sprite={other.config.sprite} size={16} />
-                  <span>{label}</span>
-                </button>
-              ) : (
-                <span key={w.agentId} className="rp-chip gone" title="No longer exists">
-                  <span>{label}</span>
-                </span>
-              );
-            })}
-          </div>
-        )}
-
-        {decisions.length > 0 && (
-          <>
-            <h3>Decisions worth knowing</h3>
-            <ul className="rp-list">
-              {decisions.map((d, i) => (
-                <li key={i}>{d}</li>
-              ))}
-            </ul>
-          </>
-        )}
-
-        {closedAtFinish.length > 0 && (
-          <>
-            <h3>Closed at finish</h3>
-            <ul className="rp-list" title="Closed by the console when the agent finished; the agent did not tick them">
-              {closedAtFinish.map((t, i) => (
-                <li key={i}>{t}</li>
-              ))}
-            </ul>
-          </>
-        )}
+        <ReportBody agent={agent} onOpenAgent={close} />
       </div>
 
       <div className="rp-foot">

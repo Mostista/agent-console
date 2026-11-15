@@ -38,11 +38,11 @@ async function appFor(rt: TestRuntime): Promise<FastifyInstance> {
   return app;
 }
 
-describe('milestones', () => {
-  it('are stored, broadcast in agent.updated and survive a reload', () => {
+describe('the board', () => {
+  it('is stored, broadcast in agent.updated and survives a reload', () => {
     const { rt, svc, w1 } = team();
-    expect(svc.milestones(w1, { set: ['plan', 'build', 'test'] })).toBe('ok 0/3, open: plan; build; test');
-    expect(svc.milestones(w1, { completed: 1 })).toBe('ok 1/3, open: build; test');
+    expect(svc.board(w1, { add: ['plan', 'build', 'test'] })).toBe('ok 0/3, open: b1 plan; b2 build; b3 test');
+    expect(svc.board(w1, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'doing' }] })).toBe('ok 1/3, open: b2 build; b3 test');
     const status = rt.manager.getAgent(w1).status;
     expect(status.board).toEqual({
       items: [
@@ -59,8 +59,8 @@ describe('milestones', () => {
 
   it('answers a bad call with a short error and changes nothing', () => {
     const { rt, svc, w1 } = team();
-    expect(svc.milestones(w1, { set: ['only', 'two'] })).toMatch(/^error: set needs 3-7/);
-    expect(svc.milestones(w1, { completed: 1 })).toMatch(/^error:/);
+    expect(svc.board(w1, { update: { id: 'b9', status: 'done' } })).toMatch(/^error:/);
+    expect(svc.board(w1, { add: 'not a list of titles' as never, update: 'x' as never })).toMatch(/^error:/);
     expect(rt.manager.getAgent(w1).status.board).toBeNull();
   });
 });
@@ -222,7 +222,7 @@ describe('messages between agents', () => {
 });
 
 describe('handoff notes', () => {
-  it('are stored for phase 6', () => {
+  it('are stored', () => {
     const { rt, svc, w1 } = team();
     expect(svc.handoffNote(w1, 'state: halfway')).toBe('ok');
     expect(rt.store.latestHandoffNote(w1)?.text).toBe('state: halfway');
@@ -386,7 +386,7 @@ describe('HTTP: inbox routes and token auth', () => {
   it('rejects calls with no token, a wrong token, or another agent\'s token', async () => {
     const { rt, svc, w1, w2 } = team();
     const app = await appFor(rt);
-    const post = (headers: Record<string, string>) => app.inject({ method: 'POST', url: '/api/console/milestones', headers, payload: { set: ['a', 'b', 'c'] } });
+    const post = (headers: Record<string, string>) => app.inject({ method: 'POST', url: '/api/console/board', headers, payload: { add: ['a', 'b', 'c'] } });
     expect((await post({})).statusCode).toBe(401);
     expect((await post(asAgent(w1, 'nope'))).statusCode).toBe(401);
     expect((await post(asAgent(w1, svc.tokenFor(w2)))).statusCode).toBe(401); // a token only works for its own agent
@@ -394,7 +394,7 @@ describe('HTTP: inbox routes and token auth', () => {
     expect(rt.manager.getAgent(w1).status.board).toBeNull();
     const ok = await post(asAgent(w1, svc.tokenFor(w1)));
     expect(ok.statusCode).toBe(200);
-    expect(ok.json()).toEqual({ text: 'ok 0/3, open: a; b; c' });
+    expect(ok.json()).toEqual({ text: 'ok 0/3, open: b1 a; b2 b; b3 c' });
     expect(rt.manager.getAgent(w1).status.board?.items.map((i) => i.title)).toEqual(['a', 'b', 'c']);
     // the browser API itself needs no token
     expect((await app.inject({ method: 'GET', url: '/api/inbox' })).statusCode).toBe(200);

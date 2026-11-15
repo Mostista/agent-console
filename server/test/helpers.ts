@@ -16,7 +16,7 @@ export interface TestRuntime extends Runtime {
 }
 
 /** A runtime wired to the fake CLI (test/fake-claude.mjs), an in-memory database and a temp data dir. */
-export function makeRuntime(options: { dbFile?: string; dataDir?: string; partialMessages?: boolean; plainAgents?: boolean; finishClosingLine?: boolean; now?: () => number; productDefaults?: boolean } = {}): TestRuntime {
+export function makeRuntime(options: { dbFile?: string; dataDir?: string; partialMessages?: boolean; now?: () => number } = {}): TestRuntime {
   const dataDir = options.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'console-rt-'));
   const runtime = createRuntime({
     dataDir,
@@ -25,17 +25,8 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
     exePrefixArgs: [FAKE_CLAUDE],
     stopGraceMs: 500,
     partialMessages: options.partialMessages,
-    plainAgents: options.plainAgents,
-    finishClosingLine: options.finishClosingLine,
     now: options.now,
   });
-  // The product defaults of the cycle 2 quality settings are on (docs/evals/cycle2.md); most tests were written for the plain
-  // behaviour, so a runtime starts with them off unless the test asks for `productDefaults`. A test can still set any of them itself.
-  if (!options.productDefaults) {
-    for (const key of ['boardAuto', 'textFirstChecks', 'briefSchema', 'stallRule', 'claimGuard', 'finishWaits', 'reviewerRuns', 'finishNudge']) runtime.store.setSetting(key, 'false');
-    runtime.store.setSetting('gate', 'off');
-    runtime.store.setSetting('ownership', 'off');
-  }
   const messages: ServerMessage[] = [];
   runtime.hub.add({ readyState: 1, send: (d) => messages.push(JSON.parse(d) as ServerMessage) });
   return {

@@ -16,7 +16,6 @@ import type {
   AgentRole,
   AgentState,
   EffortLevel,
-  ExternalQueueItem,
   NewTranscriptItem,
   TranscriptItem,
 } from '@console/shared';
@@ -203,7 +202,7 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
   {
     id: 8,
     name: 'subagents',
-    // docs/subagents-spec.md. spawned_by: the parent of a subagent (null for agents the user made). result_sent: the
+    // spawned_by: the parent of a subagent (null for agents the user made). result_sent: the
     // subagent's first turn has been reported to its parent (or the parent was told it failed); later turns report nothing.
     // Existing agents keep everything: not subagents.
     sql: `
@@ -214,7 +213,7 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
   {
     id: 9,
     name: 'question-options',
-    // docs/interaction-spec.md. options: JSON array of the choices a question offers (null: free text only). answer: what the
+    // options: JSON array of the choices a question offers (null: free text only). answer: what the
     // user answered. Existing items keep everything: no options, no answer.
     sql: `
       ALTER TABLE inbox_items ADD COLUMN options TEXT;
@@ -232,7 +231,7 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
   {
     id: 11,
     name: 'worker-reports',
-    // docs/workers-spec.md. reports: how many results a worker has delivered to its parent. result_sent now means "nothing owed":
+    // reports: how many results a worker has delivered to its parent. result_sent now means "nothing owed":
     // 0 while the worker has a task or follow-up whose result is still to come, 1 once that result was delivered.
     sql: `
       ALTER TABLE agents ADD COLUMN reports INTEGER NOT NULL DEFAULT 0;
@@ -241,8 +240,8 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
   {
     id: 12,
     name: 'external-agents',
-    // docs/external-agent.md. external: the agent has no CLI process; what the console would write to its stdin waits in
-    // external_queue until the agent fetches it (delivered_at set). Existing agents keep everything: not external.
+    // A removed feature (agents without a CLI process). The migration stays so every database has the same schema history; nothing
+    // reads or writes the column or the table any more.
     sql: `
       ALTER TABLE agents ADD COLUMN external INTEGER NOT NULL DEFAULT 0;
       CREATE TABLE external_queue (
@@ -258,7 +257,7 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
   {
     id: 13,
     name: 'board',
-    // docs/looping-plan.md 3.1 (T8). board: the agent's work items as JSON ({ items: [{id, title, status, owner?, note?}], next }).
+    // board: the agent's work items as JSON ({ items: [{id, title, status, owner?, note?}], next }).
     // Existing milestones are converted into board rows by `after` (the old column stays, unread). Agents without milestones keep null.
     sql: `
       ALTER TABLE agents ADD COLUMN board TEXT;
@@ -280,7 +279,7 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
   {
     id: 14,
     name: 'perf-indexes',
-    // docs/efficiency-plan.md T2 (A9): per-agent token record scans and the delivery_failed lookups in the inbox list.
+    // Indexes for the per-agent token record scans and the delivery_failed lookups in the inbox list.
     sql: `
       CREATE INDEX IF NOT EXISTS token_records_agent_ts ON token_records (agent_id, ts);
       CREATE INDEX IF NOT EXISTS inbox_items_delivery_failed ON inbox_items (delivery_failed);
@@ -476,10 +475,10 @@ export class Store {
 
   insertAgent(config: AgentConfig, createdAt: string): void {
     this.run(
-      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, external, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
+      `INSERT INTO agents (id, name, role, custom_role, model, effort, fallback_model, fast_mode, mode, handoff_threshold, sprite, system_prompt, reports_to, cwd, spawned_by, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?)`,
       config.id, config.name, config.role, config.customRole, config.model, config.effort ?? '', config.fallbackModel, config.fastMode ? 1 : 0, config.mode,
-      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, config.external ? 1 : 0, createdAt,
+      config.handoffThreshold, config.sprite, config.systemPrompt, config.reportsTo, config.cwd, config.spawnedBy ?? null, createdAt,
     );
   }
 
@@ -526,7 +525,7 @@ export class Store {
     return Number(row?.n ?? 0);
   }
 
-  // ---- graph position, finishing (phase 4) ----
+  // ---- graph position, finishing ----
 
   /** Saves where the user dragged the agent; null clears it (auto layout). UI-only: no effect on a running process. */
   setPosition(id: string, position: AgentPosition | null): void {
@@ -552,33 +551,6 @@ export class Store {
   firstStartedAt(agentId: string): string | undefined {
     const row = this.get('SELECT MIN(started_at) AS t FROM sessions WHERE agent_id = ?', agentId);
     return row && row.t !== null && row.t !== undefined ? String(row.t) : undefined;
-  }
-
-  // ---- external agents: the queue of what would have gone to stdin ----
-
-  /** Appends one message to an external agent's queue. seq counts up per agent. */
-  enqueueExternal(agentId: string, ts: string, text: string): ExternalQueueItem {
-    return this.transaction(() => {
-      const seq = Number(this.get('SELECT COALESCE(MAX(seq), 0) AS s FROM external_queue WHERE agent_id = ?', agentId)?.s ?? 0) + 1;
-      this.run('INSERT INTO external_queue (agent_id, seq, ts, text) VALUES (?, ?, ?, ?)', agentId, seq, ts, text);
-      return { seq, ts, text };
-    });
-  }
-
-  /** Returns the agent's undelivered messages, oldest first, and marks them delivered. */
-  takeExternal(agentId: string, deliveredAt: string): ExternalQueueItem[] {
-    return this.transaction(() => {
-      const items = this.all('SELECT seq, ts, text FROM external_queue WHERE agent_id = ? AND delivered_at IS NULL ORDER BY seq', agentId).map(
-        (r): ExternalQueueItem => ({ seq: Number(r.seq), ts: String(r.ts), text: String(r.text) }),
-      );
-      if (items.length > 0) this.run('UPDATE external_queue SET delivered_at = ? WHERE agent_id = ? AND delivered_at IS NULL', deliveredAt, agentId);
-      return items;
-    });
-  }
-
-  /** How many messages wait for the agent to fetch them. */
-  countExternal(agentId: string): number {
-    return Number(this.get('SELECT COUNT(*) AS n FROM external_queue WHERE agent_id = ? AND delivered_at IS NULL', agentId)?.n ?? 0);
   }
 
   // ---- agent-to-agent message log ----
@@ -859,7 +831,7 @@ export class Store {
     });
   }
 
-  // ---- handoff notes (phase 6 reads them) ----
+  // ---- handoff notes ----
 
   addHandoffNote(agentId: string, text: string, ts: string): void {
     this.run('INSERT INTO handoff_notes (agent_id, ts, text) VALUES (?, ?, ?)', agentId, ts, text);
@@ -920,7 +892,8 @@ function toAgentRow(r: Row): AgentRow {
       effort: r.effort === null || r.effort === undefined || String(r.effort) === '' ? null : (String(r.effort) as EffortLevel),
       fallbackModel: r.fallback_model === null || r.fallback_model === undefined ? null : String(r.fallback_model),
       fastMode: Number(r.fast_mode ?? 0) === 1,
-      mode: String(r.mode) as AgentMode,
+      // 'ultra' no longer exists: such an agent runs lean.
+      mode: (String(r.mode) === 'off' ? 'off' : 'lean') as AgentMode,
       handoffThreshold: Number(r.handoff_threshold),
       sprite: String(r.sprite),
       systemPrompt: String(r.system_prompt),
@@ -928,7 +901,6 @@ function toAgentRow(r: Row): AgentRow {
       cwd: r.cwd === null || r.cwd === undefined ? null : String(r.cwd),
       spawnedBy: r.spawned_by === null || r.spawned_by === undefined ? null : String(r.spawned_by),
       position: typeof r.pos_x === 'number' && typeof r.pos_y === 'number' ? { x: r.pos_x, y: r.pos_y } : null,
-      ...(Number(r.external ?? 0) === 1 ? { external: true } : {}),
     },
     finished: parseFinished(r),
     board: parseBoard(r.board),

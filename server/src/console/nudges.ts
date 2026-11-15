@@ -4,7 +4,7 @@ import { clip } from '../text.js';
 import type { GuardReason } from './guard.js';
 
 /**
- * Pure pieces of the self-driving loop (docs/autonomy-plan.md, T1): the wording of guard refusals and when they lift, the
+ * Pure pieces of the self-driving loop: the wording of guard refusals and when they lift, the
  * queue of refused messages the console delivers itself once the guard lifts, and the `[console]` nudges that wake a parked
  * orchestrator (a silent worker, a worker that reported nothing, a question the user never answered). Nothing here touches
  * the store, the manager or a process: the service drives it with its clock.
@@ -101,7 +101,7 @@ export function staleRequestNudges(items: readonly InboxItem[], now: number): Nu
   return out;
 }
 
-/** The line an orchestrator gets when its turn ends with the whole team idle and nothing open (docs/efficiency-plan.md, decision 4). */
+/** The line an orchestrator gets when its turn ends with the whole team idle and nothing open */
 export const IDLE_TEAM_TEXT = '[console] all workers have reported and nothing is open: retire the workers you no longer need and finish, or give them more work.';
 
 /**
@@ -196,12 +196,7 @@ export class RetryQueue {
   }
 }
 
-/** What the console writes to an orchestrator whose last two turns changed nothing (docs/cycle2-plan.md, T-C). */
-export const STALL_NUDGE = '[console] stalled: restate facts, guesses and plan, then change the board';
-/** What the console writes to an orchestrator that told the user a worker's piece is done while the worker is still working. */
-export const CLAIM_NUDGE = (name: string): string => `[console] ${name} is still working: do not tell the user it is done`;
-
-/** What the console writes to a top-level agent with no workers that ended a working turn without calling finish (setting finishNudge). */
+/** What the console writes to a top-level agent with no workers that ended a working turn without calling finish */
 export const FINISH_NUDGE = '[console] your turn ended without finish: call finish if the request is done, otherwise say in one line what you are waiting for';
 
 /** The facts of a turn that just ended, for `unfinishedCheck`. */
@@ -219,63 +214,4 @@ export interface EndedTurn {
 /** True when the turn did work (at least one tool call), the agent has no team, nothing waits for the user, and its last words are not a question. */
 export function unfinishedCheck(t: EndedTurn): boolean {
   return t.toolCalls > 0 && t.teamSize === 0 && t.openRequests === 0 && !t.text.trim().endsWith('?');
-}
-
-/** One orchestrator turn: did it change the board, any file, or the set of workers. */
-export interface TurnChange {
-  boardChanged: boolean;
-  filesChanged: boolean;
-  workersChanged: boolean;
-}
-
-/** True when the last TWO turns changed nothing at all. Fewer than two turns is never a stall. */
-export function stallCheck(turns: readonly TurnChange[]): boolean {
-  if (turns.length < 2) return false;
-  return turns.slice(-2).every((t) => !t.boardChanged && !t.filesChanged && !t.workersChanged);
-}
-
-const CLAIM_WORDS = String.raw`(?:done|finished|complete|completed|ready|all set|it works|everything works|works now)`;
-/** "not done", "isn't finished", "almost ready", "when it is done", "once done": the claim word is negated or conditional. */
-const NEGATED = new RegExp(
-  String.raw`\b(?:not|isn't|isnt|aren't|arent|never|almost|nearly|hardly|until|when|once|after|before|if|unless|as soon as)\b(?:\s+\w+){0,2}?\s+${CLAIM_WORDS}\b`,
-  'i',
-);
-/** A sentence that makes a claim: the claim word is the predicate ("is done", "are finished", "it works", "all done", or it starts the sentence). */
-const CLAIM = new RegExp(
-  String.raw`(?:\b(?:is|are|was|were|now|all|have|has|been|it's|that's|they're|i'm|we're|i am|we are)\s+(?:now\s+|all\s+|been\s+)?${CLAIM_WORDS}\b|\bit works\b|^\W*${CLAIM_WORDS}\b)`,
-  'i',
-);
-
-/**
- * "I'm still waiting on the logic worker", "waiting for `client` to report": the message itself says that work is outstanding, so a
- * "Markup is done." next to it is a progress report, not a claim that the request is done (34 false nudges in 130 runs, 2026-11-10).
- */
-const STILL_WAITING = /\bwaiting (?:on|for)\b/i;
-
-/** The sentences of `text` that claim completion: statements, not questions, not negated or conditional. */
-function claimSentences(text: string): string[] {
-  const out: string[] = [];
-  for (const raw of text.split(/(?<=[.!?])\s+|\n+/)) {
-    const s = raw.trim();
-    if (s === '' || s.endsWith('?')) continue;
-    if (NEGATED.test(s)) continue;
-    if (CLAIM.test(s)) out.push(s);
-  }
-  return out;
-}
-
-/**
- * The name of a worker that is still working when `text` tells the user the work is done, else null. A claim is a statement (not a
- * question, not negated or conditional) using done / finished / complete / ready / "it works". With several workers still working it
- * returns the first whose name the claim mentions, else the first working worker in roster order.
- */
-export function claimCheck(text: string, roster: ReadonlyArray<{ name: string; status: string }>): string | null {
-  const working = roster.filter((w) => w.status === 'working');
-  if (working.length === 0) return null;
-  if (STILL_WAITING.test(text)) return null;
-  const claims = claimSentences(text);
-  if (claims.length === 0) return null;
-  const lower = claims.join(' ').toLowerCase();
-  const named = working.find((w) => w.name !== '' && lower.includes(w.name.toLowerCase()));
-  return (named ?? working[0]!).name;
 }

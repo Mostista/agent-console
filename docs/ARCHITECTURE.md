@@ -1,0 +1,95 @@
+# How the agent console works
+
+A local web app that runs a team of Claude agents on your Max plan. Every agent is a real `claude` CLI process. There is
+no API key. Everything listens on 127.0.0.1 only.
+
+```
+browser (React)  ── WebSocket (live state) + REST (actions) ──  server (Node 24)
+                                                                  │  one `claude -p` process per agent, stream-json in and out
+                                                                  │  SQLite file: agents, sessions, transcripts, queue, inbox, timeline
+                                                                  └─ console-mcp (stdio MCP server in each agent's process):
+                                                                     the agent's tools for talking to the console
+```
+
+| folder | what it is |
+|---|---|
+| `shared/` | types both sides use: agents, settings, inbox, transcript items, CLI event shapes, the model table |
+| `server/src/agent/` | the agent manager (lifecycle, the message queue, pauses, limits, handoffs), the process wrapper, the stream-json parser, launch flags |
+| `server/src/console/` | what the agents' tools do: board, request, message, spawn, team, finish; the inbox; nudges; the message guard |
+| `server/src/routes/`, `app.ts` | the user-side API and the agents' tool endpoints |
+| `server/hooks/` | scripts the CLI runs as hooks: read guard, write guard, ownership guard, long-command fix, finish stop; and the page check helper |
+| `console-mcp/` | the MCP server: one authenticated HTTP call to the server per tool call |
+| `web/` | the UI: graph of agents, inbox and activity, agent panel (chat, requests, board, timeline, settings), usage bar |
+
+## Roles
+
+- An **orchestrator** plans and coordinates. It has Read, Glob, Grep, Bash and the console tools `board`, `request`,
+  `message`, `spawn`, `team`, `handoff_note`, `finish`. It has no Write or Edit: every file change goes to a worker.
+- A **worker** is an agent with a parent: one the orchestrator spawned, or one you created and put under an orchestrator.
+  It has the file tools and two console tools, `request` (to its parent) and `board` (its own items). Its final reply to a
+  task is its report; the console delivers it.
+- Any other agent you create (role worker without a parent, reviewer, or none) works alone and talks to you. It has
+  `board`, `request`, `message`, `handoff_note`, `finish`, and no `spawn`.
+
+No agent has Claude Code's built-in subagent tool, so every agent that exists is on the graph and can be opened.
+
+## What the console guarantees
+
+Each line is enforced by the server and has a test named after it. A prompt explains these rules to the agents; it is
+never what makes them hold.
+
+1. **Every message is stored before it is acted on.** Messages for an agent wait in one queue in the database until its
+   process has read them. A server restart loses nothing.
+2. **Pause means one thing.** Pausing an agent, or the team, stops it now and keeps everything; resuming continues the
+   turn that was cut.
+3. **An interrupted turn is continued, not thrown away.** A pause, a usage limit, a server stop, a stall and a first API
+   error all mark the agent as interrupted. When the cause is gone the console restarts it on the same session and tells
+   it what happened. Its parent is not told it failed. Only your own Stop on an agent ends its work.
+4. **A usage limit is waited out.** When the plan refuses a request, or the weekly window reaches your cutoff, nothing
+   starts; the usage bar says until when; at that time the interrupted agents continue.
+5. **A parent is woken only by something it must act on.** Reports arrive together (when the last running worker
+   reports, or after two minutes). A busy worker never wakes its parent. A worker with no output and no running command
+   for ten minutes is restarted once by the console; a second stall is reported as a failure.
+6. **A reply goes to whoever started the turn.** Your message to a worker is answered in its chat. A parent's task or
+   follow-up is answered with a result to the parent.
+7. **Every task ends in a report or a failure notice.** A crash, a second error or a second stall delivers
+   `failed: <reason>`. An empty report earns the parent one line saying so.
+8. **An orchestrator cannot finish early.** `finish` waits while a worker is working, queued, paused, interrupted or
+   waiting for the orchestrator's answer. A turn that ends with nothing running, nothing asked and no `finish` gets one
+   line asking for it. `finish` retires the team.
+9. **A question reaches the inbox**, through `request` or because the console found it in the agent's chat message. After
+   ten minutes without an answer the agent is told once to decide for itself.
+10. **Files are changed with Write and Edit.** Shell commands that write project files (redirects, `tee`, `sed -i`) are
+    refused, so each worker's `owns` list is checked on every edit, two workers cannot own the same file, and an
+    orchestrator cannot edit. Limit: a script the agent runs (python, node) can still write a file; the console does not
+    see that.
+11. **The state shown is the real one.** Queued, paused, interrupted, waiting for a limit and waiting for an answer are
+    states of their own in `team` and on the graph. Nothing is called "working" unless a process is producing output.
+
+## Token use
+
+Built in, with the measurement behind each in `docs/FINDINGS.md`:
+
+- Lean launch: a tool allowlist, no CLAUDE.md, no auto-memory, no git instructions (about 6,000 prompt tokens per request
+  instead of 27,000). An agent can be switched to full Claude Code in its settings.
+- Read guard: a whole-file read of a large file is capped and the agent is told to read a range.
+- Long-command fix: on Windows, a Bash command over 7,400 characters is moved into a file, because Git Bash cuts long
+  arguments and the command would fail and be written again.
+- Reports are short (done, verified, open) and delivered together; briefs carry your request by attachment so the
+  orchestrator does not restate it; agents get a ready page-check command instead of looking for a browser.
+- Handoff: at 100,000 tokens of context an agent writes a note and continues in a fresh session.
+- A worker's process is stopped after five idle minutes and resumed when it gets more work.
+
+Which model and effort the workers run on is your choice in Settings. No default assumes that a weaker model is a saving.
+
+## Settings
+
+Permissions (the mode every agent runs in), Team (worker model, worker effort, workers at once, who agents may message,
+workspace folder), Usage (the weekly cutoff), Notifications. Each agent has its own model, effort, mode, role prompt and
+handoff point in its Settings tab. There are no switches for behaviour.
+
+## Data
+
+`data/console.db` (SQLite), `data/logs/<agent>/<session>.jsonl` (raw CLI output), `data/agents/<agent>/` (the agent's MCP
+config with its token, its hook settings), `data/workspace/` (the default working folder). Nothing leaves the machine
+except what the `claude` processes send to Anthropic.

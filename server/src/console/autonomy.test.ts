@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_RUNNING_SUBAGENTS } from '@console/shared';
 import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { GUARD_WINDOW_MS, LOOP_BLOCK_MS } from './guard.js';
-import { NUDGE_EVERY_MS, SILENT_WORKER_MS, STALE_REQUEST_MS, formatClock } from './nudges.js';
+import { IDLE_TEAM_TEXT, NUDGE_EVERY_MS, SILENT_WORKER_MS, STALE_REQUEST_MS, formatClock } from './nudges.js';
 
 /**
- * The self-driving loop end to end (docs/autonomy-plan.md, T1), on the fake CLI with a fake clock shared by the manager and the
+ * The self-driving loop end to end, on the fake CLI with a fake clock shared by the manager and the
  * console service: team-scoped guards, refusals that say when they lift, the one retry, and the three nudges.
  */
 
@@ -21,7 +21,7 @@ function team() {
   let t = Date.now();
   const rt = makeRuntime({ now: () => t });
   runtimes.push(rt);
-  rt.manager.updateSettings({ maxConcurrentAgents: 12, rosterReminders: false }); // the idle-team nudge has its own tests (team.test.ts)
+  rt.manager.updateSettings({ maxConcurrentAgents: 12 });
   const m = rt.manager;
   const orch = m.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   const w1 = m.createAgent({ name: 'scraper', role: 'worker', reportsTo: orch }).config.id;
@@ -32,7 +32,10 @@ function team() {
 }
 
 const userTexts = (rt: TestRuntime, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
-const consoleLines = (rt: TestRuntime, id: string) => userTexts(rt, id).filter((t) => t.startsWith('[console] '));
+/** The console lines an agent got; the idle-team nudge (its own tests are in team.test.ts) is left out. */
+const consoleLines = (rt: TestRuntime, id: string) => userTexts(rt, id).filter((t) => t.startsWith('[console] ') && t !== IDLE_TEAM_TEXT);
+/** Worker results arrive batched (several in one message): every "[result from" at a line start counts. */
+const resultCount = (rt: TestRuntime, id: string) => userTexts(rt, id).reduce((n, t) => n + (t.match(/^\[result from /gm) ?? []).length, 0);
 const byName = (rt: TestRuntime, name: string) => rt.manager.listAgents().find((a) => a.config.name === name)!;
 const pause = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
@@ -47,7 +50,7 @@ describe('team-scoped guards', () => {
       advance(5000);
     }
     await until(() => names.every((n) => userTexts(rt, byName(rt, n).config.id).length === 11), 20_000);
-    await until(() => userTexts(rt, orch).filter((t) => t.startsWith('[result from ')).length === names.length * 11, 20_000);
+    await until(() => resultCount(rt, orch) === names.length * 11, 20_000);
     expect(svc.list().filter((i) => i.kind === 'system')).toEqual([]);
     // a worker's follow-up arrives as plain text (more work on the same task), not as "[message from boss]"
     expect(userTexts(rt, byName(rt, 'w0').config.id)[1]).toBe('follow-up 0');

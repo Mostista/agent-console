@@ -71,7 +71,6 @@ describe('finish-stop hook settings', () => {
     expect(buildAgentSettings({ ...base, mode: 'off' })?.hooks).not.toHaveProperty('PreToolUse');
     const lean = buildAgentSettings({ ...base, mode: 'lean' });
     expect(lean).toMatchObject({ hooks: { PreToolUse: [{ matcher: 'Read' }], PostToolUse: [{ matcher: FINISH_TOOL_NAME }] } });
-    expect(buildAgentSettings({ ...base, mode: 'ultra' })).toMatchObject({ hooks: { PreToolUse: [{ matcher: 'Read' }], PostToolUse: [{ matcher: FINISH_TOOL_NAME }] } });
   });
 
   it('without the hook the settings are what they were (off mode needs no file at all)', () => {
@@ -127,33 +126,13 @@ describe('the manager and the finish-stop hook', () => {
     }
   });
 
-  it('CONSOLE_FINISH_CLOSING_LINE=1 (finishClosingLine) restores the old launch: no finish hook, and off mode has no settings file', async () => {
-    const rt = setup({ finishClosingLine: true });
-    const off = rt.manager.createAgent({ name: 'plain-off', role: 'orchestrator', model: 'claude-haiku-5-5', mode: 'off' }).config.id;
-    const lean = rt.manager.createAgent({ name: 'plain-lean', role: 'orchestrator', model: 'claude-haiku-5-5', mode: 'lean' }).config.id;
-    for (const id of [off, lean]) {
-      rt.manager.sendMessage(id, 'hello');
-      await until(() => rt.manager.getAgent(id).status.state === 'waiting');
-    }
-    expect(settingsOf(rt, off)).toBeNull();
-    expect(rt.manager.inspect(off).launch!.args).not.toContain('--settings');
-    expect(JSON.stringify(settingsOf(rt, lean))).not.toContain('PostToolUse');
-  });
-
-  it('gives subagents and plain control agents no finish hook (they have no finish tool)', async () => {
+  it('gives subagents no finish hook (they have no finish tool)', async () => {
     const rt = setup();
-    rt.manager.updateSettings({ rosterReminders: false }); // no idle-team nudge turn still running when the test ends
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-    expect(rt.console.spawn(boss, { name: 'scout', task: 'hello', model: 'haiku' })).toMatch(/^Started scout/);
+    expect(rt.console.spawn(boss, { name: 'scout', task: 'hang' })).toMatch(/^Started scout/);
     const scout = rt.manager.listAgents().find((a) => a.config.name === 'scout')!.config.id;
     await until(() => rt.manager.inspect(scout).launch !== undefined && rt.manager.inspect(scout).launch !== null);
     expect(JSON.stringify(settingsOf(rt, scout))).not.toContain('PostToolUse');
-
-    const plain = setup({ plainAgents: true });
-    const p = plain.manager.createAgent({ name: 'p', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-    plain.manager.sendMessage(p, 'hello');
-    await until(() => plain.manager.getAgent(p).status.state === 'waiting');
-    expect(JSON.stringify(settingsOf(plain, p))).not.toContain('PostToolUse');
   });
 
   it('a hook-ended turn: finish is delivered, the turn ends with no closing text, the process is stopped and the agent is on the shelf with its report', async () => {

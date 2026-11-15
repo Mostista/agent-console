@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { ROSTER_IDLE_HINT, formatRoster, formatTeam, formatUsageFooter, type TeamEntry } from '../agent/subagent.js';
 import { IDLE_TEAM_TEXT } from './nudges.js';
+import { REPORT_HOLD_MS } from '../agent/report-batch.js';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 
 const runtimes: TestRuntime[] = [];
@@ -16,7 +17,7 @@ function setup() {
   const rt = makeRuntime();
   runtimes.push(rt);
   rt.manager.updateSettings({ maxConcurrentAgents: 12 });
-  const boss = rt.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+  const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   return { rt, svc: rt.console, boss };
 }
 
@@ -40,7 +41,7 @@ describe('the usage footer of a worker result', () => {
     const footer = formatUsageFooter('scout', { tokens: scout.status.tokensUsedTotal, context: scout.status.contextTokens, turns: 1 });
     expect(footer).toMatch(/^\(scout: [\d.]+k tokens, [\d.]+k context, 1 turn\)$/);
     expect(scout.status.tokensUsedTotal).toBeGreaterThan(0);
-    // the roster line comes after the usage footer (docs/efficiency-plan.md, decision 4)
+    // the roster line comes after the usage footer
     expect(first).toBe(`[result from scout]\necho: hello\n${footer}${ROSTER_ONE_REPORTED}`);
     expect(first.split('\n').at(-2)).toBe(footer);
 
@@ -96,7 +97,7 @@ describe('the team tool (console service)', () => {
     expect(lines[1]).toMatch(/^slowpoke: working, 0 reports, [\d.]+k tokens, \d+s$/);
 
     // it only lists the caller's own workers
-    const other = rt.manager.createAgent({ name: 'other', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+    const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     expect(svc.team(other)).toBe('no workers');
 
     // a worker that finished its turn is retired by the parent's finish (the slow one must be gone first)
@@ -149,7 +150,7 @@ describe('formatRoster', () => {
   });
 });
 
-describe('team actions: retire, revive, roster (docs/efficiency-plan.md decisions 2 to 4)', () => {
+describe('team actions: retire, revive, roster', () => {
   const finishedOf = (rt: TestRuntime, name: string) => byName(rt, name).finished;
   const timelineText = (rt: TestRuntime, id: string, kind: string) => rt.manager.timeline(id, 100).filter((ev) => ev.kind === kind).map((ev) => ev.text);
 
@@ -184,7 +185,7 @@ describe('team actions: retire, revive, roster (docs/efficiency-plan.md decision
     expect(mixed).toBe('error: no worker named ghost\nerror: busy is still working: wait for its report or send it a message');
     expect(await svc.team(boss, { retire: 'done' })).toBe('error: retire must be a list of worker names');
     // another agent's workers are not yours
-    const other = rt.manager.createAgent({ name: 'other', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+    const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     expect(await svc.team(other, { retire: ['busy'] })).toBe('error: no worker named busy');
     await settle(rt, 'busy');
   });
@@ -195,17 +196,6 @@ describe('team actions: retire, revive, roster (docs/efficiency-plan.md decision
     await until(() => byName(rt, 'bad').status.state === 'error');
     expect(await svc.team(boss, { retire: ['bad'] })).toMatch(/^retired bad\n/);
     expect(finishedOf(rt, 'bad')!.report.outcome).toBe('failed: boom: simulated failure');
-    await settle(rt);
-  });
-
-  it('with teamActions off the retire list is refused and nothing happens', async () => {
-    const { rt, svc, boss } = setup();
-    rt.manager.updateSettings({ teamActions: false });
-    svc.spawn(boss, { name: 'logic', task: 'hello' });
-    await until(() => isReported(rt, 'logic'));
-    expect(await svc.team(boss, { retire: ['logic'] })).toBe('error: team actions are off in settings');
-    expect(finishedOf(rt, 'logic')).toBeNull();
-    expect(svc.team(boss)).toMatch(/^logic: reported/); // the plain listing still works
     await settle(rt);
   });
 
@@ -231,38 +221,34 @@ describe('team actions: retire, revive, roster (docs/efficiency-plan.md decision
     await settle(rt);
   });
 
-  it('with autoRevive off, or from anyone but the parent, a message to a finished worker is still refused', async () => {
+  it('from anyone but the parent, a message to a finished worker is still refused', async () => {
     const { rt, svc, boss } = setup();
     svc.spawn(boss, { name: 'logic', task: 'hello' });
     await until(() => isReported(rt, 'logic'));
     await svc.team(boss, { retire: ['logic'] });
     const other = rt.manager.createAgent({ name: 'other', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
     expect(svc.message(other, { to: 'logic', text: 'hi' })).toBe('error: logic has finished');
-    rt.manager.updateSettings({ autoRevive: false });
-    expect(svc.message(boss, { to: 'logic', text: 'again' })).toBe('error: logic has finished');
     expect(finishedOf(rt, 'logic')).not.toBeNull();
-    rt.manager.updateSettings({ autoRevive: true });
     expect(svc.message(boss, { to: 'logic', text: 'again' })).toBe('ok (revived logic)');
     await until(() => byName(rt, 'logic').reports === 2);
     await settle(rt);
   });
 
-  it('the roster line follows the spawn reply, every result and a finish refusal caused by running workers; rosterReminders off removes it', async () => {
+  it('the roster line follows the spawn reply, every result and a finish refusal while workers run', async () => {
     const { rt, svc, boss } = setup();
     expect(svc.spawn(boss, { name: 'slow', task: 'hang' })).toBe('Started slow. Its result will arrive as a message "[result from slow]".\nteam: slow working <1m');
     expect(svc.spawn(boss, { name: 'quick', task: 'hello' })).toMatch(/\nteam: slow working <1m · quick working <1m$/);
     await until(() => isReported(rt, 'quick'));
+    // quick's report is held while slow works: the hold runs out
+    rt.manager.flushDueReports(Date.now() + REPORT_HOLD_MS);
     await until(() => resultTexts(rt, boss).length === 1);
     expect(resultTexts(rt, boss)[0]).toMatch(/\)\nteam: slow working <1m · quick reported, idle <1m Idle workers: follow-up, retire, or leave\.$/);
+    // running workers alone are a wait; with a question open as well, the refusal carries the roster
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (slow); finish again when they report');
+    svc.request(boss, { title: 'Which colour?', kind: 'question' });
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(
-      /^error: you cannot finish yet: 1 subagent is still running \(slow\): end your turn and wait for its result\.\nteam: slow working <1m · quick reported, idle <1m Idle workers/,
+      /^error: you cannot finish yet: .*1 subagent is still running \(slow\): end your turn and wait for its result\.\nteam: slow working <1m · quick reported, idle <1m Idle workers/,
     );
-
-    rt.manager.updateSettings({ rosterReminders: false });
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: 1 subagent is still running (slow): end your turn and wait for its result.');
-    expect(svc.spawn(boss, { name: 'third', task: 'hello' })).toBe('Started third. Its result will arrive as a message "[result from third]".');
-    await until(() => resultTexts(rt, boss).length === 2);
-    expect(resultTexts(rt, boss)[1]).not.toContain('team:');
     await settle(rt, 'slow');
   });
 
@@ -279,14 +265,14 @@ describe('the idle-team nudge', () => {
   const MIN = 60_000;
   const consoleLines = (rt: TestRuntime, id: string) => rawUserTexts(rt, id).filter((t) => t === IDLE_TEAM_TEXT);
 
-  function clocked(rosterReminders = true) {
+  function clocked() {
     process.env.LOG_LEVEL = 'silent';
     let t = Date.now();
     const rt = makeRuntime({ now: () => t });
     runtimes.push(rt);
-    rt.manager.updateSettings({ maxConcurrentAgents: 12, rosterReminders });
-    const boss = rt.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
-    return { rt, svc: rt.console, boss, advance: (ms: number) => (t += ms) };
+    rt.manager.updateSettings({ maxConcurrentAgents: 12 });
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    return { rt, svc: rt.console, boss, advance: (ms: number) => (t += ms), now: () => t };
   }
 
   it('fires once when the parent ends its turn with every worker reported, again only after 10 minutes', async () => {
@@ -304,11 +290,14 @@ describe('the idle-team nudge', () => {
     await settle(rt);
   });
 
-  it('waits while a worker is working or a board item is open, and is off with rosterReminders off', async () => {
+  it('waits while a worker is working or a board item is open', async () => {
     const a = clocked();
     a.svc.spawn(a.boss, { name: 'slow', task: 'hang' });
     a.svc.spawn(a.boss, { name: 'quick', task: 'hello' });
-    await until(() => isReported(a.rt, 'quick') && resultTexts(a.rt, a.boss).length === 1);
+    await until(() => isReported(a.rt, 'quick'));
+    a.advance(REPORT_HOLD_MS); // quick's report is held while slow works: the hold runs out
+    a.rt.manager.flushDueReports(a.now());
+    await until(() => resultTexts(a.rt, a.boss).length === 1);
     await until(() => byName(a.rt, 'boss').status.state === 'waiting');
     await new Promise((r) => setTimeout(r, 300));
     expect(consoleLines(a.rt, a.boss)).toEqual([]);
@@ -320,35 +309,12 @@ describe('the idle-team nudge', () => {
     await until(() => byName(b.rt, 'boss').status.state === 'waiting');
     await new Promise((r) => setTimeout(r, 300));
     expect(consoleLines(b.rt, b.boss)).toEqual([]);
-
-    const c = clocked(false);
-    c.svc.spawn(c.boss, { name: 'a', task: 'hello' });
-    await until(() => resultTexts(c.rt, c.boss).length === 1);
-    await until(() => byName(c.rt, 'boss').status.state === 'waiting');
-    await new Promise((r) => setTimeout(r, 300));
-    expect(consoleLines(c.rt, c.boss)).toEqual([]);
     await settle(a.rt, 'slow');
     await settle(b.rt);
-    await settle(c.rt);
   });
 });
 
-describe('the team settings', () => {
-  it('default on, are saved through PATCH /api/settings and refuse a non-boolean', async () => {
-    const { rt } = setup();
-    const app = await buildTestApp(rt);
-    apps.push(app);
-    expect(rt.manager.getSettings()).toMatchObject({ teamActions: true, autoRevive: true, rosterReminders: true });
-    const res = await app.inject({ method: 'PATCH', url: '/api/settings', payload: { teamActions: false, rosterReminders: false } });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ teamActions: false, autoRevive: true, rosterReminders: false });
-    expect(rt.manager.getSettings()).toMatchObject({ teamActions: false, autoRevive: true, rosterReminders: false });
-    const back = await app.inject({ method: 'PATCH', url: '/api/settings', payload: { teamActions: true } });
-    expect(back.json()).toMatchObject({ teamActions: true });
-    const bad = await app.inject({ method: 'PATCH', url: '/api/settings', payload: { autoRevive: 'no' } });
-    expect(bad.statusCode).toBe(400);
-  });
-
+describe('the team route', () => {
   it('the team route passes the retire list through (agent token)', async () => {
     const { rt, svc, boss } = setup();
     svc.spawn(boss, { name: 'logic', task: 'hello' });

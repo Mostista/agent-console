@@ -1,9 +1,8 @@
-// console-check.mjs: agent console helper
-// Written into the work folder by the console (settings reviewerRuns, workerCheckHint); run it as
-//   node console-check.mjs <file.html> [--viewport <W>x<H>] [--script <steps.mjs>]
+// console-check.mjs: the agent console's headless page check. The prompts name it by its absolute path; run it as
+//   node "<path>/console-check.mjs" <file.html> [--viewport <W>x<H>] [--script <steps.mjs>]
 // (arguments in any order; the html file is the first non-option argument).
 // Serves the folder of the given html file on a free 127.0.0.1 port and opens the page headless with Playwright (the package
-// `playwright`, `@playwright/test` or `playwright-core`, found from the work folder or from the console repo's node_modules),
+// `playwright`, `@playwright/test` or `playwright-core`, found from the work folder, from CONSOLE_CHECK_REPO or from the console repo this file is in),
 // collects console errors and page errors for 2 seconds and prints one JSON summary. Exit code 0 only when there are no errors.
 // --viewport 375x700 opens the page at that size (the output then has `viewport: { width, height }`).
 // --script steps.mjs (an ES module, path relative to the current folder): after the page has settled, its default export is called
@@ -20,8 +19,6 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-// Set by the console when it copies this file; CONSOLE_CHECK_REPO overrides it (tests).
-const REPO_ROOT = null;
 const SETTLE_MS = 2000;
 const SCRIPT_LIMIT_MS = 30_000;
 const SCRIPT_SETTLE_MS = 300;
@@ -103,7 +100,7 @@ function serve(root) {
 
 /** The Playwright browser type from the first package that resolves, or null. */
 function findChromium(workDir) {
-  const roots = [workDir, process.env.CONSOLE_CHECK_REPO, REPO_ROOT, path.dirname(fileURLToPath(import.meta.url))].filter(Boolean);
+  const roots = [workDir, process.env.CONSOLE_CHECK_REPO, path.dirname(fileURLToPath(import.meta.url))].filter(Boolean);
   for (const name of ['playwright', '@playwright/test', 'playwright-core']) {
     for (const root of roots) {
       try {

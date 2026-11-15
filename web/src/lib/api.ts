@@ -10,7 +10,6 @@ import type {
   CwdCheckResponse,
   InboxDecision,
   InboxItem,
-  InboxStatus,
   PauseAllResponse,
   ResolveInboxResponse,
   ResumeResponse,
@@ -135,7 +134,6 @@ export const api = {
   getSettings: () => request<Settings>('GET', '/api/settings'),
   updateSettings: (patch: UpdateSettingsRequest) => request<Settings>('PATCH', '/api/settings', patch),
   usage: () => request<UsageSummary>('GET', '/api/usage'),
-  inbox: (status?: InboxStatus) => request<InboxItem[]>('GET', status ? `/api/inbox?status=${status}` : '/api/inbox'),
   /** Pending items and the last handled ones: what the websocket sends on connect. */
   inboxSnapshot: () => request<InboxItem[]>('GET', '/api/inbox?snapshot=1'),
   retryDelivery: (id: string) => request<ResolveInboxResponse>('POST', `/api/inbox/${id}/retry-delivery`),

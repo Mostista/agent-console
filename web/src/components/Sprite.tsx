@@ -13,21 +13,19 @@ export type SpriteMood = 'work' | 'wait' | 'idle' | 'error' | 'done';
 interface SpriteProps {
   sprite: string;
   size: 16 | 32 | 48;
-  /** The graph's mood classes. When set, `working`, `idle` and `bang` are ignored. */
+  /** The graph's mood classes. When set, `working` and `idle` are ignored; the "!" shows only with mood 'wait'. */
   mood?: SpriteMood;
   /** Idle bob animation (in place), used while an agent is working. */
   working?: boolean;
   /** Dimmed, for agents that are not doing anything. */
   idle?: boolean;
-  /** The amber "!" above the head (48px only): the agent is waiting for the user's answer. */
-  bang?: boolean;
 }
 
 /** Kenney pixel-art sprite, drawn crisp at an integer multiple of its 16px source. */
-export function Sprite({ sprite, size, mood, working = false, idle = false, bang = false }: SpriteProps) {
+export function Sprite({ sprite, size, mood, working = false, idle = false }: SpriteProps) {
   const isWorking = mood ? mood === 'work' : working;
   const isIdle = mood ? mood === 'idle' : idle;
-  const showBang = mood ? mood === 'wait' : bang;
+  const showBang = mood === 'wait';
   const cls = [
     'sw',
     `s${size}`,

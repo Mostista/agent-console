@@ -10,7 +10,7 @@ describe('shouldHold', () => {
     expect(shouldHold(base)).toBe(true);
     expect(shouldHold({ ...base, oldestHeldAt: base.now - REPORT_HOLD_MS + 1 })).toBe(true);
   });
-  it('does not hold with the setting off, for a failure, with no other worker working, or once the oldest has waited REPORT_HOLD_MS', () => {
+  it('does not hold for a parent that is gone or finished, for a failure, with no other worker working, or once the oldest has waited REPORT_HOLD_MS', () => {
     expect(shouldHold({ ...base, enabled: false })).toBe(false);
     expect(shouldHold({ ...base, failed: true })).toBe(false);
     expect(shouldHold({ ...base, othersWorking: 0 })).toBe(false);
@@ -44,13 +44,13 @@ afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((r) => r.cleanup()));
 });
 
-function setup(reportBatch: boolean) {
+function setup() {
   process.env.LOG_LEVEL = 'silent';
   let t = Date.now();
   const rt = makeRuntime({ now: () => t });
   runtimes.push(rt);
-  rt.manager.updateSettings({ maxConcurrentAgents: 12, rosterReminders: true, reportBatch });
-  const boss = rt.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+  rt.manager.updateSettings({ maxConcurrentAgents: 12 });
+  const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   const spawn = (name: string, task: string): string => {
     expect(rt.console.spawn(boss, { name, task })).toMatch(/^Started /);
     return rt.manager.listAgents().find((a) => a.config.name === name)!.config.id;
@@ -67,23 +67,9 @@ const settle = (rt: TestRuntime, ...hung: string[]) =>
 /** A "merge" task keeps the worker's turn open until another message arrives (the fake CLI): the worker reports when told to. */
 const mergeOpen = (rt: TestRuntime, id: string) => userTexts(rt, id).includes('merge');
 
-describe('reportBatch in the manager', () => {
-  it('off: two workers, two separate messages to the parent with the roster on each', async () => {
-    const { rt, boss, spawn } = setup(false);
-    spawn('a', 'hello');
-    const b = spawn('b', 'merge');
-    await until(() => resultTexts(rt, boss).length === 1);
-    await until(() => mergeOpen(rt, b));
-    rt.manager.sendMessage(b, 'x', { automated: true });
-    await until(() => resultTexts(rt, boss).length === 2);
-    const [first, second] = resultTexts(rt, boss);
-    expect(first).toMatch(/^\[result from a\]\necho: hello\n\(a: [^\n]+\)\nteam: [^\n]+$/);
-    expect(second).toMatch(/^\[result from b\]\necho: merge\+x\n\(b: [^\n]+\)\nteam: [^\n]+$/);
-    await settle(rt);
-  });
-
-  it('on: the first report is held while the sibling works, then both arrive in ONE message with one roster line', async () => {
-    const { rt, boss, spawn } = setup(true);
+describe('batched reports in the manager', () => {
+  it('the first report is held while the sibling works, then both arrive in ONE message with one roster line', async () => {
+    const { rt, boss, spawn } = setup();
     const a = spawn('a', 'hello');
     const b = spawn('b', 'merge');
     await until(() => reported(rt, a) && mergeOpen(rt, b));
@@ -99,16 +85,16 @@ describe('reportBatch in the manager', () => {
     expect(resultTexts(rt, boss)).toHaveLength(1);
   });
 
-  it('on: a single worker report is delivered at once', async () => {
-    const { rt, boss, spawn } = setup(true);
+  it('a single worker report is delivered at once', async () => {
+    const { rt, boss, spawn } = setup();
     spawn('a', 'hello');
     await until(() => resultTexts(rt, boss).length === 1);
     expect(resultTexts(rt, boss)[0]).toMatch(/^\[result from a\]\necho: hello\n\(a: [^\n]+\)\nteam: [^\n]+$/);
     await settle(rt);
   });
 
-  it('on: a worker that fails while a report is held flushes both in one message, the failure last', async () => {
-    const { rt, boss, spawn } = setup(true);
+  it('a worker that fails while a report is held flushes both in one message, the failure last', async () => {
+    const { rt, boss, spawn } = setup();
     const a = spawn('a', 'hello');
     const b = spawn('b', 'hang');
     await until(() => reported(rt, a));
@@ -122,8 +108,8 @@ describe('reportBatch in the manager', () => {
     await settle(rt);
   });
 
-  it('on: a held report is delivered after REPORT_HOLD_MS while the sibling still works', async () => {
-    const { rt, boss, spawn, advance, now } = setup(true);
+  it('a held report is delivered after REPORT_HOLD_MS while the sibling still works', async () => {
+    const { rt, boss, spawn, advance, now } = setup();
     const a = spawn('a', 'hello');
     const b = spawn('b', 'hang');
     await until(() => reported(rt, a));

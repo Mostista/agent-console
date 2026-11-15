@@ -24,7 +24,11 @@ import {
   inboxFootprint,
   inboxResizeEdge,
   isCompactTop,
+  loadInboxView,
   loadLayoutPrefs,
+  loadRolePick,
+  saveInboxView,
+  saveRolePick,
   maxInboxHeight,
   maxInboxWidth,
   maxPanelWidth,
@@ -209,6 +213,59 @@ describe('storage', () => {
     };
     expect(loadLayoutPrefs(boom)).toEqual(DEFAULT_PREFS);
     expect(() => saveLayoutPrefs(DEFAULT_PREFS, boom)).not.toThrow();
+  });
+});
+
+describe('New agent dialog: last pick per role', () => {
+  it('falls back to the role default model and medium when nothing is stored', () => {
+    expect(loadRolePick('orchestrator', fakeStorage())).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
+    expect(loadRolePick('worker', fakeStorage())).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium' });
+    expect(loadRolePick('reviewer', null)).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium' });
+  });
+
+  it('round-trips per role, and saving one role keeps the others', () => {
+    const s = fakeStorage();
+    saveRolePick('worker', { model: 'claude-haiku-5-5', effort: 'low' }, s);
+    saveRolePick('orchestrator', { model: 'claude-sonnet-5-5', effort: 'high' }, s);
+    expect(loadRolePick('worker', s)).toEqual({ model: 'claude-haiku-5-5', effort: 'low' });
+    expect(loadRolePick('orchestrator', s)).toEqual({ model: 'claude-sonnet-5-5', effort: 'high' });
+    expect(loadRolePick('none', s)).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium' });
+  });
+
+  it('replaces bad fields with the defaults, one by one', () => {
+    const s = fakeStorage();
+    s.data.set('console.layout.rolePicks', JSON.stringify({ worker: { model: '', effort: 'turbo' }, reviewer: { model: 'my-model', effort: 7 } }));
+    expect(loadRolePick('worker', s)).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium' });
+    expect(loadRolePick('reviewer', s)).toEqual({ model: 'my-model', effort: 'medium' });
+    s.data.set('console.layout.rolePicks', '{nope');
+    expect(loadRolePick('worker', s)).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium' });
+  });
+
+  it('survives storage that throws', () => {
+    const boom: StorageLike = {
+      getItem() {
+        throw new Error('blocked');
+      },
+      setItem() {
+        throw new Error('full');
+      },
+    };
+    expect(loadRolePick('worker', boom)).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium' });
+    expect(() => saveRolePick('worker', { model: 'x', effort: 'low' }, boom)).not.toThrow();
+  });
+});
+
+describe('inbox column view', () => {
+  it('defaults to Inbox and remembers Activity', () => {
+    const s = fakeStorage();
+    expect(loadInboxView(s)).toBe('inbox');
+    saveInboxView('activity', s);
+    expect(loadInboxView(s)).toBe('activity');
+    saveInboxView('inbox', s);
+    expect(loadInboxView(s)).toBe('inbox');
+    s.data.set('console.layout.inboxView', 'nonsense');
+    expect(loadInboxView(s)).toBe('inbox');
+    expect(loadInboxView(null)).toBe('inbox');
   });
 });
 

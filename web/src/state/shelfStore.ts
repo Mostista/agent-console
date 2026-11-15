@@ -33,7 +33,6 @@ interface ShelfState {
   /** Bumps when something asks to bring the shelf into view (the "N done" row in the stats line). */
   revealTick: number;
 
-  setOpen(open: boolean): void;
   toggle(): void;
   openReport(id: string): void;
   closeReport(): void;
@@ -53,10 +52,6 @@ export const useShelf = create<ShelfState>((set) => ({
   busy: {},
   revealTick: 0,
 
-  setOpen: (open) => {
-    saveOpen(open);
-    set({ open, ...(open ? {} : { report: null, confirmRemoveAll: false }) });
-  },
   toggle: () =>
     set((s) => {
       saveOpen(!s.open);

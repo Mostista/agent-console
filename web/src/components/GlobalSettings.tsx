@@ -1,33 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  BRIEF_LIMIT_MAX,
-  BRIEF_LIMIT_MIN,
-  GATE_COMMAND_MAX,
-  WORKER_MAX_TURNS_MAX,
-  WORKER_MAX_TURNS_MIN,
-  type EvaluatorMode,
-  type GateMode,
-  type MessagePolicy,
-  type NotificationSettings,
-  type OrchestratorAdvisor,
-  type OrchestratorEffort,
-  type OrchestratorModel,
-  type OrchestratorTools,
-  type OwnershipMode,
-  type PermissionMode,
-  type RepoDigestMode,
-  type WorkerModelMode,
-  type WorkerCap,
-  type WorkerCacheTtl,
-  type WorkerEffort,
-} from '@console/shared';
+import type { MessagePolicy, NotificationSettings, PermissionMode } from '@console/shared';
 import { clampEvery, MILESTONE_EVERY_MAX, MILESTONE_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
 import { playChime, sendTest, useNotificationPermission, type PermissionState } from '../lib/notificationsRuntime';
-import { allPermissionOptions } from '../lib/models';
+import { allPermissionOptions, CURRENT_MODELS, findModel, OLDER_MODELS } from '../lib/models';
 import { saveNotifications } from '../lib/settingsApi';
 import { useMenu } from '../state/menuStore';
 import { useStore } from '../state/store';
 import { CUTOFF_HINT, CutoffSlider } from './CutoffSlider';
+import { EffortControl } from './EffortControl';
 import { Icon } from './Icon';
 import { Segmented } from './Segmented';
 
@@ -249,14 +229,42 @@ function NotificationsSection() {
   );
 }
 
-// ---------- Agents ----------
+// ---------- Team ----------
 
-function AgentsSection() {
-  const messagePolicy = useStore((s) => s.settings?.messagePolicy ?? 'anyone');
-  const workspaceDir = useStore((s) => s.settings?.workspaceDir ?? '');
-  const maxConcurrent = useStore((s) => s.settings?.maxConcurrentAgents);
+/** The models in MODELS, grouped Current / Older as ModelSelect groups them. A stored id outside the list still shows. */
+function WorkerModelSelect({ id, value, disabled, onChange }: { id: string; value: string; disabled: boolean; onChange: (model: string) => void }) {
+  const known = value === '' || findModel(value) !== undefined;
+  return (
+    <select id={id} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+      <optgroup label="Current">
+        {CURRENT_MODELS.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.label}
+          </option>
+        ))}
+      </optgroup>
+      <optgroup label="Older">
+        {OLDER_MODELS.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.label}
+          </option>
+        ))}
+      </optgroup>
+      {!known && (
+        <optgroup label="Custom">
+          <option value={value}>{value}</option>
+        </optgroup>
+      )}
+    </select>
+  );
+}
+
+function TeamSection() {
+  const settings = useStore((s) => s.settings);
+  const messagePolicy = settings?.messagePolicy ?? 'anyone';
+  const workspaceDir = settings?.workspaceDir ?? '';
+  const maxConcurrent = settings?.maxConcurrentAgents;
   const updateSettings = useStore((s) => s.updateSettings);
-  const orchestratorModel = useStore((s) => s.settings?.orchestratorModel ?? 'claude-sonnet-5-5');
 
   const [maxText, setMaxText] = useState(maxConcurrent === undefined ? '' : String(maxConcurrent));
   const editingMax = useRef(false);
@@ -275,30 +283,14 @@ function AgentsSection() {
   };
 
   return (
-    <Section title="Agents">
-      <Row label="Agents can message" hint={MESSAGE_POLICY_OPTIONS.find((o) => o.value === messagePolicy)?.hint} stack>
-        <Segmented
-          full
-          label="Agents can message"
-          value={messagePolicy}
-          options={MESSAGE_POLICY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-          onChange={(value) => void updateSettings({ messagePolicy: value })}
-        />
+    <Section title="Team">
+      <Row label="Worker model" htmlFor="gs-worker-model" hint="The model every worker an orchestrator spawns runs on.">
+        <WorkerModelSelect id="gs-worker-model" value={settings?.workerModel ?? ''} disabled={settings === null} onChange={(workerModel) => void updateSettings({ workerModel })} />
       </Row>
-      <Row label="Orchestrator model" hint="Model for new orchestrators; an agent's own model setting wins." stack>
-        <Segmented full label="Orchestrator model" value={orchestratorModel} options={ORCHESTRATOR_MODEL_OPTIONS} onChange={(value) => void updateSettings({ orchestratorModel: value })} />
+      <Row label="Worker effort" hint="Lower effort is faster and uses fewer tokens; workers check their work less." stack>
+        <EffortControl value={settings?.workerEffort ?? null} onChange={(workerEffort) => void updateSettings({ workerEffort })} />
       </Row>
-      <Row label="Workspace folder" hint="Where agents work, unless one has a folder of its own." stack>
-        <div className="gs-folder">
-          <span className="gs-path mono" title={workspaceDir}>
-            {workspaceDir || '…'}
-          </span>
-          <button type="button" className="btn" disabled={workspaceDir === ''} onClick={() => useMenu.getState().openDialog({ kind: 'cwdAll' })}>
-            Change…
-          </button>
-        </div>
-      </Row>
-      <Row label="Agents working at once" htmlFor="gs-max" hint="Others wait for a free slot.">
+      <Row label="Agents working at once" htmlFor="gs-max" hint="More agents than this wait for a free slot.">
         <input
           id="gs-max"
           className="txt num"
@@ -316,370 +308,37 @@ function AgentsSection() {
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         />
       </Row>
+      <Row label="Agents can message" hint={MESSAGE_POLICY_OPTIONS.find((o) => o.value === messagePolicy)?.hint} stack>
+        <Segmented
+          full
+          label="Agents can message"
+          value={messagePolicy}
+          options={MESSAGE_POLICY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+          onChange={(value) => void updateSettings({ messagePolicy: value })}
+        />
+      </Row>
+      <Row label="Workspace folder" hint="Where agents work, unless one has a folder of its own." stack>
+        <div className="gs-folder">
+          <span className="gs-path mono" title={workspaceDir}>
+            {workspaceDir || '…'}
+          </span>
+          <button type="button" className="btn" disabled={workspaceDir === ''} onClick={() => useMenu.getState().openDialog({ kind: 'cwdAll' })}>
+            Change…
+          </button>
+        </div>
+      </Row>
+    </Section>
+  );
+}
+
+// ---------- Usage ----------
+
+function UsageSection() {
+  return (
+    <Section title="Usage">
       <div className="gs-row stack">
         <CutoffSlider id="gs-cutoff" hint={`${CUTOFF_HINT} The control next to the usage bar sets the same thing.`} />
       </div>
-    </Section>
-  );
-}
-
-// ---------- Team ----------
-
-const TEAM_TOGGLES: ReadonlyArray<{ key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits'; label: string; hint?: string; on?: boolean }> = [
-  { key: 'teamActions', label: 'Orchestrators may retire their workers' },
-  { key: 'autoRevive', label: 'Messaging a retired worker revives it' },
-  { key: 'rosterReminders', label: 'Roster reminders', hint: 'A one-line roster after each worker report and a nudge when the whole team is idle.' },
-  { key: 'stallRule', label: 'Stall rule', hint: 'Two orchestrator turns with no board, file or worker change get one nudge.' },
-  { key: 'claimGuard', label: 'Claim guard', hint: 'An orchestrator saying it is done while a worker is still working gets one nudge.' },
-  { key: 'finishWaits', label: 'Finish waits for workers', hint: "A finish while own workers are running answers 'waiting' instead of an error." },
-  { key: 'teamShapes', label: 'Team shapes', hint: 'The team tool can return the three team shapes, and the playbook points to them.', on: false },
-];
-
-function TeamSection() {
-  const settings = useStore((s) => s.settings);
-  const updateSettings = useStore((s) => s.updateSettings);
-  return (
-    <Section title="Team">
-      {TEAM_TOGGLES.map((t) => (
-        <Row key={t.key} label={t.label} hint={t.hint}>
-          <Toggle checked={settings?.[t.key] ?? t.on ?? true} label={t.label} disabled={settings === null} onChange={(next) => void updateSettings({ [t.key]: next })} />
-        </Row>
-      ))}
-    </Section>
-  );
-}
-
-// ---------- Token savers ----------
-
-const ORCHESTRATOR_TOOL_OPTIONS: ReadonlyArray<{ value: OrchestratorTools; label: string }> = [
-  { value: 'full', label: 'Full' },
-  { value: 'coordinator', label: 'Coordinator' },
-];
-const CACHE_TTL_OPTIONS: ReadonlyArray<{ value: WorkerCacheTtl; label: string }> = [
-  { value: '1h', label: '1 hour' },
-  { value: '5m', label: '5 minutes' },
-];
-
-const ORCH_CACHE_TTL_OPTIONS: ReadonlyArray<{ value: WorkerCacheTtl; label: string }> = CACHE_TTL_OPTIONS;
-const EFFORT_OPTIONS: ReadonlyArray<{ value: OrchestratorEffort; label: string }> = [
-  { value: 'default', label: 'Default' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-];
-const ADVISOR_OPTIONS: ReadonlyArray<{ value: OrchestratorAdvisor; label: string }> = [
-  { value: 'off', label: 'Off' },
-  { value: 'opus', label: 'Opus' },
-];
-const WORKER_EFFORT_OPTIONS: ReadonlyArray<{ value: WorkerEffort; label: string }> = EFFORT_OPTIONS;
-const ORCHESTRATOR_MODEL_OPTIONS: ReadonlyArray<{ value: OrchestratorModel; label: string }> = [
-  { value: 'claude-opus-5-5', label: 'Opus 5.5' },
-  { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-];
-const EVALUATOR_OPTIONS: ReadonlyArray<{ value: EvaluatorMode; label: string }> = [
-  { value: 'off', label: 'Off' },
-  { value: 'firstFinish', label: 'First finish' },
-];
-const GATE_OPTIONS: ReadonlyArray<{ value: GateMode; label: string }> = [
-  { value: 'off', label: 'Off' },
-  { value: 'report', label: 'On report' },
-  { value: 'report+finish', label: 'Report + finish' },
-];
-const OWNERSHIP_OPTIONS: ReadonlyArray<{ value: OwnershipMode; label: string }> = [
-  { value: 'off', label: 'Off' },
-  { value: 'warn', label: 'Warn' },
-  { value: 'block', label: 'Block' },
-];
-
-const WORKER_CAP_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: '0', label: 'Off' },
-  { value: '1', label: '1' },
-  { value: '2', label: '2' },
-  { value: '3', label: '3' },
-  { value: '6', label: '6' },
-];
-const REPO_DIGEST_OPTIONS: ReadonlyArray<{ value: RepoDigestMode; label: string }> = [
-  { value: 'off', label: 'Off' },
-  { value: 'outline', label: 'Outline' },
-];
-const WORKER_MODEL_OPTIONS: ReadonlyArray<{ value: WorkerModelMode; label: string }> = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'sonnet', label: 'Sonnet' },
-  { value: 'haiku', label: 'Haiku' },
-];
-
-/** 0 stays 0 (off); 1-299 round up to the minimum; above the maximum clamps. */
-export function clampBriefLimit(n: number): number {
-  const v = Math.round(n);
-  if (v <= 0) return 0;
-  return Math.min(BRIEF_LIMIT_MAX, Math.max(BRIEF_LIMIT_MIN, v));
-}
-
-/** 0 stays 0 (off); 1-4 round up to the minimum; above the maximum clamps. */
-export function clampTurnLimit(n: number): number {
-  const v = Math.round(n);
-  if (v <= 0) return 0;
-  return Math.min(WORKER_MAX_TURNS_MAX, Math.max(WORKER_MAX_TURNS_MIN, v));
-}
-
-function TokenSaversSection() {
-  const settings = useStore((s) => s.settings);
-  const updateSettings = useStore((s) => s.updateSettings);
-  const turnLimit = settings?.workerMaxTurns;
-  const [turnText, setTurnText] = useState(turnLimit === undefined ? '' : String(turnLimit));
-  const editingTurns = useRef(false);
-  useEffect(() => {
-    if (!editingTurns.current) setTurnText(turnLimit === undefined ? '' : String(turnLimit));
-  }, [turnLimit]);
-  const commitTurns = () => {
-    editingTurns.current = false;
-    if (turnText.trim() === '' || !Number.isFinite(Number(turnText))) {
-      setTurnText(turnLimit === undefined ? '' : String(turnLimit));
-      return;
-    }
-    const n = clampTurnLimit(Number(turnText));
-    setTurnText(String(n));
-    if (n !== turnLimit) void updateSettings({ workerMaxTurns: n });
-  };
-
-  const briefLimit = settings?.briefLimit;
-  const [briefText, setBriefText] = useState(briefLimit === undefined ? '' : String(briefLimit));
-  const editingBrief = useRef(false);
-  useEffect(() => {
-    if (!editingBrief.current) setBriefText(briefLimit === undefined ? '' : String(briefLimit));
-  }, [briefLimit]);
-  const commitBrief = () => {
-    editingBrief.current = false;
-    if (briefText.trim() === '' || !Number.isFinite(Number(briefText))) {
-      setBriefText(briefLimit === undefined ? '' : String(briefLimit));
-      return;
-    }
-    const n = clampBriefLimit(Number(briefText));
-    setBriefText(String(n));
-    if (n !== briefLimit) void updateSettings({ briefLimit: n });
-  };
-
-  const tools = settings?.tokenTools ?? { caveman: false, rtk: false };
-  const rtkMissing = settings?.tokenToolsStatus?.rtk === 'missing';
-  const loading = settings === null;
-  return (
-    <Section title="Token savers">
-      <Row label="Orchestrator tools" hint="Coordinator: Read, Glob, Grep, Bash only; the orchestrator plans and checks, workers write." stack>
-        <Segmented
-          full
-          label="Orchestrator tools"
-          value={settings?.orchestratorTools ?? 'coordinator'}
-          options={ORCHESTRATOR_TOOL_OPTIONS}
-          onChange={(value) => void updateSettings({ orchestratorTools: value })}
-        />
-      </Row>
-      <Row label="Worker cache TTL" hint="5m is cheaper per request for workers that keep calling tools." stack>
-        <Segmented full label="Worker cache TTL" value={settings?.workerCacheTtl ?? '5m'} options={CACHE_TTL_OPTIONS} onChange={(value) => void updateSettings({ workerCacheTtl: value })} />
-      </Row>
-      <Row label="Orchestrator cache TTL" hint="5m is cheaper per request for an orchestrator that keeps calling tools; 1 hour survives long pauses." stack>
-        <Segmented full label="Orchestrator cache TTL" value={settings?.orchestratorCacheTtl ?? '1h'} options={ORCH_CACHE_TTL_OPTIONS} onChange={(value) => void updateSettings({ orchestratorCacheTtl: value })} />
-      </Row>
-      <Row label="Orchestrator effort" hint="Sets the thinking effort of orchestrators that have none of their own." stack>
-        <Segmented full label="Orchestrator effort" value={settings?.orchestratorEffort ?? 'low'} options={EFFORT_OPTIONS} onChange={(value) => void updateSettings({ orchestratorEffort: value })} />
-      </Row>
-      <Row label="Orchestrator advisor" hint="A Sonnet orchestrator may consult Opus, if the CLI offers it in headless runs." stack>
-        <Segmented full label="Orchestrator advisor" value={settings?.orchestratorAdvisor ?? 'off'} options={ADVISOR_OPTIONS} onChange={(value) => void updateSettings({ orchestratorAdvisor: value })} />
-      </Row>
-      <Row label="Ask the advisor" hint="With the advisor on, the playbook asks for one advisor call before the plan and one before finish.">
-        <Toggle checked={settings?.advisorPrompt ?? false} label="Ask the advisor" disabled={loading} onChange={(next) => void updateSettings({ advisorPrompt: next })} />
-      </Row>
-      <Row label="Worker effort" hint="Thinking effort for workers whose config has none." stack>
-        <Segmented full label="Worker effort" value={settings?.workerEffort ?? 'default'} options={WORKER_EFFORT_OPTIONS} onChange={(value) => void updateSettings({ workerEffort: value })} />
-      </Row>
-      <Row label="Automatic board" hint="Spawning with items sets owner and doing, finish closes them, and the orchestrator skips solo board turns.">
-        <Toggle checked={settings?.boardAuto ?? true} label="Automatic board" disabled={loading} onChange={(next) => void updateSettings({ boardAuto: next })} />
-      </Row>
-      <Row label="Text-first checks" hint="Agents check the app with text or the DOM first, and take at most one small screenshot.">
-        <Toggle checked={settings?.textFirstChecks ?? true} label="Text-first checks" disabled={loading} onChange={(next) => void updateSettings({ textFirstChecks: next })} />
-      </Row>
-      <Row label="Brief length limit" htmlFor="gs-brief" hint={`0 is off. Otherwise ${BRIEF_LIMIT_MIN} to ${BRIEF_LIMIT_MAX} characters; the spawn reply says when a brief is over it.`}>
-        <input
-          id="gs-brief"
-          className="txt num"
-          type="number"
-          inputMode="numeric"
-          min={0}
-          max={BRIEF_LIMIT_MAX}
-          value={briefText}
-          disabled={loading}
-          onFocus={() => {
-            editingBrief.current = true;
-          }}
-          onChange={(e) => setBriefText(e.target.value)}
-          onBlur={commitBrief}
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        />
-      </Row>
-      <Row label="Worker turn limit" htmlFor="gs-turns" hint={`0 is off. Otherwise ${WORKER_MAX_TURNS_MIN} to ${WORKER_MAX_TURNS_MAX} turns per task; the report says when a worker stopped at it.`}>
-        <input
-          id="gs-turns"
-          className="txt num"
-          type="number"
-          inputMode="numeric"
-          min={0}
-          max={WORKER_MAX_TURNS_MAX}
-          value={turnText}
-          disabled={loading}
-          onFocus={() => {
-            editingTurns.current = true;
-          }}
-          onChange={(e) => setTurnText(e.target.value)}
-          onBlur={commitTurns}
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        />
-      </Row>
-      <Row label="Caveman terse style for workers" hint="Workers answer in short sentences. Applies to workers started or restarted afterwards.">
-        <Toggle checked={tools.caveman} label="Caveman terse style for workers" disabled={loading} onChange={(next) => void updateSettings({ tokenTools: { ...tools, caveman: next } })} />
-      </Row>
-      <Row label="rtk Bash filter" hint={rtkMissing ? 'rtk.exe not found. Install rtk or set RTK_PATH, then restart the console.' : 'Shortens Bash output before agents read it.'}>
-        <Toggle checked={tools.rtk} label="rtk Bash filter" disabled={loading} onChange={(next) => void updateSettings({ tokenTools: { ...tools, rtk: next } })} />
-      </Row>
-    </Section>
-  );
-}
-
-// ---------- Quality gates ----------
-
-function QualityGatesSection() {
-  const settings = useStore((s) => s.settings);
-  const updateSettings = useStore((s) => s.updateSettings);
-  const loading = settings === null;
-  const saved = settings?.gateCommand;
-  const [command, setCommand] = useState(saved ?? '');
-  const editing = useRef(false);
-  useEffect(() => {
-    if (!editing.current) setCommand(saved ?? '');
-  }, [saved]);
-  const commitCommand = () => {
-    editing.current = false;
-    const next = command.trim();
-    setCommand(next);
-    if (next !== saved) void updateSettings({ gateCommand: next });
-  };
-  return (
-    <Section title="Quality gates">
-      <Row label="Typed report" hint="Workers report under Done, Verified, Files, Open, For siblings; a missing Verified gets one bounce.">
-        <Toggle checked={settings?.briefSchema ?? true} label="Typed report" disabled={loading} onChange={(next) => void updateSettings({ briefSchema: next })} />
-      </Row>
-      <Row label="Gate" hint="Runs the brief's check command when a worker reports, and the team command when the orchestrator finishes." stack>
-        <Segmented full label="Gate" value={settings?.gate ?? 'report'} options={GATE_OPTIONS} onChange={(value) => void updateSettings({ gate: value })} />
-      </Row>
-      <Row label="Gate command" htmlFor="gs-gate-cmd" hint="Runs when the orchestrator finishes and the gate is on Report + finish. Empty runs nothing.">
-        <input
-          id="gs-gate-cmd"
-          className="txt"
-          type="text"
-          maxLength={GATE_COMMAND_MAX}
-          value={command}
-          disabled={loading}
-          onFocus={() => {
-            editing.current = true;
-          }}
-          onChange={(e) => setCommand(e.target.value)}
-          onBlur={commitCommand}
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        />
-      </Row>
-      <Row label="File ownership" hint="A worker writing outside the files its brief owns is warned, or blocked." stack>
-        <Segmented full label="File ownership" value={settings?.ownership ?? 'block'} options={OWNERSHIP_OPTIONS} onChange={(value) => void updateSettings({ ownership: value })} />
-      </Row>
-      <Row label="Review workers" hint="Orchestrators may spawn a read-only reviewer that answers PASS or FIX with up to five findings.">
-        <Toggle checked={settings?.reviewWorkers ?? false} label="Review workers" disabled={loading} onChange={(next) => void updateSettings({ reviewWorkers: next })} />
-      </Row>
-      <Row label="Reviewers must run" hint="A reviewer gets the check command and a headless page check; PASS without a run becomes FIX.">
-        <Toggle checked={settings?.reviewerRuns ?? true} label="Reviewers must run" disabled={loading} onChange={(next) => void updateSettings({ reviewerRuns: next })} />
-      </Row>
-      <Row label="Evaluator" hint="On the first finish a fresh read-only Sonnet process checks the brief against the files; misses refuse that finish once." stack>
-        <Segmented full label="Evaluator" value={settings?.evaluator ?? 'off'} options={EVALUATOR_OPTIONS} onChange={(value) => void updateSettings({ evaluator: value })} />
-      </Row>
-      <Row label="Test writer" hint="Orchestrators may spawn a worker that writes an acceptance script from the brief and contract alone.">
-        <Toggle checked={settings?.testWriter ?? false} label="Test writer" disabled={loading} onChange={(next) => void updateSettings({ testWriter: next })} />
-      </Row>
-    </Section>
-  );
-}
-
-// ---------- Spawn discipline ----------
-
-function SpawnDisciplineSection() {
-  const settings = useStore((s) => s.settings);
-  const updateSettings = useStore((s) => s.updateSettings);
-  const loading = settings === null;
-  return (
-    <Section title="Spawn discipline">
-      <Row label="Scaling rules" hint="The playbook says when to do the task alone, when one worker is enough, and when two or three fit.">
-        <Toggle checked={settings?.scalingRules ?? false} label="Scaling rules" disabled={loading} onChange={(next) => void updateSettings({ scalingRules: next })} />
-      </Row>
-      <Row label="Worker cap" hint="Most live workers an orchestrator may have. A spawn past it starts nobody and says so; retire a worker to make room." stack>
-        <Segmented
-          full
-          label="Worker cap"
-          value={String(settings?.workerCap ?? 0)}
-          options={WORKER_CAP_OPTIONS}
-          onChange={(value) => void updateSettings({ workerCap: Number(value) as WorkerCap })}
-        />
-      </Row>
-      <Row label="Red-first check" hint="Runs a brief's check before the worker starts. A check that already passes, or cannot run, is reported to the orchestrator.">
-        <Toggle checked={settings?.redFirstCheck ?? false} label="Red-first check" disabled={loading} onChange={(next) => void updateSettings({ redFirstCheck: next })} />
-      </Row>
-      <Row label="Done evidence" hint="With the typed report on, a worker's first report must show what it ran and saw for each Done-when bullet; a miss bounces once.">
-        <Toggle checked={settings?.doneEvidence ?? false} label="Done evidence" disabled={loading} onChange={(next) => void updateSettings({ doneEvidence: next })} />
-      </Row>
-      <Row label="Finish nudge" hint="An agent working alone that stops without calling finish gets one reminder.">
-        <Toggle checked={settings?.finishNudge ?? true} label="Finish nudge" disabled={loading} onChange={(next) => void updateSettings({ finishNudge: next })} />
-      </Row>
-      <Row label="Repo digest" hint="Outline puts the files, exports and test command of a non-empty work folder into each worker's brief." stack>
-        <Segmented full label="Repo digest" value={settings?.repoDigest ?? 'off'} options={REPO_DIGEST_OPTIONS} onChange={(value) => void updateSettings({ repoDigest: value })} />
-      </Row>
-    </Section>
-  );
-}
-
-// ---------- Team cost ----------
-
-function TeamCostSection() {
-  const settings = useStore((s) => s.settings);
-  const updateSettings = useStore((s) => s.updateSettings);
-  const loading = settings === null;
-  return (
-    <Section title="Team cost">
-      <Row label="Worker model" hint="Auto lets the orchestrator choose. Haiku workers cost far less per token and use more tokens." stack>
-        <Segmented full label="Worker model" value={settings?.workerModel ?? 'auto'} options={WORKER_MODEL_OPTIONS} onChange={(value) => void updateSettings({ workerModel: value })} />
-      </Row>
-      <Row label="Workers write with Write" hint="Workers are told to create files with the Write tool, not through a Bash heredoc.">
-        <Toggle checked={settings?.workerWriteHint ?? false} label="Workers write with Write" disabled={loading} onChange={(next) => void updateSettings({ workerWriteHint: next })} />
-      </Row>
-      <Row label="Workers use the check helper" hint="Build workers get the console's page check and are told to use it instead of finding a browser.">
-        <Toggle checked={settings?.workerCheckHint ?? false} label="Workers use the check helper" disabled={loading} onChange={(next) => void updateSettings({ workerCheckHint: next })} />
-      </Row>
-      <Row label="Short worker reports" hint="Workers report what was done, what was verified and what is open, in a few lines.">
-        <Toggle checked={settings?.briefReports ?? false} label="Short worker reports" disabled={loading} onChange={(next) => void updateSettings({ briefReports: next })} />
-      </Row>
-      <Row label="Verify once" hint="The orchestrator checks the finished whole once and does not re-check what a worker verified.">
-        <Toggle checked={settings?.verifyOnce ?? false} label="Verify once" disabled={loading} onChange={(next) => void updateSettings({ verifyOnce: next })} />
-      </Row>
-      <Row label="Retire at the end" hint="The orchestrator retires its workers in one call at the end, not one by one.">
-        <Toggle checked={settings?.lateRetire ?? false} label="Retire at the end" disabled={loading} onChange={(next) => void updateSettings({ lateRetire: next })} />
-      </Row>
-      <Row label="Batch worker reports" hint="Reports are held until every running worker has reported, then delivered together.">
-        <Toggle checked={settings?.reportBatch ?? false} label="Batch worker reports" disabled={loading} onChange={(next) => void updateSettings({ reportBatch: next })} />
-      </Row>
-      <Row label="Attach the request to briefs" hint="The console appends the user's request to each brief, so the orchestrator writes only the piece.">
-        <Toggle checked={settings?.briefAttach ?? false} label="Attach the request to briefs" disabled={loading} onChange={(next) => void updateSettings({ briefAttach: next })} />
-      </Row>
-      <Row label="Lean team" hint="The orchestrator groups the pieces into as few workers as keeps their files disjoint, instead of one worker per piece.">
-        <Toggle checked={settings?.leanTeam ?? false} label="Lean team" disabled={loading} onChange={(next) => void updateSettings({ leanTeam: next })} />
-      </Row>
-      <Row label="Long Bash commands" hint="A command too long for Git Bash on Windows is moved into a file and run from there, instead of failing and being sent again.">
-        <Toggle checked={settings?.longBashFix ?? false} label="Long Bash commands" disabled={loading} onChange={(next) => void updateSettings({ longBashFix: next })} />
-      </Row>
-      <Row label="Workers write lean code" hint="Workers are told to write the smallest code that meets the brief, with no extras.">
-        <Toggle checked={settings?.workerLeanCode ?? false} label="Workers write lean code" disabled={loading} onChange={(next) => void updateSettings({ workerLeanCode: next })} />
-      </Row>
     </Section>
   );
 }
@@ -719,14 +378,10 @@ export function GlobalSettings() {
             <h1>Settings</h1>
             <p className="gs-hint">These apply to the whole console. Each agent&apos;s own settings are in its Settings tab.</p>
           </header>
-          <NotificationsSection />
-          <AgentsSection />
-          <TeamSection />
-          <QualityGatesSection />
-          <SpawnDisciplineSection />
-          <TeamCostSection />
-          <TokenSaversSection />
           <PermissionsSection />
+          <TeamSection />
+          <UsageSection />
+          <NotificationsSection />
         </div>
       </div>
     </main>

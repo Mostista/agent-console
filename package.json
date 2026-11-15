@@ -1,6 +1,6 @@
 {
   "name": "agent-console",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Local web console that runs a team of Claude agents through the Claude Code CLI",
@@ -16,11 +16,9 @@
   "scripts": {
     "dev": "npm run build -w shared && npm run build -w console-mcp && concurrently -k -n shared,server,web -c gray,yellow,cyan \"npm run dev -w shared\" \"npm run dev -w server\" \"npm run dev -w web\"",
     "build": "npm run build --workspaces --if-present",
-    "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present && tsc -p evals/tsconfig.json",
-    "test": "npm run build -w shared && npm run test --workspaces --if-present && vitest run --config evals/vitest.config.ts",
-    "eval:subagents": "tsx evals/subagents/cli.ts",
-    "eval:smoke": "tsx evals/subagents/smoke.ts",
-    "probe:advisor": "node scripts/probe-advisor.mjs"
+    "start": "npm run build && npm run start -w server",
+    "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present",
+    "test": "npm run build -w shared && npm run test --workspaces --if-present"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

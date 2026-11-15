@@ -3,10 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { DEFAULT_SPAWN_MODEL, MAX_RUNNING_SUBAGENTS, SPAWN_MODELS, type AgentSummary } from '@console/shared';
+import { DEFAULT_WORKER_EFFORT, DEFAULT_WORKER_MODEL, MAX_RUNNING_SUBAGENTS, type AgentSummary } from '@console/shared';
 import { subagentPrompt } from '../agent/subagent.js';
+import { config } from '../config.js';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { PROTOCOL_NOTE } from './protocol.js';
+import { IDLE_TEAM_TEXT } from './nudges.js';
+import { REQUEST_HEADING } from './service.js';
+import { REPORT_HOLD_MS } from '../agent/report-batch.js';
+
+/** A worker's task as it receives it: the brief, then the user's last request to the parent, word for word. */
+const withRequest = (task: string, request: string): string => `${task}${REQUEST_HEADING}${request}`;
 
 const runtimes: TestRuntime[] = [];
 const apps: FastifyInstance[] = [];
@@ -15,14 +22,13 @@ afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((r) => r.cleanup()));
 });
 
-/** A top-level agent ("boss", a plain worker: spawning does not need an orchestrator) on the fake CLI. */
+/** A top-level orchestrator ("boss") on the fake CLI. */
 function setup(options: { manual?: boolean; maxConcurrent?: number } = {}) {
   process.env.LOG_LEVEL = 'silent';
   const rt = makeRuntime();
   runtimes.push(rt);
-  // The roster line and the idle-team nudge have their own tests (team.test.ts); the tests here pin the plain wording.
-  rt.manager.updateSettings({ rosterReminders: false, maxConcurrentAgents: options.maxConcurrent ?? 12, ...(options.manual ? { permissionMode: 'manual' as const } : {}) });
-  const boss = rt.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+  rt.manager.updateSettings({ maxConcurrentAgents: options.maxConcurrent ?? 12, ...(options.manual ? { permissionMode: 'manual' as const } : {}) });
+  const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
   return { rt, svc: rt.console, boss };
 }
 
@@ -37,12 +43,20 @@ const state = (rt: Rt, id: string) => get(rt, id).status.state;
 const isFinished = (rt: Rt, id: string) => get(rt, id).finished != null;
 /** A worker that delivered a result and is idle again (AgentSummary.reported). */
 const isReported = (rt: Rt, id: string) => get(rt, id).reported === true;
-/** The usage footer every `[result from <name>]` message ends with; most tests look at the text without it (the footer has its own tests). */
-const FOOTER = /\n\(\S[^\n]*: [\d.]+k tokens, [\d.]+k context, \d+ turns?\)$/;
+/**
+ * The usage footer every `[result from <name>]` message ends with, and the roster line after it; most tests look at the text without them
+ * (the footer and the roster have their own tests).
+ */
+const FOOTER = /\n\(\S[^\n]*: [\d.]+k tokens, [\d.]+k context, \d+ turns?\)(\nteam: [^\n]*)?$/;
+/** The roster line at the end of a spawn reply. */
+const ROSTER = /\nteam: [^\n]*$/;
+const noRoster = (t: string): string => t.replace(ROSTER, '');
 const noFooter = (t: string): string => t.replace(FOOTER, '');
-const rawUserTexts = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
+/** The idle-team nudge an orchestrator gets once its whole team has reported has its own tests (team.test.ts); the tests here leave it out. */
+const notIdleNudge = (t: string): boolean => t !== IDLE_TEAM_TEXT && t !== `echo: ${IDLE_TEAM_TEXT}`;
+const rawUserTexts = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' && notIdleNudge(i.text) ? [i.text] : []));
 const userTexts = (rt: Rt, id: string) => rawUserTexts(rt, id).map(noFooter);
-const replies = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' ? [noFooter(i.text)] : []));
+const replies = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' && notIdleNudge(i.text) ? [noFooter(i.text)] : []));
 /** The fake CLI's "merge" turn is open (it echoed the message back) and stays open until another message arrives. */
 const mergeOpen = (rt: Rt, id: string) => userTexts(rt, id).includes('merge');
 const kinds = (rt: Rt, id: string) => rt.manager.timeline(id, 100).map((e) => e.kind);
@@ -52,8 +66,8 @@ const argOf = (rt: Rt, id: string, flag: string) => {
 };
 
 /** Spawns and returns the new subagent's id. */
-function spawn(rt: Rt, parent: string, name: string, task: string, model?: string): string {
-  const reply = rt.console.spawn(parent, { name, task, ...(model ? { model } : {}) }) as string; // synchronous: the cycle 4 settings that make spawn wait are off
+function spawn(rt: Rt, parent: string, name: string, task: string): string {
+  const reply = rt.console.spawn(parent, { name, task });
   expect(reply).toMatch(/^Started /);
   return rt.manager.listAgents().find((a) => reply.startsWith(`Started ${a.config.name}.`))!.config.id;
 }
@@ -62,7 +76,7 @@ describe('spawn: permission mode', () => {
   it('in plan mode a worker launches with manual (approvals still reach the inbox), the top-level agent keeps plan, and the reply says so', async () => {
     const { rt, svc, boss } = setup();
     rt.manager.updateSettings({ permissionMode: 'plan' });
-    const reply = svc.spawn(boss, { name: 'scout', task: 'hello' });
+    const reply = noRoster(svc.spawn(boss, { name: 'scout', task: 'hello' }));
     expect(reply).toBe('Started scout. Its result will arrive as a message "[result from scout]". (workers run in Default mode; plan mode is for agents you talk to)');
     const s = byName(rt, 'scout').config.id;
     await until(() => isReported(rt, s));
@@ -75,7 +89,7 @@ describe('spawn: permission mode', () => {
 
   it('no extra clause outside plan mode', () => {
     const { rt, svc, boss } = setup({ manual: true });
-    expect(svc.spawn(boss, { name: 'scout', task: 'hang' })).toBe('Started scout. Its result will arrive as a message "[result from scout]".');
+    expect(noRoster(svc.spawn(boss, { name: 'scout', task: 'hang' }))).toBe('Started scout. Its result will arrive as a message "[result from scout]".');
     expect(argOf(rt, byName(rt, 'scout').config.id, '--permission-mode')).toBe('manual');
   });
 });
@@ -85,13 +99,13 @@ describe('spawn: the subagent it creates', () => {
     const { rt, svc, boss } = setup();
     const folder = path.join(rt.dataDir, 'boss-folder');
     rt.manager.setCwd(boss, folder);
-    expect(svc.spawn(boss, { name: 'scout', task: 'hello\nsecond line', model: 'sonnet' })).toBe('Started scout. Its result will arrive as a message "[result from scout]".');
+    expect(svc.spawn(boss, { name: 'scout', task: 'hello\nsecond line' })).toBe('Started scout. Its result will arrive as a message "[result from scout]".\nteam: scout working <1m');
     const s = byName(rt, 'scout');
     expect(s.config).toMatchObject({
       role: 'worker',
       customRole: null,
-      model: SPAWN_MODELS.sonnet,
-      effort: null, // the launcher resolves it: --effort medium at the 'default' lever
+      model: DEFAULT_WORKER_MODEL,
+      effort: DEFAULT_WORKER_EFFORT,
       mode: 'lean',
       reportsTo: boss,
       spawnedBy: boss,
@@ -109,18 +123,28 @@ describe('spawn: the subagent it creates', () => {
     expect(argOf(rt, s.config.id, '--effort')).toBe('medium');
   });
 
-  it('defaults to Sonnet with medium effort (Haiku is selectable, with low effort); a bad model or an empty task is refused', () => {
+  it('takes its model and effort from the workerModel and workerEffort settings at spawn time (Sonnet, medium until changed); an empty task is refused', () => {
     const { rt, svc, boss } = setup();
-    expect(DEFAULT_SPAWN_MODEL).toBe('sonnet');
+    expect(DEFAULT_WORKER_MODEL).toBe('claude-sonnet-5-5');
+    expect(DEFAULT_WORKER_EFFORT).toBe('medium');
     spawn(rt, boss, 'quick', 'hang');
-    expect(byName(rt, 'quick').config).toMatchObject({ model: SPAWN_MODELS.sonnet, effort: null, cwd: null });
+    expect(byName(rt, 'quick').config).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'medium', cwd: null });
     expect(argOf(rt, byName(rt, 'quick').config.id, '--effort')).toBe('medium');
-    spawn(rt, boss, 'cheap', 'hang', 'haiku');
-    expect(byName(rt, 'cheap').config).toMatchObject({ model: SPAWN_MODELS.haiku, effort: 'low' });
-    expect(svc.spawn(boss, { name: 'x', task: 'hang', model: 'opus' })).toBe('error: model must be one of haiku, sonnet');
+    expect(argOf(rt, byName(rt, 'quick').config.id, '--model')).toBe('claude-sonnet-5-5');
+    rt.manager.updateSettings({ workerModel: 'claude-haiku-5-5', workerEffort: 'low' });
+    spawn(rt, boss, 'cheap', 'hang');
+    expect(byName(rt, 'cheap').config).toMatchObject({ model: 'claude-haiku-5-5', effort: 'low' });
+    expect(argOf(rt, byName(rt, 'cheap').config.id, '--model')).toBe('claude-haiku-5-5');
+    expect(argOf(rt, byName(rt, 'cheap').config.id, '--effort')).toBe('low');
+    // a worker already spawned keeps what it was given
+    expect(byName(rt, 'quick').config).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'medium' });
+    // `model` is no longer a spawn field: it is ignored
+    spawn(rt, boss, 'named', 'hang');
+    expect(rt.console.spawn(boss, { name: 'x2', task: 'hang', model: 'opus' } as never)).toMatch(/^Started x2\./);
+    expect(byName(rt, 'x2').config.model).toBe('claude-haiku-5-5');
     expect(svc.spawn(boss, { name: 'x', task: '   ' })).toBe('error: task is required');
     expect(svc.spawn(boss, { name: 'x' })).toBe('error: task is required');
-    expect(rt.manager.listAgents()).toHaveLength(3);
+    expect(rt.manager.listAgents()).toHaveLength(5);
   });
 
   it('gets a unique name (-2, -3) and different sprites from its siblings', () => {
@@ -138,7 +162,7 @@ describe('spawn: the subagent it creates', () => {
     const s = spawn(rt, boss, 'scout', 'hello');
     await until(() => isReported(rt, s));
     const args = rt.manager.inspect(s).launch!.args;
-    expect(argOf(rt, s, '--append-system-prompt')).toBe(subagentPrompt('', 'boss'));
+    expect(argOf(rt, s, '--append-system-prompt')).toBe(subagentPrompt('', 'boss', config.checkHelper));
     expect(argOf(rt, s, '--append-system-prompt')).not.toContain(PROTOCOL_NOTE);
     expect(args).toContain('--strict-mcp-config');
     expect(argOf(rt, s, '--mcp-config')).toBe(path.join(rt.dataDir, 'agents', s, 'mcp.json'));
@@ -154,22 +178,30 @@ describe('spawn: the subagent it creates', () => {
     expect(rt.manager.inspect(boss).launch!.args).not.toEqual(args);
   });
 
-  it("the orchestrator's MCP server is told which spawn kinds are on (CONSOLE_KINDS), workers never (cycle 3 block A)", async () => {
+  it("only a top-level orchestrator's MCP server is marked CONSOLE_ROLE=orchestrator (it lists spawn and team); workers and other agents never", async () => {
     const { rt, boss } = setup();
+    const peer = rt.manager.createAgent({ name: 'peer', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
     rt.manager.sendMessage(boss, 'x');
-    await until(() => state(rt, boss) === 'waiting');
+    rt.manager.sendMessage(peer, 'x');
+    await until(() => state(rt, boss) === 'waiting' && state(rt, peer) === 'waiting');
     const read = (id: string) => (JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', id, 'mcp.json'), 'utf8')) as { mcpServers: { console: { env: Record<string, string> } } }).mcpServers.console.env;
-    expect(read(boss).CONSOLE_KINDS).toBeUndefined(); // both kinds off: the `kind` field is not listed at all
-    // Switching a kind on changes the playbook, so the next message relaunches the process (a graceful stop first) and rewrites its mcp.json.
-    rt.manager.updateSettings({ reviewWorkers: true, testWriter: true });
-    rt.manager.sendMessage(boss, 'y');
-    await until(() => read(boss).CONSOLE_KINDS !== undefined, 10_000);
-    expect(read(boss).CONSOLE_KINDS).toBe('review,tests');
-    await until(() => state(rt, boss) === 'waiting');
+    expect(read(boss).CONSOLE_ROLE).toBe('orchestrator');
+    expect(read(peer).CONSOLE_ROLE).toBeUndefined();
+    expect(read(boss).CONSOLE_KINDS).toBeUndefined();
     const s = spawn(rt, boss, 'scout', 'hang');
     await until(() => state(rt, s) === 'working');
-    expect(read(s).CONSOLE_KINDS).toBeUndefined();
-  }, 15_000);
+    expect(read(s).CONSOLE_ROLE).toBeUndefined();
+    expect(read(s).CONSOLE_SUBAGENT).toBe('1');
+  });
+
+  it('a top-level agent that is not an orchestrator cannot spawn workers or use team', () => {
+    const { rt, svc } = setup();
+    const peer = rt.manager.createAgent({ name: 'peer', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+    expect(svc.spawn(peer, { name: 'scout', task: 'hang' })).toBe('error: only an orchestrator can spawn workers');
+    expect(svc.team(peer)).toBe('error: only an orchestrator can spawn workers');
+    expect(svc.team(peer, { retire: ['x'] })).toBe('error: only an orchestrator can spawn workers');
+    expect(rt.manager.listAgents().filter((a) => a.config.spawnedBy != null)).toHaveLength(0);
+  });
 
   it('outside Bypass the subagent MCP server lists approve as well', async () => {
     const { rt, boss } = setup({ manual: true });
@@ -191,7 +223,6 @@ describe('spawn: who can, and how many', () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
     expect(svc.spawn(s, { name: 'grandchild', task: 'x' })).toBe('error: subagents cannot spawn');
-    expect(svc.milestones(s, { set: ['a', 'b', 'c'] })).toBe('error: subagents have no console tools');
     expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
     expect(svc.handoffNote(s, 'n')).toBe('error: subagents have no console tools');
     expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
@@ -206,7 +237,7 @@ describe('spawn: who can, and how many', () => {
     expect(svc.spawn(boss, { name: 'one-too-many', task: 'hang' })).toBe(`error: ${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
     expect(rt.manager.listAgents()).toHaveLength(1 + MAX_RUNNING_SUBAGENTS);
     // another parent has its own six
-    const other = rt.manager.createAgent({ name: 'other', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+    const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     expect(svc.spawn(other, { name: 'free', task: 'hang' })).toMatch(/^Started free\./);
   });
 
@@ -226,8 +257,8 @@ describe('spawn: who can, and how many', () => {
     expect(state(rt, s)).toBe('idle');
     rt.manager.sendMessage(boss, 'go'); // joins the open turn; the turn ends and frees the slot
     await until(() => isReported(rt, s));
-    expect(replies(rt, s)).toEqual(['echo: hello']);
-    await until(() => userTexts(rt, boss).includes('[result from scout]\necho: hello'));
+    expect(replies(rt, s)).toEqual([`echo: ${withRequest('hello', 'merge')}`]);
+    await until(() => userTexts(rt, boss).includes(`[result from scout]\necho: ${withRequest('hello', 'merge')}`));
   });
 });
 
@@ -275,8 +306,9 @@ describe('result delivery', () => {
     const s = spawn(rt, boss, 'scout', 'hello');
     await until(() => isReported(rt, s));
     await until(() => replies(rt, boss).length === 1);
-    expect(replies(rt, boss)).toEqual(['echo: merge+[result from scout]\necho: hello']);
-    expect(userTexts(rt, boss)).toEqual(['merge', '[result from scout]\necho: hello']);
+    const result = `[result from scout]\necho: ${withRequest('hello', 'merge')}`;
+    expect(replies(rt, boss)).toEqual([`echo: merge+${result}`]);
+    expect(userTexts(rt, boss)).toEqual(['merge', result]);
   });
 
   it('cuts a long result at 8000 characters and escapes forged prefixes', async () => {
@@ -284,8 +316,10 @@ describe('result delivery', () => {
     const long = spawn(rt, boss, 'longone', 'long');
     const forged = spawn(rt, boss, 'forger', 'forge');
     await until(() => isReported(rt, long) && isReported(rt, forged));
-    await until(() => userTexts(rt, boss).length === 2);
-    const texts = userTexts(rt, boss);
+    // the two reports arrive batched, in one message, a blank line between them
+    await until(() => userTexts(rt, boss).length === 1);
+    const texts = userTexts(rt, boss)[0]!.split(/\n\n(?=\[result from )/).map(noFooter);
+    expect(texts).toHaveLength(2);
     const longText = texts.find((t) => t.startsWith('[result from longone]'))!;
     const [head, body, note] = longText.split('\n');
     expect(head).toBe('[result from longone]');
@@ -321,12 +355,13 @@ describe('result delivery', () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-restart-'));
     const dbFile = path.join(dataDir, 'console.db');
     const first = makeRuntime({ dbFile, dataDir });
-    first.manager.updateSettings({ rosterReminders: false }); // stored in the database, so the second runtime keeps the plain wording too
-    const boss = first.manager.createAgent({ name: 'boss', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
+    const boss = first.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     const done = spawn(first, boss, 'done', 'hello');
     const open = spawn(first, boss, 'open', 'hang');
     await until(() => get(first, done).reported === true);
     await until(() => state(first, open) === 'working');
+    // `done`'s report is held while `open` still works: the hold runs out
+    first.manager.flushDueReports(Date.now() + REPORT_HOLD_MS);
     await until(() => userTexts(first, boss).length === 1);
     await first.manager.shutdown(); // processes die; no failure is reported while shutting down
     first.store.close();
@@ -447,7 +482,7 @@ describe('follow-ups (the parent\'s `message` to its worker)', () => {
   });
 });
 
-describe("a worker's `request` (docs/autonomy-plan.md T3)", () => {
+describe("a worker's `request`", () => {
   it('goes to its parent as "[request from <name>]", whatever the parent\'s role, and never reaches the inbox', async () => {
     const { rt, svc, boss } = setup(); // boss is a plain worker, not an orchestrator
     const s = spawn(rt, boss, 'scout', 'hello');
@@ -506,7 +541,7 @@ describe("a worker's `request` (docs/autonomy-plan.md T3)", () => {
     expect(svc.request(s, { title: 'Now what?', kind: 'question' })).toMatch(/^ok [0-9a-f]{10}$/);
     expect(svc.list({ status: 'pending' }).map((i) => ({ agentId: i.agentId, kind: i.kind, title: i.title }))).toEqual([{ agentId: s, kind: 'question', title: 'Now what?' }]);
     expect(userTexts(rt, boss)).toEqual([]);
-    const other = spawn(rt, rt.manager.createAgent({ name: 'gone', role: 'worker', model: 'claude-haiku-5-5' }).config.id, 'orphan', 'merge');
+    const other = spawn(rt, rt.manager.createAgent({ name: 'gone', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id, 'orphan', 'merge');
     await until(() => mergeOpen(rt, other));
     await rt.manager.archiveAgent(get(rt, other).config.spawnedBy!);
     expect(svc.request(other, { title: 'Hello?', kind: 'approval' })).toMatch(/^ok [0-9a-f]{10}$/);
@@ -522,7 +557,8 @@ describe('retiring workers (the parent calls finish)', () => {
     await until(() => isReported(rt, a) && isReported(rt, b));
     expect(svc.message(boss, { to: 'beta', text: 'more' })).toBe('ok');
     await until(() => get(rt, b).reports === 2 && isReported(rt, b));
-    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 3);
+    // alpha's report waited for beta's: the two arrived as one message, then beta's second report
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 2);
 
     expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^ok: you are finished/);
     await until(() => isFinished(rt, a) && isFinished(rt, b) && isFinished(rt, boss));
@@ -539,7 +575,7 @@ describe('retiring workers (the parent calls finish)', () => {
     expect(get(rt, b).reports).toBe(2);
     const retired = rt.manager.timeline(a, 50).find((e) => e.kind === 'finished');
     expect(retired!.text).toBe('Retired by boss');
-    expect(userTexts(rt, boss)).toHaveLength(3); // retiring tells the parent nothing more
+    expect(userTexts(rt, boss)).toHaveLength(2); // retiring tells the parent nothing more
   });
 
   it('keeps about 600 characters of a long last report', async () => {
@@ -553,7 +589,7 @@ describe('retiring workers (the parent calls finish)', () => {
     expect(get(rt, s).finished!.report.outcome.endsWith('…')).toBe(true);
   });
 
-  it('is refused while a worker is mid-turn (existing wording): nothing is retired, nothing finishes', async () => {
+  it('waits while a worker is mid-turn: nothing is retired, nothing finishes', async () => {
     const { rt, svc, boss } = setup();
     const busy = spawn(rt, boss, 'busy', 'hello');
     const idle = spawn(rt, boss, 'idle', 'hello');
@@ -562,7 +598,7 @@ describe('retiring workers (the parent calls finish)', () => {
     await until(() => state(rt, busy) === 'working');
     expect(get(rt, busy)).toMatchObject({ reported: false, reports: 1 });
 
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: 1 subagent is still running (busy): end your turn and wait for its result.');
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (busy); finish again when they report');
     await new Promise((r) => setTimeout(r, 150));
     expect(isFinished(rt, boss)).toBe(false);
     expect(isFinished(rt, idle)).toBe(false);
@@ -584,7 +620,8 @@ describe('retiring workers (the parent calls finish)', () => {
     const quiet = spawn(rt, boss, 'quiet', 'hang');
     await until(() => isReported(rt, ok) && state(rt, bad) === 'error' && state(rt, quiet) === 'working');
     await rt.manager.stop(quiet);
-    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 3);
+    // ok's report waits for its siblings and goes with the first failure notice: two messages for three workers
+    await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 2);
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => isFinished(rt, ok) && isFinished(rt, boss));
     await until(() => isFinished(rt, bad) && isFinished(rt, quiet));
@@ -619,27 +656,27 @@ describe('retiring workers (the parent calls finish)', () => {
 describe('finish guard', () => {
   it('open milestones no longer block: finish marks them all done and succeeds', async () => {
     const { rt, svc, boss } = setup();
-    svc.milestones(boss, { set: ['Plan the page', 'Write the code', 'Check it'] });
-    svc.milestones(boss, { completed: 1 });
+    svc.board(boss, { add: ['Plan the page', 'Write the code', 'Check it'] });
+    svc.board(boss, { update: [{ id: 'b1', status: 'done' }] });
     expect(svc.finish(boss, { outcome: 'All done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     await until(() => isFinished(rt, boss));
   });
 
-  it('is refused while workers are mid-turn; allowed after they report (or fail)', async () => {
+  it('waits while workers are mid-turn; allowed after they report (or fail)', async () => {
     const { rt, svc, boss } = setup();
     const a = spawn(rt, boss, 'alpha', 'merge');
     spawn(rt, boss, 'beta', 'hang');
     await until(() => mergeOpen(rt, a));
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: 2 subagents are still running (alpha, beta): end your turn and wait for their results.');
-    // both guards in one short line
-    svc.milestones(boss, { set: ['a', 'b', 'c'] });
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/3 milestones still open .* 2 subagents are still running/);
-    expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['doing', 'todo', 'todo']); // a refusal leaves the board untouched
-    svc.milestones(boss, { completed: 3 });
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 2 workers still running (alpha, beta); finish again when they report');
+    // open board items do not change the wait (finish closes them once it goes through)
+    svc.board(boss, { add: ['a', 'b', 'c'] });
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 2 workers still running (alpha, beta); finish again when they report');
+    expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['todo', 'todo', 'todo']); // a refusal leaves the board untouched
+    svc.board(boss, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }, { id: 'b3', status: 'done' }] });
     rt.manager.sendMessage(a, 'go'); // alpha reports
     await until(() => isReported(rt, a));
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: 1 subagent is still running (beta): end your turn and wait for its result.');
+    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (beta); finish again when they report');
     await rt.manager.stop(byName(rt, 'beta').config.id); // beta ends (the parent is told it failed)
     await until(() => userTexts(rt, boss).some((t) => t.includes('[result from beta] failed')));
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
@@ -699,22 +736,12 @@ describe('the spawn route', () => {
     apps.push(app);
     const call = (id: string, body: unknown) =>
       app.inject({ method: 'POST', url: '/api/console/spawn', headers: { 'x-agent-id': id, 'x-agent-token': svc.tokenFor(id) }, payload: body as Record<string, unknown> });
-    const res = await call(boss, { name: 'scout', task: 'hang', model: 'haiku' });
+    const res = await call(boss, { name: 'scout', task: 'hang' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ text: 'Started scout. Its result will arrive as a message "[result from scout]".' });
+    expect(res.json()).toEqual({ text: 'Started scout. Its result will arrive as a message "[result from scout]".\nteam: scout working <1m' });
     const s = byName(rt, 'scout').config.id;
     expect((await call(s, { name: 'x', task: 'y' })).json()).toEqual({ text: 'error: subagents cannot spawn' });
     expect((await app.inject({ method: 'POST', url: '/api/console/spawn', headers: { 'x-agent-id': boss, 'x-agent-token': 'wrong' }, payload: {} })).statusCode).toBe(401);
   });
 
-  it('answers with text when the spawn waits for an outline first (setting repoDigest): the route awaits the promise', async () => {
-    const { rt, svc, boss } = setup();
-    rt.manager.updateSettings({ repoDigest: 'outline' });
-    const app = await buildTestApp(rt);
-    apps.push(app);
-    const res = await app.inject({ method: 'POST', url: '/api/console/spawn', headers: { 'x-agent-id': boss, 'x-agent-token': svc.tokenFor(boss) }, payload: { name: 'scout', task: 'hang', model: 'haiku' } });
-    expect(res.statusCode).toBe(200);
-    expect(typeof res.json().text).toBe('string');
-    expect(res.json().text).toMatch(/^Started scout\./);
-  });
 });

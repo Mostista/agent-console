@@ -1,3 +1,0 @@
-verbose tools=6 json_chars=7255
-terse tools=6 json_chars=1144
-single tools=1 json_chars=534

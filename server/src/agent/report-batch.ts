@@ -1,5 +1,5 @@
 /**
- * Setting reportBatch: a worker's report is held while its siblings are still working, and the held reports reach the parent
+ * A worker's report is held while its siblings are still working, and the held reports reach the parent
  * together in one message (one parent turn instead of one per report). Pure: the manager owns the timers and the delivery.
  */
 
@@ -54,7 +54,7 @@ export class ReportBatcher {
 }
 
 /**
- * Hold this report? Only with the setting on, for a result (never a failure notice), while another worker of the same parent
+ * Hold this report? Only while the parent is live (`enabled`), for a result (never a failure notice), while another worker of the same parent
  * still owes a result, and while the oldest held report has waited less than REPORT_HOLD_MS.
  */
 export function shouldHold(input: { enabled: boolean; failed: boolean; othersWorking: number; oldestHeldAt: number | null; now: number }): boolean {

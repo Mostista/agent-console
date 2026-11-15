@@ -1,5 +1,11 @@
 # Context handoff for long-lived headless Claude Code agents: research and recommendation
 
+> **Read with care (note added for v1, 2026-11-16).** This is a reading of the documentation; no agent runs back it. The code
+> uses its context-size formula (section 3.1), the note template and the fallback order (section 5). Its thresholds are
+> superseded: measured sessions peaked at 27,000 to 49,000 tokens and the product hands off at 100,000, not 200,000. The
+> `/compact` fallback does not work when slash commands are disabled. See `docs/FINDINGS.md`.
+
+
 Research date: 2026-10-29. Local CLI checked: Claude Code 2.1.285. Docs fetched are the current code.claude.com / platform.claude.com pages.
 No `claude` prompts were run (no usage spent). Only `claude --help` and `--version`.
 

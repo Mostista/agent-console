@@ -127,8 +127,8 @@ describe('POST /api/agents/:id/finish (mark as finished)', () => {
   it('builds the report from milestones, the message log and the last reply, at zero tokens', async () => {
     const { rt, app, boss, w1 } = await setup();
     await idle(rt, w1, 'please work');
-    rt.console.milestones(w1, { set: ['Plan', 'Build', 'Test'] });
-    rt.console.milestones(w1, { completed: 1 });
+    rt.console.board(w1, { add: ['Plan', 'Build', 'Test'] });
+    rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }] });
     expect(rt.console.message(w1, { to: 'boss', text: 'hello' })).toBe('ok');
     expect(rt.console.message(w1, { to: 'tester', text: 'hi' })).toBe('ok');
     const tokensBefore = rt.manager.getAgent(w1).status.tokensUsedTotal;
@@ -353,8 +353,8 @@ describe('timeline', () => {
   it('records started, milestones, messages, requests, handoff notes, finished and revived, newest first', async () => {
     const { rt, app, boss, w1 } = await setup();
     await idle(rt, w1);
-    rt.console.milestones(w1, { set: ['Draft intro', 'Write body', 'Edit'] });
-    rt.console.milestones(w1, { completed: 2 });
+    rt.console.board(w1, { add: ['Draft intro', 'Write body', 'Edit'] });
+    rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
     rt.console.message(w1, { to: 'boss', text: 'hey' });
     rt.console.request(w1, { title: 'Which site first?', kind: 'question' }); // routed to boss
     rt.console.handoffNote(w1, 'notes');
@@ -390,8 +390,8 @@ describe('timeline', () => {
   it('broadcasts timeline.appended for each event', async () => {
     const { rt, w1 } = await setup();
     await idle(rt, w1);
-    rt.console.milestones(w1, { set: ['a', 'b', 'c'] });
-    rt.console.milestones(w1, { completed: 1 });
+    rt.console.board(w1, { add: ['a', 'b', 'c'] });
+    rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }] });
     const live = rt.messages.filter((m): m is Extract<ServerMessage, { type: 'timeline.appended' }> => m.type === 'timeline.appended' && m.event.agentId === w1);
     expect(live.map((m) => m.event.kind)).toEqual(['started', 'milestone']);
     expect(live[1]!.event.text).toBe('Reached milestone 1 of 3: a');
@@ -399,10 +399,10 @@ describe('timeline', () => {
 
   it('a new milestone list is not a "reached" event, and a repeated done is not recorded twice', async () => {
     const { rt, w1 } = await setup();
-    rt.console.milestones(w1, { set: ['a', 'b', 'c'] });
-    rt.console.milestones(w1, { completed: 1 });
-    rt.console.milestones(w1, { completed: 1 });
-    rt.console.milestones(w1, { set: ['x', 'y', 'z'] });
+    rt.console.board(w1, { add: ['a', 'b', 'c'] });
+    rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }] });
+    rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }] });
+    rt.console.board(w1, { add: ['x', 'y', 'z'] });
     expect(timelineKinds(rt, w1).filter((k) => k === 'milestone')).toHaveLength(1);
   });
 

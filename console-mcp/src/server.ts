@@ -2,8 +2,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 
 /**
- * The agents' only link to the dashboard (BUILD-PLAN 2.2). Each tool turns into one authenticated HTTP call to the
- * console server. Every token counts: one-line descriptions, flat schemas, enums, and "ok"/ids as replies.
+ * The agents' only link to the dashboard. Each tool turns into one authenticated HTTP call to the console server.
+ * Every token counts: one-line descriptions, flat schemas, enums, and "ok"/ids as replies.
  */
 
 export interface ConsoleMcpOptions {
@@ -14,10 +14,10 @@ export interface ConsoleMcpOptions {
   token: string;
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
-  /** A worker (spawned subagent): it gets only `request` (to its parent; docs/autonomy-plan.md T3) and `board` (to update the items it owns; looping-plan T8), plus `approve` when includeApprove is set. */
+  /** A worker (spawned subagent): it gets only `request` (to its parent) and `board` (to update the items it owns), plus `approve` when includeApprove is set. */
   subagent?: boolean;
-  /** The spawn kinds switched on besides `build` (settings reviewWorkers -> 'review', testWriter -> 'tests'); the `kind` field is listed only when there is one, so an orchestrator never asks for a kind the console refuses (cycle 3 block A: every fixit run lost two spawn calls to refusals). */
-  kinds?: readonly SpawnKind[];
+  /** A top-level agent whose role is orchestrator: it also gets `spawn` and `team`. */
+  orchestrator?: boolean;
   fetch?: typeof fetch;
   /** Wait per long-poll request while a permission prompt is open. */
   approveWaitMs?: number;
@@ -25,31 +25,15 @@ export interface ConsoleMcpOptions {
 
 const str = { type: 'string' } as const;
 
-/** The optional worker kinds a `spawn` may name besides `build`. */
-export type SpawnKind = 'review' | 'tests';
-/** What each optional kind does, one clause each; the listed description joins the clauses of the kinds that are on. */
-const KIND_CLAUSES: Record<SpawnKind, string> = {
-  review: 'review: read-only, answers PASS or FIX',
-  tests: 'tests: writes the acceptance script, its Check becomes the gate',
-};
-
-/**
- * The `spawn` tool with only the kinds that are on: no `kind` field at all when none is (the default), else the enum of `build` plus
- * those kinds and a description of just them. The kinds come from the settings at launch (CONSOLE_KINDS), so an orchestrator is never
- * offered a kind the console would refuse.
- */
-export function spawnTool(kinds: readonly SpawnKind[] = []): Tool {
-  const full = TOOLS.find((t) => t.name === 'spawn')!;
-  const { kind: _kind, ...rest } = full.inputSchema.properties as Record<string, object>;
-  const on = (['review', 'tests'] as const).filter((k) => kinds.includes(k));
-  const properties = on.length === 0 ? rest : { ...rest, kind: { type: 'string', enum: ['build', ...on], description: on.map((k) => KIND_CLAUSES[k]).join('; ') } };
-  return { ...full, inputSchema: { ...full.inputSchema, properties } };
-}
+/** Reply of `spawn` and `team` to a top-level agent that is not an orchestrator (the server answers the same). */
+export const NOT_ORCHESTRATOR = 'error: only an orchestrator can spawn workers';
+/** The tools only an orchestrator is offered. */
+const ORCHESTRATOR_ONLY = new Set(['spawn', 'team']);
 
 /** One `update` entry: the item by id, then what changes. Kept flat (no nested `properties`) by listing the keys in the description. */
 const boardUpdate = { type: 'object', description: '{id, status?, owner?: agent name, note?: one line}' } as const;
 
-/** The `board` tool (docs/looping-plan.md 3.1): add items any time, update status/owner/note by id, drop, order. Workers get the `update` half only. */
+/** The `board` tool: add items any time, update status/owner/note by id, drop, order. Workers get the `update` half only. */
 export const BOARD_TOOL: Tool = {
   name: 'board',
   description: 'Your work items. add: titles any time; update: {id,status,owner,note} (blocked needs a note); drop/order: ids. Reply: done/total.',
@@ -94,27 +78,16 @@ export const TOOLS: Tool[] = [
           description:
             'The full brief: goal, folder and files, rules, how to verify, what done looks like, what to report back. The worker keeps working until it is done, then its report arrives as a message; send it follow-ups with `message`.',
         },
-        model: { type: 'string', enum: ['haiku', 'sonnet'] },
-        maxTurns: { type: 'integer' },
-        goal: str,
         owns: { type: 'array', items: str, description: 'files it writes' },
-        given: { type: 'string', description: 'decided facts' },
-        done: { type: 'array', items: str, description: '2-6 bullets' },
-        check: { type: 'string', description: 'shell command' },
         items: { type: 'array', items: str, description: 'board ids' },
-        kind: {
-          type: 'string',
-          enum: ['build', 'review', 'tests'],
-          description: 'review: read-only, answers PASS or FIX; tests: writes the acceptance script, its Check becomes the gate',
-        },
       },
-      required: ['name'],
+      required: ['name', 'task'],
     },
   },
   {
     name: 'team',
     description: 'Your workers: state, tokens, time. retire: names whose piece is done (their last report becomes their outcome). Message a retired worker to revive it.',
-    inputSchema: { type: 'object', properties: { retire: { type: 'array', items: str }, shapes: { type: 'boolean', description: 'return the three team shapes' } } },
+    inputSchema: { type: 'object', properties: { retire: { type: 'array', items: str } } },
   },
   {
     name: 'handoff_note',
@@ -154,9 +127,12 @@ type TextResult = CallToolResult;
 const text = (t: string, isError = false): TextResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The tools an agent sees: the console tools (top-level agents) or the worker's `request` and `board` (subagents), plus `approve` when a person answers permission prompts. */
-export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent' | 'kinds'>): Tool[] {
-  const own = options.subagent ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : TOOLS.map((t) => (t.name === 'spawn' ? spawnTool(options.kinds) : t));
+/**
+ * The tools an agent sees: the worker's `request` and `board` (subagents); every console tool (a top-level orchestrator); the console
+ * tools without `spawn` and `team` (any other top-level agent). Plus `approve` when a person answers permission prompts.
+ */
+export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent' | 'orchestrator'>): Tool[] {
+  const own = options.subagent ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : options.orchestrator ? TOOLS : TOOLS.filter((t) => !ORCHESTRATOR_ONLY.has(t.name));
   return options.includeApprove ? [...own, APPROVE_TOOL] : own;
 }
 
@@ -206,9 +182,12 @@ export function createServer(options: ConsoleMcpOptions): Server {
         case 'request':
           // The same endpoint for both: the server routes a worker's request to its parent and limits its kinds.
           return text((await call<{ text: string }>('POST', '/api/console/request', args)).text);
-        case 'message':
         case 'spawn':
         case 'team':
+          if (options.subagent) return text(`error: unknown tool ${name}`, true);
+          if (!options.orchestrator) return text(NOT_ORCHESTRATOR, true);
+          return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
+        case 'message':
         case 'finish':
           if (options.subagent) return text(`error: unknown tool ${name}`, true);
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);

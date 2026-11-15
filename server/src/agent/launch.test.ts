@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ADVISOR_MODEL,
   AUTO_COMPACT_WINDOW,
-  CACHE_TTL_ENV,
+  COORDINATOR_TOOLS,
   LEAN_TOOLS,
-  advisorModelFor,
-  ULTRA_SYSTEM_PROMPT,
   buildAgentSettings,
   buildHookSettings,
   buildLaunch,
@@ -70,13 +67,10 @@ describe('buildLaunch', () => {
     expect(l.args).not.toContain('--settings');
   });
 
-  it('every lean and ultra agent gets the six file tools plus WebSearch and WebFetch (docs/workers-spec.md)', () => {
+  it('every lean agent gets the six file tools plus WebSearch and WebFetch', () => {
     expect(LEAN_TOOLS).toBe('Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch');
-    for (const mode of ['lean', 'ultra'] as const) {
-      const l = buildLaunch({ ...base, mode }, globals);
-      expect(l.args[l.args.indexOf('--tools') + 1]).toBe('Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch');
-    }
-    expect(ULTRA_SYSTEM_PROMPT).toContain('WebSearch and WebFetch');
+    const l = buildLaunch({ ...base, mode: 'lean' }, globals);
+    expect(l.args[l.args.indexOf('--tools') + 1]).toBe('Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch');
     // off mode passes no list at all: the CLI default set already has both web tools
     expect(buildLaunch({ ...base, mode: 'off' }, globals).args).not.toContain('--tools');
   });
@@ -105,27 +99,6 @@ describe('buildLaunch', () => {
     const l = buildLaunch({ ...base, mode: 'lean', rolePrompt: 'You are the orchestrator.' }, globals);
     const i = l.args.indexOf('--append-system-prompt');
     expect(l.args[i + 1]).toBe('You are the orchestrator.');
-  });
-
-  it('ultra: lean + short system prompt (role prompt joins it) + empty --setting-sources, no append', () => {
-    const l = buildLaunch({ ...base, mode: 'ultra', rolePrompt: 'Role X' }, globals);
-    expect(l.args).toEqual([
-      ...COMMON,
-      '--tools', LEAN_TOOLS,
-      '--exclude-dynamic-system-prompt-sections',
-      '--settings', 'C:/data/agents/a1/settings.json',
-      '--system-prompt', `${ULTRA_SYSTEM_PROMPT}\n\nRole X`,
-      '--setting-sources', '',
-    ]);
-    expect(l.args).not.toContain('--append-system-prompt');
-    expect(l.args).not.toContain('--disable-slash-commands');
-    expect(l.env.ENABLE_TOOL_SEARCH).toBe('false');
-    expect(l.env.FILTER_LOG_DIR).toBe('C:/data/logs/a1/hooks');
-  });
-
-  it('ultra without a role prompt uses the short prompt alone', () => {
-    const l = buildLaunch({ ...base, mode: 'ultra' }, globals);
-    expect(l.args[l.args.indexOf('--system-prompt') + 1]).toBe(ULTRA_SYSTEM_PROMPT);
   });
 
   it('resume uses --resume <id> instead of --session-id', () => {
@@ -168,7 +141,7 @@ describe('buildLaunch', () => {
   it('allows the whole console server in every permission mode: a single "mcp__console" rule next to the prompt tool, before the session flag', () => {
     const modes = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'] as const;
     for (const permissionMode of modes) {
-      for (const mode of ['off', 'lean', 'ultra'] as const) {
+      for (const mode of ['off', 'lean'] as const) {
         const withPrompt = permissionMode !== 'bypassPermissions';
         const config = { ...base, mode, mcpConfigPath: 'C:/data/agents/a1/mcp.json', permissionPromptTool: withPrompt ? 'mcp__console__approve' : null, allowedTools: ['mcp__console'] };
         const { args } = buildLaunch(config, { ...globals, permissionMode });
@@ -191,7 +164,7 @@ describe('buildLaunch', () => {
   });
 
   it('strips every CLAUDE*/ANTHROPIC* var in every mode and sets the compact backstop', () => {
-    for (const mode of ['off', 'lean', 'ultra'] as const) {
+    for (const mode of ['off', 'lean'] as const) {
       const env = buildLaunch({ ...base, mode }, globals).env;
       const kept = Object.keys(env).filter((k) => /^(CLAUDE|ANTHROPIC)/i.test(k)).sort();
       const expected = ['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
@@ -248,7 +221,7 @@ describe('fallback model and fast mode', () => {
   it('off mode with a settings file (fast mode alone) passes --settings', () => {
     const l = buildLaunch({ ...base, mode: 'off' }, globals);
     expect(l.args.slice(-2)).toEqual(['--settings', 'C:/data/agents/a1/settings.json']);
-    expect(l.env.FILTER_LOG_DIR).toBeUndefined(); // the hook (and its log dir) is lean/ultra only
+    expect(l.env.FILTER_LOG_DIR).toBeUndefined(); // the hook (and its log dir) is lean only
   });
 });
 
@@ -260,7 +233,7 @@ describe('buildAgentSettings', () => {
   it('fast mode on a supporting model writes fastMode: true (off mode: alone)', () => {
     expect(buildAgentSettings({ mode: 'off', model: 'claude-opus-5-5', fastMode: true, readGuardHook: hook })).toEqual({ fastMode: true });
   });
-  it('lean/ultra combine the read-guard hook with fastMode', () => {
+  it('lean combines the read-guard hook with fastMode', () => {
     const s = buildAgentSettings({ mode: 'lean', model: 'claude-opus-4-8', fastMode: true, readGuardHook: hook });
     expect(s).toMatchObject({ fastMode: true, hooks: { PreToolUse: [{ matcher: 'Read' }] } });
   });
@@ -273,13 +246,13 @@ describe('buildAgentSettings', () => {
   });
 });
 
-describe('owns-guard hook (setting ownership)', () => {
+describe('owns-guard hook', () => {
   const hook = 'C:\\h\\owns-guard-hook.mjs';
   const lean: LaunchConfig = { ...base, mode: 'lean', effort: null };
   const worker = { worker: true, orchestrator: false };
-  const owns = { mode: 'block' as const, paths: ['src/a.ts', 'tests/'] };
+  const owns = ['src/a.ts', 'tests/'];
 
-  it('no hook without ownsGuardHook (ownership off, or no owns list)', () => {
+  it('no hook without ownsGuardHook (no owns list)', () => {
     expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook })).toBeNull();
     expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, ownsGuardHook: null })).toBeNull();
   });
@@ -293,26 +266,26 @@ describe('owns-guard hook (setting ownership)', () => {
     expect(alone.hooks.PreToolUse.map((e) => e.matcher)).toEqual([OWNS_GUARD_MATCHER]);
   });
 
-  it('the worker env carries CONSOLE_OWNS, CONSOLE_OWNS_MODE and CONSOLE_WORKDIR; nothing without owns or for a non-worker', () => {
+  it('the worker env carries CONSOLE_OWNS and CONSOLE_WORKDIR (no mode: the hook always blocks); nothing without owns or for a non-worker', () => {
     const env = buildLaunch({ ...lean, levers: { ...worker, owns } }, globals).env;
     expect(JSON.parse(env.CONSOLE_OWNS!)).toEqual(['src/a.ts', 'tests/']);
-    expect(env.CONSOLE_OWNS_MODE).toBe('block');
+    expect(env.CONSOLE_OWNS_MODE).toBeUndefined();
     expect(env.CONSOLE_WORKDIR).toBe('C:/ws');
-    expect(buildLaunch({ ...lean, levers: { ...worker, owns: { mode: 'warn', paths: [] } } }, globals).env.CONSOLE_OWNS).toBeUndefined();
+    expect(buildLaunch({ ...lean, levers: { ...worker, owns: [] } }, globals).env.CONSOLE_OWNS).toBeUndefined();
     expect(buildLaunch({ ...lean, levers: worker }, globals).env.CONSOLE_OWNS).toBeUndefined();
     expect(buildLaunch({ ...lean, levers: { worker: false, orchestrator: true, owns } }, globals).env.CONSOLE_OWNS).toBeUndefined();
   });
 });
 
-describe('long-bash hook (setting longBashFix)', () => {
+describe('long-bash hook', () => {
   const read = 'C:\\h\\read-guard-hook.mjs';
   const longBashHook = { script: 'C:\\h\\long-bash-hook.mjs', dir: 'C:\\data\\agents\\a1\\bash' };
   type Pre = { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }> } };
 
-  it('adds a PreToolUse Bash entry after the read guard, rtk and the owns guard, with forward slashes', () => {
-    const s = buildAgentSettings({ mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, rtkPath: 'C:\\rtk\\rtk.exe', ownsGuardHook: read, longBashHook }) as Pre;
-    expect(s.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', 'Bash', OWNS_GUARD_MATCHER, 'Bash']);
-    expect(s.hooks.PreToolUse[3]).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "C:/h/long-bash-hook.mjs" "C:/data/agents/a1/bash"' }] });
+  it('adds a PreToolUse Bash entry after the read guard and the owns guard, with forward slashes', () => {
+    const s = buildAgentSettings({ mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, ownsGuardHook: read, longBashHook }) as Pre;
+    expect(s.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', OWNS_GUARD_MATCHER, 'Bash']);
+    expect(s.hooks.PreToolUse[2]).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "C:/h/long-bash-hook.mjs" "C:/data/agents/a1/bash"' }] });
     const lean = buildAgentSettings({ mode: 'lean', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, longBashHook }) as Pre;
     expect(lean.hooks.PreToolUse.map((e) => e.matcher)).toEqual(['Read', 'Bash']);
     const off = buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, longBashHook }) as Pre;
@@ -320,8 +293,8 @@ describe('long-bash hook (setting longBashFix)', () => {
   });
 
   it('without it the settings are exactly what they were', () => {
-    for (const mode of ['off', 'lean', 'ultra'] as const) {
-      const input = { mode, model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, rtkPath: 'C:/rtk.exe', ownsGuardHook: read };
+    for (const mode of ['off', 'lean'] as const) {
+      const input = { mode, model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: read, ownsGuardHook: read };
       expect(buildAgentSettings({ ...input, longBashHook: null }), mode).toEqual(buildAgentSettings(input));
       expect(JSON.stringify(buildAgentSettings(input)), mode).not.toContain('long-bash-hook');
     }
@@ -329,57 +302,42 @@ describe('long-bash hook (setting longBashFix)', () => {
   });
 });
 
-describe('cycle 2 orchestrator levers', () => {
-  const lean: LaunchConfig = { ...base, mode: 'lean', effort: null };
+describe('the tool list of a top-level orchestrator', () => {
+  const lean: LaunchConfig = { ...base, mode: 'lean' };
+  const toolsOf = (args: string[]): string | undefined => args[args.indexOf('--tools') + 1];
+
+  it('a top-level orchestrator gets Read, Glob, Grep, Bash', () => {
+    expect(COORDINATOR_TOOLS).toBe('Read,Glob,Grep,Bash');
+    const l = buildLaunch({ ...lean, levers: { worker: false, orchestrator: true } }, globals);
+    expect(toolsOf(l.args)).toBe('Read,Glob,Grep,Bash');
+    expect(l.args).toContain('--exclude-dynamic-system-prompt-sections');
+  });
+
+  it('workers, other top-level agents and a launch without levers keep the lean list', () => {
+    expect(toolsOf(buildLaunch({ ...lean, levers: { worker: true, orchestrator: false } }, globals).args)).toBe(LEAN_TOOLS);
+    expect(toolsOf(buildLaunch({ ...lean, levers: { worker: false, orchestrator: false } }, globals).args)).toBe(LEAN_TOOLS);
+    expect(toolsOf(buildLaunch(lean, globals).args)).toBe(LEAN_TOOLS);
+  });
+
+  it('off mode passes no --tools at all', () => {
+    expect(buildLaunch({ ...base, mode: 'off', levers: { worker: false, orchestrator: true } }, globals).args).not.toContain('--tools');
+  });
+});
+
+describe('effort', () => {
   const effortOf = (args: string[]): string | undefined => (args.includes('--effort') ? args[args.indexOf('--effort') + 1] : undefined);
-  const top = { worker: false, orchestrator: true };
-
-  it('orchestratorCacheTtl 5m sets the env var for a top-level agent only; 1h and omitted set nothing', () => {
-    expect(buildLaunch({ ...lean, levers: { ...top, orchestratorCacheTtl: '5m' } }, globals).env[CACHE_TTL_ENV]).toBe('5m');
-    expect(buildLaunch({ ...lean, levers: { worker: false, orchestrator: false, orchestratorCacheTtl: '5m' } }, globals).env[CACHE_TTL_ENV]).toBe('5m');
-    expect(buildLaunch({ ...lean, levers: { ...top, orchestratorCacheTtl: '1h' } }, globals).env[CACHE_TTL_ENV]).toBeUndefined();
-    expect(buildLaunch({ ...lean, levers: top }, globals).env[CACHE_TTL_ENV]).toBeUndefined();
-    expect(buildLaunch({ ...lean, levers: { worker: true, orchestrator: false, orchestratorCacheTtl: '5m' } }, globals).env[CACHE_TTL_ENV]).toBeUndefined();
+  it("is the agent's own effort, or medium when it has none, for every kind of agent", () => {
+    for (const levers of [undefined, { worker: true, orchestrator: false }, { worker: false, orchestrator: true }]) {
+      expect(effortOf(buildLaunch({ ...base, effort: null, levers }, globals).args)).toBe('medium');
+      expect(effortOf(buildLaunch({ ...base, effort: 'xhigh', levers }, globals).args)).toBe('xhigh');
+    }
   });
-
-  it('orchestratorEffort low/medium fills in a missing effort; a per-agent effort wins; default changes nothing', () => {
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('low');
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'medium' } }, globals).args)).toBe('medium');
-    expect(effortOf(buildLaunch({ ...lean, effort: 'high', levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('high');
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'default' } }, globals).args)).toBe('medium');
-    expect(effortOf(buildLaunch({ ...lean, levers: top }, globals).args)).toBe('medium');
-    expect(effortOf(buildLaunch({ ...lean, levers: { worker: true, orchestrator: false, orchestratorEffort: 'low' } }, globals).args)).toBe('medium');
-  });
-
-  it('workerEffort low/medium fills in a missing effort for a worker; a per-agent effort wins; default and top-level agents are unchanged', () => {
-    const w = { worker: true, orchestrator: false };
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'low' } }, globals).args)).toBe('low');
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'medium' } }, globals).args)).toBe('medium');
-    expect(effortOf(buildLaunch({ ...lean, effort: 'high', levers: { ...w, workerEffort: 'low' } }, globals).args)).toBe('high');
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'default' } }, globals).args)).toBe('medium');
-    expect(effortOf(buildLaunch({ ...lean, levers: w }, globals).args)).toBe('medium');
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, workerEffort: 'low' } }, globals).args)).toBe('medium');
-  });
-
-  it('effort resolution: explicit wins, null+default is the old medium argv, null+low is low, a Haiku worker (stored low) ignores workerEffort', () => {
-    const w = { worker: true, orchestrator: false };
-    expect(effortOf(buildLaunch({ ...lean, effort: 'xhigh', levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('xhigh');
-    const dflt = buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'default' } }, globals).args;
-    expect(dflt.slice(dflt.indexOf('--effort'), dflt.indexOf('--effort') + 2)).toEqual(['--effort', 'medium']);
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...top, orchestratorEffort: 'low' } }, globals).args)).toBe('low');
-    expect(effortOf(buildLaunch({ ...lean, levers: { ...w, workerEffort: 'low' } }, globals).args)).toBe('low');
-    expect(effortOf(buildLaunch({ ...lean, effort: 'low', levers: { ...w, workerEffort: 'medium' } }, globals).args)).toBe('low');
-  });
-
-  it('orchestratorAdvisor opus: advisorModel only for a top-level, non-Opus agent, written to the settings file', () => {
-    expect(ADVISOR_MODEL).toBe('claude-opus-5-5');
-    expect(advisorModelFor('opus', 'claude-sonnet-5-5', false)).toBe(ADVISOR_MODEL);
-    expect(advisorModelFor('opus', 'claude-haiku-5-5', false)).toBe(ADVISOR_MODEL);
-    expect(advisorModelFor('opus', 'claude-opus-5-5', false)).toBeNull();
-    expect(advisorModelFor('opus', 'claude-sonnet-5-5', true)).toBeNull();
-    expect(advisorModelFor('off', 'claude-sonnet-5-5', false)).toBeNull();
-    const hook = 'C:/hooks/read-guard.mjs';
-    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, advisorModel: ADVISOR_MODEL })).toEqual({ advisorModel: 'claude-opus-5-5' });
-    expect(buildAgentSettings({ mode: 'off', model: 'claude-sonnet-5-5', fastMode: false, readGuardHook: hook, advisorModel: null })).toBeNull();
+  it('never sets a prompt cache lifetime and never passes --max-turns or --disallowedTools', () => {
+    for (const levers of [{ worker: true, orchestrator: false }, { worker: false, orchestrator: true }]) {
+      const l = buildLaunch({ ...base, mode: 'lean', levers }, globals);
+      expect(l.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBeUndefined();
+      expect(l.args).not.toContain('--max-turns');
+      expect(l.args).not.toContain('--disallowedTools');
+    }
   });
 });

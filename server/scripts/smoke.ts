@@ -195,18 +195,6 @@ try {
 
   await api<AgentSummary>('POST', `/api/agents/${id}/stop`);
 
-  // ---- agent 2: ultra, to verify --settings is honored with --setting-sources "" ----
-  const ultra = await api<AgentSummary>('POST', '/api/agents', { name: 'smoke-ultra', model: MODEL, effort: 'low', mode: 'ultra' });
-  const t5 = await turn(ultra.config.id, `Read the file ${bigName} in the current directory with the Read tool and tell me how many lines it has. Reply with just the number.`);
-  const pid3 = runtime.manager.inspect(ultra.config.id).pid;
-  if (pid3) pidsStarted.push(pid3);
-  const ultraArgs = runtime.manager.inspect(ultra.config.id).launch?.args ?? [];
-  check('ultra: launched with --setting-sources "" and --settings', ultraArgs.includes('--setting-sources') && ultraArgs[ultraArgs.indexOf('--setting-sources') + 1] === '' && ultraArgs.includes('--settings'));
-  const ultraGuard = findFiles(path.join(dataDir, 'logs', ultra.config.id, 'hooks'), 'read-guard.json');
-  check('ultra: read guard hook fired (--settings honored with --setting-sources "")', ultraGuard.length > 0, ultraGuard.join(', ') || 'no state file');
-  check('ultra: agent reported ~400 lines', /\b400\b/.test(textOf(t5)), textOf(t5));
-  await api<AgentSummary>('POST', `/api/agents/${ultra.config.id}/stop`);
-
   const final = await api<UsageSummary>('GET', '/api/usage');
   console.log('\nfinal usage:', JSON.stringify(final, null, 2));
 } catch (err) {

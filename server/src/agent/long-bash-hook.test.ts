@@ -7,7 +7,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { until, makeRuntime, type TestRuntime } from '../../test/helpers.js';
 import { config } from '../config.js';
 
-/** hooks/long-bash-hook.mjs (setting longBashFix): a Bash command too long for Git Bash's -c argument is moved into a file. */
+/** hooks/long-bash-hook.mjs: a Bash command too long for Git Bash's -c argument is moved into a file. */
 
 const HOOK = path.join(path.dirname(config.finishStopHook), 'long-bash-hook.mjs');
 
@@ -170,14 +170,13 @@ const settingsOf = (rt: TestRuntime, id: string): string => {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
 };
 
-describe('the manager and longBashFix', () => {
-  it('on: the launched agent settings carry the hook with its own data folder; off: they do not', async () => {
+describe('the manager and the long-command hook', () => {
+  it('the launched agent settings carry the hook with its own data folder, in every mode', async () => {
     process.env.LOG_LEVEL = 'silent';
-    for (const on of [true, false]) {
+    for (const mode of ['lean', 'off'] as const) {
       const rt = makeRuntime();
       runtimes.push(rt);
-      rt.manager.updateSettings({ rosterReminders: false, longBashFix: on } as never);
-      const id = rt.manager.createAgent({ name: `a-${on}`, role: 'orchestrator', model: 'claude-haiku-5-5', mode: 'lean' }).config.id;
+      const id = rt.manager.createAgent({ name: `a-${mode}`, role: 'orchestrator', model: 'claude-haiku-5-5', mode }).config.id;
       rt.manager.sendMessage(id, 'hello');
       await until(() => rt.manager.getAgent(id).status.state === 'waiting');
       expect(rt.manager.inspect(id).launch).toBeTruthy();
@@ -185,8 +184,7 @@ describe('the manager and longBashFix', () => {
       const fwd = (p: string): string => p.split(path.sep).join('/');
       const entry = { matcher: 'Bash', hooks: [{ type: 'command', command: `node "${fwd(HOOK)}" "${fwd(path.join(rt.dataDir, 'agents', id, 'bash'))}"` }] };
       const pre = (JSON.parse(s) as { hooks: { PreToolUse: unknown[] } }).hooks.PreToolUse;
-      if (on) expect(pre).toContainEqual(entry);
-      else expect(s).not.toContain('long-bash-hook');
+      expect(pre).toContainEqual(entry);
     }
   });
 });

@@ -1,10 +1,11 @@
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import type { ToolCallItem, ToolResultItem } from '@console/shared';
+import type { AgentSummary, FinishedInfo, ToolCallItem, ToolResultItem } from '@console/shared';
 import { copyText } from '../../lib/clipboard';
-import { formatClock, formatDuration, toolArgSummary, toolDisplayName } from '../../lib/format';
+import { formatClock, formatDuration, shortModel, toolArgSummary, toolDisplayName } from '../../lib/format';
 import { openPathWithToast } from '../../lib/openPath';
 import { findPathsInText, pathToFileUrl } from '../../lib/paths';
 import { splitAfterSeparators } from '../../lib/pathBreaks';
+import { reportMeta } from '../../lib/shelfLogic';
 import {
   NOTE_CLAMP_LINES,
   agentText,
@@ -21,6 +22,7 @@ import {
 } from '../../lib/transcript';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
+import { ReportBody } from '../ReportBody';
 import { Sprite } from '../Sprite';
 import { useStore } from '../../state/store';
 import { useChat } from './ChatContext';
@@ -268,9 +270,27 @@ export const ResultCard = memo(function ResultCard({ agentId, from, failed, body
   );
 });
 
+/** The last card of a finished agent's chat: "Finished", the finish time, duration and tokens, then the completion report. */
+export const FinishedCard = memo(function FinishedCard({ agent }: { agent: AgentSummary & { finished: FinishedInfo } }) {
+  return (
+    <div className="msg note result">
+      <Sprite sprite={agent.config.sprite} size={32} idle />
+      <div className="msg-body">
+        <div className="note-card">
+          <div className="note-head">
+            <b>Finished</b>
+            <span className="mono">{reportMeta(agent.finished)}</span>
+          </div>
+          <ReportBody agent={agent} />
+        </div>
+      </div>
+    </div>
+  );
+});
+
 // ---- agent blocks ----
 
-/** `spawn` tool call: "Started <name>", the first line of its task and the model; the card opens the subagent's chat. */
+/** `spawn` tool call: "Started <name>", the first line of its task and the model the worker runs on; the card opens the subagent's chat. */
 const SpawnCard = memo(function SpawnCard({ agentId, call, result }: { agentId: string; call: ToolCallItem; result: ToolResultItem | null }) {
   const info = spawnInfo(call.input, result);
   const sub = useStore((s) => (info ? findSubagent(s.agents, agentId, info.name) : undefined));
@@ -284,9 +304,11 @@ const SpawnCard = memo(function SpawnCard({ agentId, call, result }: { agentId: 
         <b className="sp-name" title={info.name}>
           {info.name}
         </b>
-        <span className="sp-model mono" title={info.model === 'sonnet' ? 'claude-sonnet-5-5' : 'claude-haiku-5-5'}>
-          {info.model}
-        </span>
+        {sub && (
+          <span className="sp-model mono" title={sub.config.model}>
+            {shortModel(sub.config.model)}
+          </span>
+        )}
         {sub && <Icon name="chev" className="sp-go" />}
       </span>
       {info.taskLine !== '' && <span className="sp-task">{info.taskLine}</span>}

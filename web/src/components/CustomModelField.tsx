@@ -19,18 +19,16 @@ function customModelWarning(raw: string): string | null {
 interface Props {
   onSubmit: (id: string) => void;
   initial?: string;
-  autoFocus?: boolean;
-  submitLabel?: string;
 }
 
 /** Text field for a custom model id: validated non-empty and trimmed, warns when the id is not in the list. */
-export function CustomModelField({ onSubmit, initial = '', autoFocus = true, submitLabel = 'Use' }: Props) {
+export function CustomModelField({ onSubmit, initial = '' }: Props) {
   const [text, setText] = useState(initial);
   const [touched, setTouched] = useState(false);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (autoFocus) ref.current?.focus();
-  }, [autoFocus]);
+    ref.current?.focus();
+  }, []);
   const error = customModelError(text);
   const warning = customModelWarning(text);
   const submit = () => {
@@ -57,7 +55,7 @@ export function CustomModelField({ onSubmit, initial = '', autoFocus = true, sub
           }}
         />
         <button type="button" className="btn" onClick={submit}>
-          {submitLabel}
+          Use
         </button>
       </div>
       {touched && error && <p className="cm-note bad">{error}</p>}

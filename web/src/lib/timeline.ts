@@ -1,4 +1,4 @@
-/** Pure helpers for the agent panel's Timeline tab: merging live events into the fetched list, filter chips, splitting a line around a name. */
+/** Pure helpers for the agent panel's Timeline tab and the team Activity feed: merging live events into the fetched list, filter chips, splitting a line around a name. */
 import type { TimelineEvent, TimelineKind } from '@console/shared';
 
 export type TimelineFilter = 'all' | 'milestones' | 'messages' | 'requests' | 'lifecycle' | 'errors';
@@ -48,6 +48,14 @@ export function mergeTimeline(current: readonly TimelineEvent[], incoming: reado
   for (const e of current) byId.set(e.id, e);
   for (const e of incoming) byId.set(e.id, e);
   return [...byId.values()].sort(compareNewestFirst).slice(0, limit);
+}
+
+/** Most rows the team Activity feed keeps. */
+export const ACTIVITY_CAP = 300;
+
+/** Adds events to the team Activity feed: every agent's events in one list, one entry per id, newest first, at most ACTIVITY_CAP. */
+export function mergeActivity(current: readonly TimelineEvent[], incoming: readonly TimelineEvent[]): TimelineEvent[] {
+  return mergeTimeline(current, incoming, ACTIVITY_CAP);
 }
 
 /** Splits `text` around the first occurrence of `name` so the name can be a link. Null when the name is not in the text. */

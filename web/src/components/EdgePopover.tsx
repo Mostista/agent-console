@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { AgentMessageRecord } from '@console/shared';
 import { fetchPairMessages } from '../lib/graphApi';
 import { placePopover, type Box } from '../lib/graphLayout';
+import { finishClock } from '../lib/shelfLogic';
 import { pairKey, useGraph } from '../state/graphStore';
 import { useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -22,15 +23,6 @@ export interface EdgePopoverTarget {
 const W = 340;
 const MAX_H = 380;
 
-function formatWhen(iso: string): string {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return '';
-  const d = new Date(t);
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  if (new Date().toDateString() === d.toDateString()) return hm;
-  return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${hm}`;
-}
-
 function MessageRow({ m, nameOf }: { m: AgentMessageRecord; nameOf: (id: string) => string }) {
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
@@ -45,7 +37,7 @@ function MessageRow({ m, nameOf }: { m: AgentMessageRecord; nameOf: (id: string)
         <span className="ep-who">
           {nameOf(m.from)} <i aria-hidden="true">→</i> {nameOf(m.to)}
         </span>
-        <time dateTime={m.at}>{formatWhen(m.at)}</time>
+        <time dateTime={m.at}>{finishClock(m.at)}</time>
       </div>
       <div ref={text} className={`ep-text${open ? ' open' : ''}`}>
         {m.text}

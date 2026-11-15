@@ -45,3 +45,9 @@ export async function getTimeline(agentId: string, limit = 200): Promise<Timelin
   const res = await call<{ events: TimelineEvent[] }>('GET', `/api/agents/${encodeURIComponent(agentId)}/timeline?limit=${limit}`);
   return res.events;
 }
+
+/** GET /api/timeline: every agent's events in one list, newest first (the inbox column's Activity view). */
+export async function getTeamTimeline(limit = 200): Promise<TimelineEvent[]> {
+  const res = await call<{ events: TimelineEvent[] }>('GET', `/api/timeline?limit=${limit}`);
+  return res.events;
+}

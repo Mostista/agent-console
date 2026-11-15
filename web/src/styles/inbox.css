@@ -1,4 +1,4 @@
-/* Phase 3: inbox column, request cards, History, Requests and Milestones tabs, milestone bars, chips, message blocks. From the mockup's rules. */
+/* Inbox column, request cards, History, Requests and Milestones tabs, milestone bars, chips, message blocks. From the mockup's rules. */
 
 /* ---------- amber, only for things that need the user ---------- */
 .btn.primary {
@@ -404,6 +404,16 @@
   margin: 0;
   font-size: var(--fs-md);
   font-weight: 600;
+}
+/* the Inbox / Activity switch: the pending count sits inside the Inbox segment */
+.in-head .seg .badge {
+  display: inline-block;
+  margin-left: var(--sp-3);
+  height: 16px;
+  min-width: 16px;
+  padding: 0 5px;
+  line-height: 16px;
+  vertical-align: 1px;
 }
 .in-head .sub {
   margin-left: auto;
@@ -1135,7 +1145,7 @@
   color: var(--muted);
   flex: none;
 }
-/* Board additions (docs/looping-plan.md 3.1; not in the mockup, see DESIGN-QUESTIONS.md "Board tab"): a summary line, blocked items in
+/* Board additions (not in the mockup, see DESIGN-QUESTIONS.md "Board tab"): a summary line, blocked items in
    amber with their note under the title, the owner's sprite and name, dropped items muted and struck through. */
 .ms-sum {
   padding: var(--sp-6) var(--sp-9) 0;

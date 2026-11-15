@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import type { XY } from '../lib/graphLayout';
 
 /** Where a right-click happened, and what it was on. */
 type MenuTarget =
@@ -29,8 +28,6 @@ interface StatusPop {
 /** Things only the Graph canvas can do; it registers them while mounted. */
 interface GraphApi {
   fitView(): void;
-  /** Top-left position of a node as laid out now. */
-  positionOf(id: string): XY | undefined;
 }
 
 interface MenuState {

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSummary, FinishedInfo } from '@console/shared';
 import {
-  activeAgents,
   clampLeft,
   finishClock,
   finishFull,
@@ -40,9 +39,6 @@ describe('shelf lists', () => {
     d: agent('d', 'working', null),
   };
   const order = ['a', 'b', 'c', 'd', 'gone'];
-  it('keeps finished agents off the graph list, in order, and skips unknown ids', () => {
-    expect(activeAgents(agents, order).map((x) => x.config.id)).toEqual(['a', 'd']);
-  });
   it('lists finished agents newest first', () => {
     expect(finishedAgents(agents, order).map((x) => x.config.id)).toEqual(['c', 'b']);
   });

@@ -2,7 +2,7 @@
  * Pure transcript logic: merging server items, optimistic user messages, streamed deltas, and turning the
  * result into a flat timeline for the chat view. No React, no I/O, so it is easy to test.
  */
-import { DEFAULT_SPAWN_MODEL, RESULT_PREFIX, parseConsoleText } from '@console/shared';
+import { RESULT_PREFIX, parseConsoleText } from '@console/shared';
 import type {
   AssistantTextItem,
   ThinkingItem,
@@ -235,7 +235,7 @@ export type TimelineEntry =
   | AgentEntry
   /** A message the console put into the stream: from another agent (`from` is its name) or a console note such as the answer to a request (`from` is null). */
   | { type: 'note'; key: string; from: string | null; body: string; ts: string | null }
-  /** A subagent's result, delivered to its parent as `[result from <name>]` (docs/subagents-spec.md). `failed`: its turn ended in an error and `body` is the short reason. */
+  /** A subagent's result, delivered to its parent as `[result from <name>]`. `failed`: its turn ended in an error and `body` is the short reason. */
   | { type: 'result'; key: string; from: string; failed: boolean; body: string; ts: string | null }
   | { type: 'divider'; key: string; label: string; tone: 'muted' | 'danger' };
 
@@ -478,7 +478,7 @@ export function overflowsLines(contentHeightPx: number, lineHeightPx: number, ma
   return contentHeightPx > lineHeightPx * maxLines + 1;
 }
 
-// ---- subagents (docs/subagents-spec.md) ----
+// ---- subagents ----
 
 /** The console tool a parent calls to start a subagent. */
 export const SPAWN_TOOL = 'mcp__console__spawn';
@@ -513,8 +513,6 @@ export interface SpawnInfo {
   name: string;
   /** First non-empty line of the task. */
   taskLine: string;
-  /** `haiku` or `sonnet`; the tool's default is DEFAULT_SPAWN_MODEL (the server's). */
-  model: string;
   /** The spawn was refused (for example a 7th running subagent): the tool's one-line answer. */
   refused: string | null;
 }
@@ -527,10 +525,9 @@ export function spawnInfo(input: Record<string, unknown>, result: ToolResultItem
   if (asked === '') return null;
   const task = typeof input.task === 'string' ? input.task : '';
   const taskLine = task.split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '') ?? '';
-  const model = input.model === 'sonnet' || input.model === 'haiku' ? input.model : DEFAULT_SPAWN_MODEL;
   const refused = result && !result.ok ? (result.preview.split(/\r?\n/).find((l) => l.trim() !== '') ?? 'not started').trim() : null;
   const answered = result?.ok ? SPAWN_ANSWER.exec(result.preview.trim())?.[1] : undefined;
-  return { name: answered ?? asked, taskLine, model, refused };
+  return { name: answered ?? asked, taskLine, refused };
 }
 
 /** The agent a subagent name refers to in this parent's chat: one of the parent's own subagents. */

@@ -64,10 +64,11 @@ describe('app', () => {
   });
 
   it('creates, reads and patches an agent', async () => {
-    const created = await send('POST', '/api/agents', { name: 'worker-1', model: 'claude-haiku-5-5', effort: 'low', mode: 'ultra' });
+    expect((await send('POST', '/api/agents', { name: 'worker-1', mode: 'ultra' })).statusCode).toBe(400); // only off and lean exist
+    const created = await send('POST', '/api/agents', { name: 'worker-1', model: 'claude-haiku-5-5', effort: 'low', mode: 'off' });
     expect(created.statusCode).toBe(201);
     const agent = created.json() as AgentSummary;
-    expect(agent.config).toMatchObject({ name: 'worker-1', role: 'worker', mode: 'ultra', effort: 'low', sprite: 'knight', handoffThreshold: 100000 });
+    expect(agent.config).toMatchObject({ name: 'worker-1', role: 'worker', mode: 'off', effort: 'low', sprite: 'knight', handoffThreshold: 100000 });
     expect(agent.status.state).toBe('idle');
 
     expect((await get<AgentSummary>(`/api/agents/${agent.config.id}`)).config.name).toBe('worker-1');
@@ -129,10 +130,11 @@ describe('app', () => {
     const res = await send('POST', `/api/agents/${id}/messages`, { text: 'bash' });
     expect(res.statusCode).toBe(202);
     expect((res.json() as SendMessageResponse).queued).toBe(false);
-    await until(() => rt.manager.getAgent(id).status.state === 'waiting');
+    // the working turn ends without `finish`: the finish nudge makes a second, short turn
+    await until(() => rt.manager.getAgent(id).status.state === 'waiting' && rt.manager.transcript(id, 0, 100).items.filter((i) => i.kind === 'turn_end').length === 2);
 
     const all = await get<TranscriptResponse>(`/api/agents/${id}/transcript`);
-    expect(all.items.map((i) => i.kind)).toEqual(['status', 'user_message', 'tool_call', 'tool_result', 'assistant_text', 'turn_end']);
+    expect(all.items.map((i) => i.kind)).toEqual(['status', 'user_message', 'tool_call', 'tool_result', 'assistant_text', 'turn_end', 'user_message', 'assistant_text', 'turn_end']);
     const tail = await get<TranscriptResponse>(`/api/agents/${id}/transcript?after=${all.lastSeq - 2}`);
     expect(tail.items.map((i) => i.kind)).toEqual(['assistant_text', 'turn_end']);
     expect((await get<TranscriptResponse>(`/api/agents/${id}/transcript?after=${all.lastSeq}`)).items).toEqual([]);
@@ -140,7 +142,7 @@ describe('app', () => {
     const newest = await get<TranscriptResponse>(`/api/agents/${id}/transcript?before=${Number.MAX_SAFE_INTEGER}&limit=2`);
     expect(newest.items.map((i) => i.kind)).toEqual(['assistant_text', 'turn_end']);
     const older = await get<TranscriptResponse>(`/api/agents/${id}/transcript?before=${newest.items[0]!.seq}&limit=2`);
-    expect(older.items.map((i) => i.kind)).toEqual(['tool_call', 'tool_result']);
+    expect(older.items.map((i) => i.kind)).toEqual(['turn_end', 'user_message']);
     expect((await app.inject({ method: 'GET', url: `/api/agents/${id}/transcript?before=0` })).statusCode).toBe(400);
 
     const usage = await get<UsageSummary>('/api/usage');
@@ -156,7 +158,7 @@ describe('app', () => {
   it('GET/PATCH /api/settings validates and persists', async () => {
     const before = await get<Settings>('/api/settings');
     expect(before.permissionMode).toBe('bypassPermissions');
-    expect(before.maxConcurrentAgents).toBe(4);
+    expect(before.maxConcurrentAgents).toBe(8);
     const res = await send('PATCH', '/api/settings', { maxConcurrentAgents: 2, permissionMode: 'acceptEdits' });
     expect(res.statusCode).toBe(200);
     expect((await get<Settings>('/api/settings'))).toMatchObject({ maxConcurrentAgents: 2, permissionMode: 'acceptEdits' });
@@ -165,7 +167,7 @@ describe('app', () => {
     expect(errorOf(await send('PATCH', '/api/settings', { workspaceDir: 'relative/dir' })).message).toMatch(/absolute/);
     expect(errorOf(await send('PATCH', '/api/settings', { maxConcurrentAgents: 0 })).message).toMatch(/between 1 and 32/);
     expect((await send('PATCH', '/api/settings', {})).statusCode).toBe(400);
-    await send('PATCH', '/api/settings', { maxConcurrentAgents: 4, permissionMode: 'bypassPermissions' });
+    await send('PATCH', '/api/settings', { maxConcurrentAgents: 8, permissionMode: 'bypassPermissions' });
   });
   it('POST /api/agents/pause-all stops working agents and reports them (and "Nothing to pause" when none)', async () => {
     const a = (await send('POST', '/api/agents', { name: 'pa-hang' })).json() as AgentSummary;

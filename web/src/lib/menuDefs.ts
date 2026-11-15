@@ -204,7 +204,6 @@ export function buildAgentMenu(input: AgentMenuInput): Entry[] {
       hint: finishNeedsConfirm(agent) ? 'stops its work' : undefined,
       onSelect: () => actions.finish(ids),
     },
-    // PHASE 6: "Hand off now" goes here once handoffs exist.
   ];
 
   return [

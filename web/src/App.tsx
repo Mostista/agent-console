@@ -7,6 +7,7 @@ import { NewAgentModal } from './components/NewAgentModal';
 import { TabStrip } from './components/TabStrip';
 import { Toast } from './components/Toast';
 import { UsageBar } from './components/UsageBar';
+import { firstRunPanel } from './lib/agentView';
 import { ConsoleSocket } from './lib/socket';
 import { useMenu } from './state/menuStore';
 import { startNotifications } from './lib/notificationsRuntime';
@@ -22,7 +23,6 @@ function panelFromHash(): string | null {
 /** Connects the socket, loads the first snapshot, and wires the keyboard and #agent=<id> hash. */
 function useAppWiring() {
   const panel = useStore((s) => s.panel);
-  const loaded = useStore((s) => s.loaded);
   const panelMissing = useStore((s) => s.loaded && s.panel !== null && s.agents[s.panel] === undefined);
   const synced = useRef(false);
 
@@ -55,6 +55,17 @@ function useAppWiring() {
       history.replaceState(null, '', want === '' ? window.location.pathname + window.location.search : want);
     }
   }, [panel]);
+
+  // first run: once the first snapshot is in, a lone agent that was never started opens its panel (once per page load)
+  const loaded = useStore((s) => s.loaded);
+  const firstRunChecked = useRef(false);
+  useEffect(() => {
+    if (!loaded || firstRunChecked.current) return;
+    firstRunChecked.current = true;
+    const s = useStore.getState();
+    const id = firstRunPanel(Object.values(s.agents), { urlNamesAgent: panelFromHash() !== null, graphActive: s.active === GRAPH_TAB });
+    if (id) s.setPanel(id);
+  }, [loaded]);
 
   // a #agent=<id> that names no agent closes the panel once agents are known
   useEffect(() => {

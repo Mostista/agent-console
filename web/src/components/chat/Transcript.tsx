@@ -5,7 +5,8 @@ import { buildTimeline, createTimelineMemo } from '../../lib/transcript';
 import { useStore } from '../../state/store';
 import { Icon } from '../Icon';
 import { ChatContext, type ChatCtx } from './ChatContext';
-import { AgentMessage, ConsoleNote, Divider, ResultCard, UserMessage } from './ChatItems';
+import { isFinished } from '../../lib/shelfLogic';
+import { AgentMessage, ConsoleNote, Divider, FinishedCard, ResultCard, UserMessage } from './ChatItems';
 import { Lightbox } from './Images';
 
 /** Distance from the bottom (px) within which the view keeps following new content. */
@@ -28,6 +29,8 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
   const memo = useMemo(() => createTimelineMemo(), [id]);
   const entries = useMemo(() => (t ? buildTimeline(t, memo) : []), [t, memo]);
   const busy = isBusy(agent.status.state);
+  // The report card appears when the agent finishes: it counts as new content for the scroll position.
+  const finishedAt = agent.finished?.at ?? null;
 
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -75,7 +78,7 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
     }
     if (stick.current) el.scrollTop = el.scrollHeight;
     else setUnread(true);
-  }, [t, busy]);
+  }, [t, busy, finishedAt]);
 
   // Images and highlighted code change the height after the first layout: stay at the bottom if we were there.
   const onMediaLoad = useCallback(() => {
@@ -136,6 +139,7 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
           }
         })}
         {caretRow && <AgentMessage agentId={id} entry={{ ts: null, blocks: [] }} name={agent.config.name} sprite={agent.config.sprite} live caret />}
+        {isFinished(agent) && <FinishedCard agent={agent} />}
       </>
     );
   }

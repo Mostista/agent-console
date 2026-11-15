@@ -392,7 +392,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
           let next: string | null | undefined;
           for (const item of m.items) {
             if (item.parentToolUseId) continue;
-            const a = activityFor(item.kind, item.kind === 'tool_call' ? item.name : undefined);
+            const a = item.kind === 'tool_call' ? activityFor(item.kind, item.name, item.input) : activityFor(item.kind);
             if (a !== undefined) next = a;
           }
           if (next !== undefined) {

@@ -22,16 +22,21 @@ import {
   fitWidths,
   inboxResizeEdge,
   maxInboxHeight,
+  loadInboxView,
   maxInboxWidth,
   nudgeInboxWidth,
+  saveInboxView,
   setLayoutPrefs,
+  type InboxView,
   useLayoutPrefs,
   useViewportWidth,
 } from '../lib/layoutPrefs';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
+import { ActivityFeed } from './ActivityFeed';
 import { Icon } from './Icon';
 import { InboxCard } from './InboxCard';
+import { Segmented } from './Segmented';
 import { Sprite } from './Sprite';
 
 /** A quiet one-line quote under a History row (the user's answer or comment); a click shows all of it. */
@@ -45,12 +50,12 @@ function QuoteLine({ text, label, kind }: { text: string; label: string; kind: '
 }
 
 /** One row of History: sprite, title, "agent · time · with comment", the comment as a quiet line that expands, and the outcome tag. */
-function HistoryRow({ item, withAgent = true }: { item: InboxItem; withAgent?: boolean }) {
+function HistoryRow({ item }: { item: InboxItem }) {
   const agent = useStore((s) => s.agents[item.agentId]);
   const now = useNow();
   const tag = statusTag(item);
   const answer = answerQuote(item);
-  const sub = [withAgent ? (agent?.config.name ?? 'agent') : null, relativeTime(item.resolvedAt ?? item.createdAt, now), item.comment ? 'with comment' : null]
+  const sub = [agent?.config.name ?? 'agent', relativeTime(item.resolvedAt ?? item.createdAt, now), item.comment ? 'with comment' : null]
     .filter(Boolean)
     .join(' · ');
   return (
@@ -181,6 +186,11 @@ export function InboxColumn() {
   const setPos = useStore((s) => s.setInboxPos);
   const setCollapsed = useStore((s) => s.setInboxCollapsed);
   const [open, setOpen] = useState(false);
+  const [view, setViewState] = useState<InboxView>(() => loadInboxView());
+  const setView = (v: InboxView) => {
+    saveInboxView(v);
+    setViewState(v);
+  };
   const [drag, setDrag] = useState<Dragging | null>(null);
   const [highlight, setHighlight] = useState(false);
   const rootRef = useRef<HTMLElement>(null);
@@ -229,6 +239,9 @@ export function InboxColumn() {
   // "Requests" in the stats line: scroll to the top of the pending list and flash the inbox briefly.
   useEffect(() => {
     if (focusTick === 0) return;
+    // The pending list is what was asked for: leave the Activity view.
+    saveInboxView('inbox');
+    setViewState('inbox');
     const list = listRef.current;
     if (list) {
       list.scrollTop = 0;
@@ -341,12 +354,27 @@ export function InboxColumn() {
             <circle cx="10" cy="12" r="1.1" />
           </svg>
         </button>
-        <h2>Inbox</h2>
-        {pending > 0 && (
-          <span className="badge" aria-label={`${pending} waiting`}>
-            {pending}
-          </span>
-        )}
+        <Segmented
+          label="Inbox or team activity"
+          value={view}
+          options={[
+            {
+              value: 'inbox',
+              label: (
+                <>
+                  Inbox
+                  {pending > 0 && (
+                    <span className="badge" aria-label={`${pending} waiting`}>
+                      {pending}
+                    </span>
+                  )}
+                </>
+              ),
+            },
+            { value: 'activity', label: 'Activity' },
+          ]}
+          onChange={setView}
+        />
         <span className="sub">Newest first</span>
         <button
           type="button"
@@ -359,7 +387,12 @@ export function InboxColumn() {
           <Icon name="chev" />
         </button>
       </div>
-      {!collapsed && (
+      {!collapsed && view === 'activity' && (
+        <div className="in-list" ref={listRef} tabIndex={-1}>
+          <ActivityFeed />
+        </div>
+      )}
+      {!collapsed && view === 'inbox' && (
         <div className="in-list" ref={listRef} tabIndex={-1}>
           <div className="stack">
             {shown.map((i) => (

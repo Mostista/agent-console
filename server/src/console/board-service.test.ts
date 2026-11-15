@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildTestApp, makeRuntime, type TestRuntime } from '../../test/helpers.js';
 
-/** The `board` tool through the service and the HTTP route (docs/looping-plan.md 3.1, T8). The pure rules are in board.test.ts. */
+/** The `board` tool through the service and the HTTP route. The pure rules are in board.test.ts. */
 
 const runtimes: TestRuntime[] = [];
 const apps: FastifyInstance[] = [];
@@ -66,15 +66,6 @@ describe('board tool: an agent on its own board', () => {
     expect(timelineTexts(rt, boss).filter((t) => t.startsWith('Reached'))).toEqual(['Reached milestone 3 of 4: Test', 'Reached milestone 2 of 3: Build']);
   });
 
-  it('the milestones alias and the board tool work on the same board', () => {
-    const { rt, svc, boss } = setup();
-    expect(svc.milestones(boss, { set: ['a', 'b', 'c'] })).toBe('ok 0/3, open: a; b; c');
-    expect(svc.board(boss, { add: ['d'], update: { id: 'b2', status: 'blocked', note: 'waits for d' } })).toBe('ok 0/4, 1 blocked: b2 b (waits for d), open: b1 a; b3 c; b4 d');
-    expect(svc.milestones(boss, { completed: 1 })).toBe('ok 1/4, 1 blocked: b (waits for d), open: c; d');
-    expect(statuses(rt, boss)).toEqual(['b1:done', 'b2:blocked', 'b3:doing', 'b4:todo']);
-    expect(svc.milestones(boss, { done: [1] })).toBe('ok 2/4, open: c; d'); // the alias can finish a blocked item by index
-  });
-
   it('finish closes open and blocked items alike and leaves dropped ones out of the count', () => {
     const { rt, svc, boss } = setup();
     svc.board(boss, { add: ['a', 'b', 'c', 'd'], update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'blocked', note: 'n' }], drop: 'b4' });
@@ -97,7 +88,6 @@ describe('board tool: a worker on its parent\'s board (the owner rule)', () => {
     expect(svc.board(scout, { update: { id: 'b1', owner: 'boss' } })).toBe('error: workers cannot reassign items: ask your parent');
     expect(svc.board(scout, { add: ['mine'] })).toBe('error: workers may only update the items they own (update: {id, status, note})');
     expect(svc.board(scout, { drop: 'b1' })).toMatch(/^error: workers may only update/);
-    expect(svc.milestones(scout, { set: ['a', 'b', 'c'] })).toBe('error: subagents have no console tools');
     expect(svc.board(scout, { update: { id: 'b1', status: 'done' } })).toBe('ok 1/2, open: b2 Review it');
     expect(timelineTexts(rt, boss)).toContain('Reached milestone 1 of 2: Scrape the list'); // journaled on the parent
   });

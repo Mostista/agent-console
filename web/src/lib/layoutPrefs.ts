@@ -1,8 +1,11 @@
 /**
- * Layout sizes the user dragged in the agent panel. Global (the same for every agent), kept in localStorage.
+ * Layout preferences: the sizes the user dragged in the agent panel and the inbox, the inbox column's view, and the New agent
+ * dialog's last picks per role. Global (the same for every agent), kept in localStorage.
  * The clamp / snap helpers are pure; storage access is always wrapped in try/catch and falls back to the defaults.
  */
 import { useSyncExternalStore } from 'react';
+import type { EffortLevel } from '@console/shared';
+import { EFFORT_OPTIONS, ROLE_DEFAULTS } from './models';
 
 export const PANEL_W_DEFAULT = 520;
 export const PANEL_W_MIN = 360;
@@ -215,6 +218,76 @@ export function saveLayoutPrefs(prefs: LayoutPrefs, storage: StorageLike | null 
     storage?.setItem(KEY, JSON.stringify({ panelW: prefs.panelW, topH: prefs.topH, inboxW: prefs.inboxW, inboxH: prefs.inboxH }));
   } catch {
     // Blocked or full storage: the sizes just do not survive a reload.
+  }
+}
+
+/** Reads a JSON object stored under `key`; null when missing, corrupt, not an object, or the storage throws. */
+function readObject(storage: StorageLike | null, key: string): Record<string, unknown> | null {
+  try {
+    const raw = storage?.getItem(key);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeValue(storage: StorageLike | null, key: string, value: unknown): void {
+  try {
+    storage?.setItem(key, JSON.stringify(value));
+  } catch {
+    // Blocked or full storage: the choice just does not survive a reload.
+  }
+}
+
+// ---- New agent dialog: the model and effort last chosen for each role ----
+
+const ROLE_PICKS_KEY = 'console.layout.rolePicks';
+type PickRole = keyof typeof ROLE_DEFAULTS;
+export interface RolePick {
+  model: string;
+  effort: EffortLevel;
+}
+
+const isEffort = (v: unknown): v is EffortLevel => EFFORT_OPTIONS.some((o) => o.id === v);
+
+/** The model and effort the New agent dialog starts from for a role: the last ones chosen for it, else the role's default model and medium. */
+export function loadRolePick(role: PickRole, storage: StorageLike | null = defaultStorage()): RolePick {
+  const fallback: RolePick = { model: ROLE_DEFAULTS[role].model, effort: 'medium' };
+  const entry = readObject(storage, ROLE_PICKS_KEY)?.[role];
+  if (typeof entry !== 'object' || entry === null) return fallback;
+  const o = entry as Record<string, unknown>;
+  return {
+    model: typeof o.model === 'string' && o.model.trim() !== '' ? o.model : fallback.model,
+    effort: isEffort(o.effort) ? o.effort : fallback.effort,
+  };
+}
+
+/** Remembers the model and effort used for a role; the other roles keep theirs. */
+export function saveRolePick(role: PickRole, pick: RolePick, storage: StorageLike | null = defaultStorage()): void {
+  const all = readObject(storage, ROLE_PICKS_KEY) ?? {};
+  writeValue(storage, ROLE_PICKS_KEY, { ...all, [role]: { model: pick.model, effort: pick.effort } });
+}
+
+// ---- inbox column: Inbox or Activity ----
+
+const INBOX_VIEW_KEY = 'console.layout.inboxView';
+export type InboxView = 'inbox' | 'activity';
+
+export function loadInboxView(storage: StorageLike | null = defaultStorage()): InboxView {
+  try {
+    return storage?.getItem(INBOX_VIEW_KEY) === 'activity' ? 'activity' : 'inbox';
+  } catch {
+    return 'inbox';
+  }
+}
+
+export function saveInboxView(view: InboxView, storage: StorageLike | null = defaultStorage()): void {
+  try {
+    storage?.setItem(INBOX_VIEW_KEY, view);
+  } catch {
+    // Blocked storage: the view just does not survive a reload.
   }
 }
 

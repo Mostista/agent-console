@@ -120,10 +120,7 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
         run = (id) => void manager.resume(id);
         break;
       case 'stop':
-        run = async (id) => {
-          manager.refuseIfExternal(id, 'stopped');
-          await manager.stop(id);
-        };
+        run = async (id) => void (await manager.stop(id));
         break;
       case 'delete':
         run = (id) => manager.archiveAgent(id);
@@ -178,10 +175,7 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
   // ---- session ----
   app.post<{ Params: { id: string } }>('/api/agents/:id/pause', async (req): Promise<AgentSummary> => manager.pause(req.params.id));
   app.post<{ Params: { id: string } }>('/api/agents/:id/resume', async (req): Promise<AgentSummary> => manager.resume(req.params.id));
-  app.post<{ Params: { id: string } }>('/api/agents/:id/fresh-session', async (req): Promise<AgentSummary> => {
-    manager.refuseIfExternal(req.params.id, 'restarted with a fresh session');
-    return manager.freshSession(req.params.id);
-  });
+  app.post<{ Params: { id: string } }>('/api/agents/:id/fresh-session', async (req): Promise<AgentSummary> => manager.freshSession(req.params.id));
 
   app.post<{ Params: { id: string } }>('/api/agents/:id/duplicate', async (req, reply) => {
     const copy = manager.duplicateAgent(req.params.id);
@@ -234,7 +228,6 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
 
   // ---- status update ----
   app.post<{ Params: { id: string } }>('/api/agents/:id/status-request', async (req): Promise<StatusRequestResponse> => {
-    manager.refuseIfExternal(req.params.id, 'asked for a status update (it answers when it chooses to)');
     const agent = manager.getAgent(req.params.id);
     if (agent.status.paused) throw new ApiError(409, 'paused', 'This agent is paused. Resume it first.');
     const timeoutMs = deps.statusTimeoutMs ?? 90_000;

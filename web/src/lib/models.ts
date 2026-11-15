@@ -7,30 +7,27 @@ export type { ModelInfo } from '@console/shared';
 
 /** Model and sprite a new agent of each role starts with. Mirrors server/src/agent/roles.ts. */
 export const ROLE_DEFAULTS: Record<'orchestrator' | 'worker' | 'reviewer' | 'none', { model: string; sprite: string }> = {
-  orchestrator: { model: 'claude-sonnet-5-5', sprite: 'wizard' },
+  orchestrator: { model: 'claude-opus-5-5', sprite: 'wizard' },
   worker: { model: 'claude-sonnet-5-5', sprite: 'knight' },
   reviewer: { model: 'claude-sonnet-5-5', sprite: 'sage' },
   none: { model: 'claude-sonnet-5-5', sprite: 'knight' },
 };
 
-export const TOKEN_MODES: ReadonlyArray<{ id: AgentMode; label: string; tag: string | null; text: string }> = [
+/** The two token modes: the label, the explanation shown in the New agent dialog, the agent's Settings and the composer menu, and the word the composer's summary uses. */
+export const TOKEN_MODES: ReadonlyArray<{ id: AgentMode; label: string; word: string; tag: string | null; text: string }> = [
   {
     id: 'off',
-    label: 'Off',
+    label: 'Full',
+    word: 'full',
     tag: null,
-    text: 'Full Claude Code: all tools, your skills and MCP servers. ~26k tokens of setup on every step.',
+    text: 'Full: everything Claude Code loads. About 27K tokens of fixed prompt per request.',
   },
   {
     id: 'lean',
     label: 'Lean',
+    word: 'lean',
     tag: 'recommended',
-    text: "Claude's normal coding instructions with 6 core tools. ~6k tokens of setup per step. Can't browse the web, use your skills or other MCP servers.",
-  },
-  {
-    id: 'ultra',
-    label: 'Ultra-lean',
-    tag: 'experimental',
-    text: "Lean with a short 5-sentence instruction instead of Claude's full one. ~5k per step. May be weaker on hard tasks.",
+    text: 'Lean: the short tool list, without your CLAUDE.md, memory or git instructions. About 6K tokens of fixed prompt per request.',
   },
 ];
 
@@ -109,15 +106,6 @@ export function spriteUrl(id: string): string {
 export const HANDOFF_MIN = 50_000;
 export const HANDOFF_MAX = 300_000;
 export const HANDOFF_DEFAULT = 100_000;
-
-/** Plain one-line explanations for the composer's token-mode menu (the Settings tab has the long form). */
-export const MODE_SHORT: Record<AgentMode, string> = {
-  off: 'Full Claude Code: all tools, your skills and MCP servers. ~26k tokens of setup per step.',
-  lean: "Claude's normal instructions with 6 core tools. ~6k tokens per step. No web, skills or other MCP servers.",
-  ultra: 'Lean with a short instruction instead of the full one. ~5k per step. Experimental.',
-};
-
-export const MODE_LABEL: Record<AgentMode, string> = { off: 'full', lean: 'lean', ultra: 'ultra-lean' };
 
 /** Context window as "1M" / "200k". */
 export function formatWindow(tokens: number): string {

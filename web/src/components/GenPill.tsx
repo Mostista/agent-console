@@ -117,7 +117,7 @@ export function GenPill({ agent }: { agent: AgentSummary }) {
           ) : rows === null ? (
             <div className="gp-empty">Loading…</div>
           ) : rows.length === 0 ? (
-            <div className="gp-empty">{agent.config.external ? 'External agents have no sessions to hand off.' : 'Not started yet.'}</div>
+            <div className="gp-empty">Not started yet.</div>
           ) : (
             rows.map((r) => (
               <div key={r.gen} className={`gp-row${r.current ? ' cur' : ''}`}>

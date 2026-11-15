@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TimelineEvent } from '@console/shared';
-import { applyFilter, filterOf, mergeTimeline, splitAround } from './timeline';
+import { ACTIVITY_CAP, applyFilter, filterOf, mergeActivity, mergeTimeline, splitAround } from './timeline';
 
 const ev = (id: string, at: string, kind: TimelineEvent['kind'] = 'started', text = id): TimelineEvent => ({ id, agentId: 'a', at, kind, text });
 
@@ -21,6 +21,28 @@ describe('mergeTimeline', () => {
     const same = [ev('a', '2026-10-31T10:00:00Z'), ev('c', '2026-10-31T10:00:00Z'), ev('b', '2026-10-31T10:00:00Z')];
     expect(mergeTimeline([], same).map((e) => e.id)).toEqual(['c', 'b', 'a']);
     expect(mergeTimeline([], same, 2)).toHaveLength(2);
+  });
+});
+
+describe('mergeActivity (team feed)', () => {
+  const at = (min: number) => new Date(Date.parse('2026-10-31T10:00:00Z') + min * 60_000).toISOString();
+  const of = (agentId: string, id: string, min: number): TimelineEvent => ({ ...ev(id, at(min)), agentId });
+
+  it('merges every agent into one list, newest first, one entry per id', () => {
+    const fetched = [of('b', 'b2', 4), of('a', 'a2', 3), of('b', 'b1', 2), of('a', 'a1', 1)];
+    const live = [of('c', 'c1', 5), of('a', 'a2', 3)];
+    expect(mergeActivity(fetched, live).map((e) => `${e.agentId}:${e.id}`)).toEqual(['c:c1', 'b:b2', 'a:a2', 'b:b1', 'a:a1']);
+  });
+
+  it(`keeps at most ${ACTIVITY_CAP} rows, dropping the oldest`, () => {
+    const many = Array.from({ length: ACTIVITY_CAP + 20 }, (_, i) => of(i % 2 ? 'a' : 'b', `e${i}`, i));
+    const out = mergeActivity([], many);
+    expect(out).toHaveLength(ACTIVITY_CAP);
+    expect(out[0]!.id).toBe(`e${ACTIVITY_CAP + 19}`);
+    expect(out.some((e) => e.id === 'e0')).toBe(false);
+    const next = mergeActivity(out, [of('a', 'new', ACTIVITY_CAP + 100)]);
+    expect(next).toHaveLength(ACTIVITY_CAP);
+    expect(next[0]!.id).toBe('new');
   });
 });
 

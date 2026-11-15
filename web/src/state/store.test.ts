@@ -24,7 +24,7 @@ function agent(id: string, state: AgentSummary['status']['state'] = 'idle'): Age
   };
 }
 
-const toolCall = (seq: number): TranscriptItem => ({ kind: 'tool_call', seq, ts: '2026-10-30T10:00:00.000Z', toolUseId: 't1', name: 'Bash', input: {}, startedAt: '2026-10-30T10:00:00.000Z' });
+const toolCall = (seq: number): TranscriptItem => ({ kind: 'tool_call', seq, ts: '2026-10-30T10:00:00.000Z', toolUseId: 't1', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' }, startedAt: '2026-10-30T10:00:00.000Z' });
 
 beforeEach(() => {
   useStore.setState({ agents: {}, order: [], activity: {}, transcripts: {}, tabs: [], active: GRAPH_TAB, panel: null, loaded: true, inbox: {}, inboxList: [], pendingByAgent: {}, blockingByAgent: {}, pendingCount: 0, flash: {}, answering: {} });
@@ -61,11 +61,14 @@ describe('store: live messages', () => {
     const { handleMessage } = useStore.getState();
     handleMessage({ type: 'transcript.appended', agentId: 'a', items: [toolCall(1)] });
     expect(useStore.getState().transcripts.a).toBeUndefined();
-    expect(useStore.getState().activity.a).toBe('running Bash');
+    expect(useStore.getState().activity.a).toBe('run the tests');
+    // A tool result does not change what the agent is doing.
+    handleMessage({ type: 'transcript.appended', agentId: 'a', items: [{ kind: 'tool_result', seq: 2, ts: '2026-10-30T10:00:01.000Z', toolUseId: 't1', ok: true, preview: 'ok', fullLength: 2, durationMs: 5 }] });
+    expect(useStore.getState().activity.a).toBe('run the tests');
 
     useStore.setState({ transcripts: { a: { ...emptyTranscript(), load: 'ready' } } });
-    handleMessage({ type: 'transcript.appended', agentId: 'a', items: [toolCall(2)] });
-    expect(useStore.getState().transcripts.a?.items.map((i) => i.seq)).toEqual([2]);
+    handleMessage({ type: 'transcript.appended', agentId: 'a', items: [toolCall(3)] });
+    expect(useStore.getState().transcripts.a?.items.map((i) => i.seq)).toEqual([3]);
   });
 
   it('batches streamed deltas and replaces them with the final item', async () => {

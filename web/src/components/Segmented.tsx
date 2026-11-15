@@ -1,7 +1,9 @@
+import type { ReactNode } from 'react';
+
 interface SegmentedProps<T extends string> {
   /** null: none selected (a value the control does not offer). */
   value: T | null;
-  options: ReadonlyArray<{ value: T; label: string; /** Tooltip. */ hint?: string }>;
+  options: ReadonlyArray<{ value: T; label: ReactNode; /** Tooltip. */ hint?: string }>;
   onChange: (value: T) => void;
   full?: boolean;
   label: string;

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { AgentManager, DEFAULT_HANDOFF_THRESHOLD, type McpServerSpec } from './agent/manager.js';
-import { resolveRtkExe } from './agent/launch.js';
+import { ROLE_DEFAULTS } from './agent/roles.js';
 import { config, repoRoot, resolveClaudeExe } from './config.js';
 import { ConsoleService } from './console/service.js';
 import { Hub } from './hub.js';
@@ -21,16 +21,6 @@ export interface RuntimeOptions {
   consoleUrl?: string;
   /** Override how console-mcp is started (tests). Default: the built console-mcp, else its source through tsx. */
   mcpServer?: McpServerSpec;
-  /**
-   * Eval control condition ONLY (CONSOLE_PLAIN_AGENTS=1, read in index.ts; never in the UI or the API): every agent is a bare
-   * `claude` process: no console MCP server, no protocol note, no chat-question cards. Default false.
-   */
-  plainAgents?: boolean;
-  /**
-   * After an accepted `finish`, ask the agent for one short closing line (the old behaviour; CONSOLE_FINISH_CLOSING_LINE=1, read in
-   * index.ts). Default false: a PostToolUse hook ends the turn right after `finish`, which saves one API call that re-reads the whole context.
-   */
-  finishClosingLine?: boolean;
   log?: (message: string) => void;
   /** The clock the manager and the console service share (tests: a fake one). Default Date.now. */
   now?: () => number;
@@ -59,15 +49,6 @@ function loadSpriteIds(file: string = config.spritesFile): string[] {
   return raw.map((s) => s.id);
 }
 
-/** Read once at startup. A missing file only means the caveman setting has nothing to append. */
-function loadCavemanPrompt(): string {
-  try {
-    return fs.readFileSync(config.cavemanPrompt, 'utf8').trim();
-  } catch {
-    return '';
-  }
-}
-
 export function createRuntime(options: RuntimeOptions): Runtime {
   const store = new Store(options.dbFile ?? path.join(options.dataDir, 'console.db'));
   try {
@@ -86,15 +67,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     claudeExe: options.claudeExe ?? resolveClaudeExe(),
     exePrefixArgs: options.exePrefixArgs,
     readGuardHook: config.readGuardHook,
-    finishStopHook: options.finishClosingLine ? null : config.finishStopHook,
-    cavemanPrompt: loadCavemanPrompt(),
-    rtkPath: resolveRtkExe(),
+    finishStopHook: config.finishStopHook,
+    checkHelper: config.checkHelper,
     sprites,
     broadcast: (m) => hub.broadcast(m),
     partialMessages: options.partialMessages,
     stopGraceMs: options.stopGraceMs,
-    mcpServer: options.plainAgents ? undefined : (options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`)),
-    plainAgents: options.plainAgents,
+    mcpServer: options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`),
     log: options.log,
     now: options.now,
   });
@@ -109,7 +88,7 @@ export function seedDefaultAgent(manager: AgentManager): boolean {
   manager.createAgent({
     name: 'orchestrator',
     role: 'orchestrator',
-    model: 'claude-opus-5-5',
+    model: ROLE_DEFAULTS.orchestrator.model,
     effort: 'medium',
     mode: 'lean',
     sprite: 'wizard',

@@ -48,6 +48,33 @@ describe('parseUpdateSettings', () => {
     expect(parseUpdateSettings({ notifications: good() })).toEqual({ notifications: DEFAULT_NOTIFICATIONS });
     expect(() => parseUpdateSettings({ notifications: { ...good(), when: 'x' } })).toThrow(/when/);
   });
+
+  it('accepts exactly the remaining settings', () => {
+    const all = {
+      permissionMode: 'manual',
+      messagePolicy: 'team',
+      workspaceDir: process.cwd(),
+      maxConcurrentAgents: 8,
+      weeklyCutoff: 0.9,
+      workerModel: 'claude-haiku-5-5',
+      workerEffort: 'low',
+      notifications: good(),
+    };
+    expect(parseUpdateSettings(all)).toMatchObject({ ...all, notifications: DEFAULT_NOTIFICATIONS });
+  });
+
+  it('rejects a removed setting like any unknown key', () => {
+    for (const key of ['reportBatch', 'briefSchema', 'orchestratorTools', 'tokenTools', 'gate', 'workerMaxTurns', 'teamActions', 'evaluator']) {
+      expect(() => parseUpdateSettings({ [key]: true }), key).toThrow(new RegExp(`unknown field "${key}"`));
+    }
+  });
+
+  it('workerModel must be the id of a known model, workerEffort one of the five levels', () => {
+    for (const workerModel of ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']) expect(parseUpdateSettings({ workerModel })).toEqual({ workerModel });
+    for (const workerModel of ['claude-nonsense-9', 'sonnet', 'haiku', 'auto', '', 5]) expect(() => parseUpdateSettings({ workerModel }), String(workerModel)).toThrow(/workerModel must be one of/);
+    for (const workerEffort of ['low', 'medium', 'high', 'xhigh', 'max']) expect(parseUpdateSettings({ workerEffort })).toEqual({ workerEffort });
+    for (const workerEffort of ['default', 'none', 3]) expect(() => parseUpdateSettings({ workerEffort })).toThrow(/workerEffort must be one of/);
+  });
 });
 
 describe('parseUpdateAgent: position', () => {

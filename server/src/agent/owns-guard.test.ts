@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { makeRuntime, type TestRuntime } from '../../test/helpers.js';
 import { config } from '../config.js';
 
-/** hooks/owns-guard-hook.mjs and its server-side counter (setting ownership, spawn.owns). */
+/** hooks/owns-guard-hook.mjs and its server-side counter (spawn.owns). */
 
 const HOOK = path.join(path.dirname(config.finishStopHook), 'owns-guard-hook.mjs');
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'owns-'));
@@ -18,12 +18,11 @@ function run(tool: string, input: Record<string, unknown>, env: Record<string, s
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 const OWNS = JSON.stringify(['src/a.ts', 'tests/']);
-const block = { CONSOLE_OWNS: OWNS, CONSOLE_OWNS_MODE: 'block' };
-const warn = { CONSOLE_OWNS: OWNS, CONSOLE_OWNS_MODE: 'warn' };
+const block = { CONSOLE_OWNS: OWNS };
 
 describe('hooks/owns-guard-hook.mjs', () => {
   it('passes owned files, files under an owned directory, and calls without a path, silently', () => {
-    for (const env of [block, warn]) {
+    for (const env of [block, { ...block, CONSOLE_OWNS_MODE: 'warn' }]) { // a leftover mode variable changes nothing
       for (const [tool, input] of [
         ['Write', { file_path: path.join(WORK, 'src', 'a.ts') }],
         ['Edit', { file_path: 'src/a.ts' }],
@@ -38,20 +37,17 @@ describe('hooks/owns-guard-hook.mjs', () => {
     }
   });
 
-  it('block: exit 2 with the message on stderr', () => {
+  it('a write outside the list: exit 2 with the message on stderr', () => {
     const r = run('Write', { file_path: path.join(WORK, 'src', 'b.ts') }, block);
     expect(r.status).toBe(2);
     expect(r.stderr).toBe('[console] src/b.ts is owned by another worker or your parent: message your parent instead of writing it\n');
     expect(r.stdout).toBe('');
   });
 
-  it('warn: exit 0 and the note as additionalContext', () => {
-    const r = run('MultiEdit', { file_path: 'src/b.ts' }, warn);
-    expect(r.status).toBe(0);
-    expect(JSON.parse(r.stdout).hookSpecificOutput).toEqual({
-      hookEventName: 'PreToolUse',
-      additionalContext: '[console] src/b.ts is outside your owned files (src/a.ts, tests/); if you must change it, message your parent first',
-    });
+  it('there is no warn mode any more: a leftover CONSOLE_OWNS_MODE=warn still blocks', () => {
+    const r = run('MultiEdit', { file_path: 'src/b.ts' }, { ...block, CONSOLE_OWNS_MODE: 'warn' });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe('');
   });
 
   it('a prefix of an owned name is not owned; a file outside the work folder is not owned', () => {
@@ -67,9 +63,9 @@ describe('hooks/owns-guard-hook.mjs', () => {
   });
 
   it('never blocks without an owns list, with a broken one, or on bad input', () => {
-    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: undefined, CONSOLE_OWNS_MODE: 'block' }).status).toBe(0);
-    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '[]', CONSOLE_OWNS_MODE: 'block' }).status).toBe(0);
-    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '{nope', CONSOLE_OWNS_MODE: 'block' }).status).toBe(0);
+    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: undefined }).status).toBe(0);
+    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '[]' }).status).toBe(0);
+    expect(run('Write', { file_path: 'x' }, { CONSOLE_OWNS: '{nope' }).status).toBe(0);
     const bad = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8' });
     expect(bad.status).toBe(0);
   });
@@ -85,7 +81,6 @@ describe('denied writes in the parent report', () => {
   it('counts failed tool results carrying the hook message and appends the count once per report', () => {
     process.env.LOG_LEVEL = 'silent';
     rt = makeRuntime();
-    rt.manager.updateSettings({ rosterReminders: false, ownership: 'block' } as never);
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     rt.console.spawn(boss, { name: 'w', task: 'hang', owns: ['a.txt'] });
     const w = rt.manager.listAgents().find((a) => a.config.name === 'w')!.config.id;
@@ -95,6 +90,6 @@ describe('denied writes in the parent report', () => {
     rt.console.onWorkerToolResult(w, false, 'some other error');
     rt.console.onWorkerToolResult(w, true, msg);
     expect(rt.console.reviewWorkerReport(w, boss, 'all done')).toEqual({ text: 'all done\ndenied writes: 2' });
-    expect(rt.console.reviewWorkerReport(w, boss, 'again')).toBeNull();
+    expect(rt.console.reviewWorkerReport(w, boss, 'again')).toEqual({ text: 'again' }); // the count starts again after each report
   });
 });

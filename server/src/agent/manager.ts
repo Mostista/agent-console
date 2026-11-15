@@ -3,47 +3,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   CONSOLE_SERVER,
+  DEFAULT_MAX_CONCURRENT,
   DEFAULT_MESSAGE_POLICY,
   DEFAULT_NOTIFICATIONS,
+  DEFAULT_WORKER_EFFORT,
+  DEFAULT_WORKER_MODEL,
   MAX_RUNNING_SUBAGENTS,
   MESSAGE_POLICIES,
-  BRIEF_LIMIT_MAX,
-  BRIEF_LIMIT_MIN,
-  GATE_COMMAND_MAX,
-  GATE_MODES,
-  ORCHESTRATOR_ADVISORS,
-  EVALUATOR_MODES,
-  ORCHESTRATOR_CACHE_TTLS,
-  ORCHESTRATOR_MODELS,
-  WORKER_EFFORTS,
-  WORKER_CAPS,
-  REPO_DIGEST_MODES,
-  WORKER_MODEL_MODES,
-  ORCHESTRATOR_EFFORTS,
-  ORCHESTRATOR_TOOLS,
-  OWNERSHIP_MODES,
-  SPAWN_MAX_TURNS_MAX,
-  SPAWN_MODELS,
   WEEKLY_CUTOFF_DEFAULT,
   WEEKLY_CUTOFF_MAX,
   WEEKLY_CUTOFF_MIN,
-  WORKER_CACHE_TTLS,
-  WORKER_MAX_TURNS_MAX,
-  WORKER_MAX_TURNS_MIN,
   consoleToolName,
   cutoffLifts,
   cutoffPercent,
   cutoffRefusal,
+  findModel,
   formatCutoffDate,
   pastCutoff,
   supportsFastMode,
 } from '@console/shared';
 import type {
-  SpawnModel,
-  TokenTools,
   AgentConfig,
   CompletionReport,
   CutoffState,
+  EffortLevel,
   FinishedInfo,
   GenerationInfo,
   NotificationSettings,
@@ -54,7 +37,6 @@ import type {
   AgentStatus,
   AgentSummary,
   CreateAgentRequest,
-  ExternalQueueItem,
   ImageInput,
   NewTranscriptItem,
   PauseAllResponse,
@@ -74,7 +56,7 @@ import type { SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
 import { externalizeImages, type Outgoing } from './input.js';
-import { advisorModelFor, buildAgentSettings, buildLaunch, effectivePermissionMode, SOLO_PROMPT_LINE, type Launch, type LaunchLevers } from './launch.js';
+import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
 import type { ParseOutput, TurnSummary } from './parser.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { DeltaBatcher } from './deltas.js';
@@ -83,13 +65,9 @@ import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
 import type { WorkerTurn } from '../console/nudges.js';
 import type { AgentLite } from '../console/service.js';
-import { buildEvaluatorPrompt, listWorkFiles, runEvaluator, type EvaluatorOutcome } from '../console/evaluator.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, handoffContinuationText, pickHandoffNote, shouldAskHandoff, type HandoffCheck } from './handoff.js';
 import {
-  CHECK_HELPER_MARKER,
-  CHECK_HELPER_NAME,
-  endedAtTurnLimit,
   formatFailureMessage,
   formatResultMessage,
   formatRoster,
@@ -97,16 +75,13 @@ import {
   pickSubagentSprite,
   reportOutcome,
   subagentPrompt,
-  type SpawnKind,
   taskHeadline,
   uniqueSubagentName,
   neutralizeResultText,
 } from './subagent.js';
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
-export const DEFAULT_MAX_CONCURRENT = 4;
-/** Longest an external agent's `pending` long-poll waits. */
-export const MAX_EXTERNAL_WAIT_MS = 25_000;
+const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
  * Everything that is baked into a running process's command line or env. When this differs between the config
@@ -151,19 +126,19 @@ export interface ConsoleHooks {
   onAgentIdle?(agentId: string, text: string): void;
   /** A worker's turn ended and `text` (its report, possibly empty) was delivered to its parent as `[result from <name>]`. */
   onWorkerResult?(workerId: string, parentId: string, text: string): void;
-  /** A worker made a tool call (settings briefSchema, gate: the console records the files it wrote). */
+  /** A worker made a tool call (the console records the files it wrote). */
   onWorkerToolCall?(workerId: string, name: string, input: Record<string, unknown>): void;
-  /** A worker's tool call came back (setting ownership: the console counts the writes the owns-guard hook denied). */
+  /** A worker's failed tool call came back (the console counts the writes the owns-guard hook denied). */
   onWorkerToolResult?(workerId: string, ok: boolean, text: string): void;
-  /** A top-level agent made a tool call (settings stallRule: the console notes whether the turn wrote a file). */
+  /** A top-level agent made a tool call (the console counts the calls of the turn). */
   onAgentToolCall?(agentId: string, name: string, input: Record<string, unknown>): void;
-  /** A top-level agent's turn ended, whether or not anything else is queued for it; `text` is its final message (settings stallRule, claimGuard). */
+  /** A top-level agent's turn ended, whether or not anything else is queued for it; `text` is its final message (the finish nudge). */
   onAgentTurnEnd?(agentId: string, text: string): void;
   /**
    * A worker's turn ended with `text`. Null: deliver as is. `{ bounce }`: send that message to the worker instead and wait for its next
-   * report. `{ text }`: deliver this text to the parent. May be a promise (the gate runs a command).
+   * report. `{ text }`: deliver this text to the parent.
    */
-  reviewWorkerReport?(workerId: string, parentId: string, text: string): { bounce: string } | { text: string } | Promise<{ bounce: string } | { text: string }> | null;
+  reviewWorkerReport?(workerId: string, parentId: string, text: string): { bounce: string } | { text: string } | null;
 }
 
 /** Tool that answers permission prompts when the global mode is not bypassPermissions. */
@@ -177,22 +152,12 @@ export interface ManagerOptions {
   exePrefixArgs?: readonly string[];
   readGuardHook: string;
   /**
-   * Script of the PostToolUse hook that ends an agent's turn right after an accepted `finish` (see buildFinishStopHookSettings).
-   * Null or omitted: no hook, so the agent writes a closing line after `finish` (the CONSOLE_FINISH_CLOSING_LINE=1 behaviour).
+   * Script of the PostToolUse hook that ends a top-level agent's turn right after an accepted `finish` (see buildFinishStopHookSettings).
+   * Null or omitted: no hook, so the agent writes a closing line after `finish`.
    */
   finishStopHook?: string | null;
-  /** Text of server/prompts/caveman.md, read once at startup. Appended to worker prompts when tokenTools.caveman is on. Empty or omitted: nothing to append. */
-  cavemanPrompt?: string;
-  /** Full path of rtk.exe found at startup (resolveRtkExe), or null. The rtk hook is written only when this is set and tokenTools.rtk is on. */
-  rtkPath?: string | null;
-  /**
-   * The CLI the one-shot evaluator (setting evaluator) runs, when it is not claudeExe: tests point it at a fake. Env CONSOLE_EVALUATOR_EXE does the same.
-   * `evaluatorExePrefixArgs` go before its flags (default: none; with no evaluatorExe the evaluator uses claudeExe and exePrefixArgs).
-   */
-  evaluatorExe?: string;
-  evaluatorExePrefixArgs?: readonly string[];
-  /** Evaluator timeout in ms (default 120 s); tests shorten it. */
-  evaluatorTimeoutMs?: number;
+  /** The page check helper the prompts name (server/hooks/console-check.mjs). Default: console-check.mjs next to the read guard. */
+  checkHelper?: string;
   /** Valid sprite ids (assets/sprites.json). */
   sprites: readonly string[];
   broadcast: (message: ServerMessage) => void;
@@ -201,8 +166,6 @@ export interface ManagerOptions {
   stopGraceMs?: number;
   /** Without it, agents start with no console tools (unit tests of the runtime). */
   mcpServer?: McpServerSpec;
-  /** Eval control condition (see RuntimeOptions.plainAgents): also turns off the chat-question detector. Implies no mcpServer. */
-  plainAgents?: boolean;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -298,18 +261,9 @@ export interface AgentInspection {
 export class AgentManager {
   private readonly runtimes = new Map<string, Runtime>();
   private pending: PendingMessage[] = [];
-  /** Per-worker --max-turns from `spawn { maxTurns }`; wins over the workerMaxTurns setting. In memory only. */
-  private readonly workerTurnCaps = new Map<string, number>();
-  /** The `owns` paths of each worker (from `spawn`); in memory only, like workerTurnCaps. */
+  /** The `owns` paths of each worker (from `spawn`); in memory only. */
   private readonly workerOwns = new Map<string, string[]>();
-  /** The `kind` of each worker spawned as a reviewer or test writer (absent: a builder); in memory only, like workerTurnCaps. */
-  private readonly workerKinds = new Map<string, SpawnKind>();
-  /** Setting redFirstCheck: what the check of each worker's brief did before the worker started; in memory only. */
-  private readonly startChecks = new Map<string, 'vacuous' | 'broken' | 'red'>();
-  /** What the evaluator said about each orchestrator's first `finish` (setting evaluator); in memory, and also in data/agents/<id>/evaluator.json and as a timeline line. */
-  private readonly evaluatorResults = new Map<string, EvaluatorOutcome & { at: string }>();
-  private rtkMissingLogged = false;
-  /** Setting reportBatch: worker reports held per parent while siblings still work, and one unref'd flush timer per parent; in memory only. */
+  /** Worker reports held per parent while siblings still work, and one unref'd flush timer per parent; in memory only. */
   private readonly heldReports = { batch: new ReportBatcher(), timers: new Map<string, ReturnType<typeof setTimeout>>() };
   /** Streamed deltas leave in batches per agent (one /ws frame per ~40 ms, not per delta). */
   private readonly deltas = new DeltaBatcher((agentId, deltas) => this.opts.broadcast({ type: 'transcript.deltas', agentId, deltas }));
@@ -323,7 +277,7 @@ export class AgentManager {
   /** The agents pause-all paused. An agent the user paused on its own stays paused when a pause-all ends. */
   private readonly pausedByAll = new Set<string>();
   /**
-   * The weekly cutoff (docs/autonomy-plan.md T2). Set when a rate_limit_event reports the weekly window at or above the
+   * The weekly cutoff. Set when a rate_limit_event reports the weekly window at or above the
    * `weeklyCutoff` setting: every agent is stopped, the user's starts and messages and the agents' message/spawn tools are
    * refused, and what the console or an agent sends meanwhile waits in each agent's `held` list (like a pause-all, without
    * the paused flag). Cleared when a later event reads below the cutoff or the window's reset time has passed.
@@ -339,8 +293,6 @@ export class AgentManager {
   private consoleHooks: ConsoleHooks | null = null;
   private readonly journal: Journal;
   private shuttingDown = false;
-  /** Long-polls of external agents (GET /api/console/pending) waiting for a message; woken when one is queued. */
-  private readonly externalWaiters = new Map<string, Set<() => void>>();
 
   constructor(options: ManagerOptions) {
     this.opts = options;
@@ -420,8 +372,9 @@ export class AgentManager {
     const workspace = this.store.getSetting('workspaceDir');
     const policy = this.store.getSetting('messagePolicy');
     const max = Number(this.store.getSetting('maxConcurrentAgents'));
-    // CONSOLE_WEEKLY_CUTOFF is the default for a fresh data dir (verification runs that must use the whole window); the stored setting wins.
-    const cutoff = Number(this.store.getSetting('weeklyCutoff') ?? process.env.CONSOLE_WEEKLY_CUTOFF);
+    const cutoff = Number(this.store.getSetting('weeklyCutoff'));
+    const workerModel = this.store.getSetting('workerModel');
+    const workerEffort = this.store.getSetting('workerEffort');
     return {
       notifications: this.storedNotifications(),
       messagePolicy: MESSAGE_POLICIES.find((p) => p === policy) ?? DEFAULT_MESSAGE_POLICY,
@@ -429,130 +382,14 @@ export class AgentManager {
       workspaceDir: workspace ?? path.join(this.opts.dataDir, 'workspace'),
       maxConcurrentAgents: Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_CONCURRENT,
       weeklyCutoff: Number.isFinite(cutoff) && cutoff >= WEEKLY_CUTOFF_MIN && cutoff <= WEEKLY_CUTOFF_MAX ? cutoff : WEEKLY_CUTOFF_DEFAULT,
-      teamActions: this.storedFlag('teamActions'),
-      autoRevive: this.storedFlag('autoRevive'),
-      rosterReminders: this.storedFlag('rosterReminders'),
-      orchestratorTools: ORCHESTRATOR_TOOLS.find((t) => t === this.store.getSetting('orchestratorTools')) ?? 'coordinator',
-      workerCacheTtl: WORKER_CACHE_TTLS.find((t) => t === this.store.getSetting('workerCacheTtl')) ?? '5m',
-      workerMaxTurns: this.storedMaxTurns(),
-      tokenTools: this.storedTokenTools(),
-      tokenToolsStatus: { rtk: this.opts.rtkPath ? 'ready' : 'missing' },
-      orchestratorCacheTtl: ORCHESTRATOR_CACHE_TTLS.find((t) => t === this.store.getSetting('orchestratorCacheTtl')) ?? '1h',
-      orchestratorEffort: ORCHESTRATOR_EFFORTS.find((t) => t === this.store.getSetting('orchestratorEffort')) ?? 'low',
-      orchestratorAdvisor: ORCHESTRATOR_ADVISORS.find((t) => t === this.store.getSetting('orchestratorAdvisor')) ?? 'off',
-      boardAuto: this.storedFlag('boardAuto'),
-      textFirstChecks: this.storedFlag('textFirstChecks'),
-      briefLimit: this.storedBriefLimit(),
-      briefSchema: this.storedFlag('briefSchema'),
-      gate: GATE_MODES.find((t) => t === this.store.getSetting('gate')) ?? 'report',
-      gateCommand: (this.store.getSetting('gateCommand') ?? '').trim().slice(0, GATE_COMMAND_MAX),
-      ownership: OWNERSHIP_MODES.find((t) => t === this.store.getSetting('ownership')) ?? 'block',
-      reviewWorkers: this.storedOff('reviewWorkers'),
-      testWriter: this.storedOff('testWriter'),
-      stallRule: this.storedFlag('stallRule'),
-      claimGuard: this.storedFlag('claimGuard'),
-      teamShapes: this.storedOff('teamShapes'),
-      orchestratorModel: ORCHESTRATOR_MODELS.find((t) => t === this.store.getSetting('orchestratorModel')) ?? 'claude-sonnet-5-5',
-      finishWaits: this.storedFlag('finishWaits'),
-      reviewerRuns: this.storedFlag('reviewerRuns'),
-      evaluator: EVALUATOR_MODES.find((t) => t === this.store.getSetting('evaluator')) ?? 'off',
-      advisorPrompt: this.storedOff('advisorPrompt'),
-      workerEffort: WORKER_EFFORTS.find((t) => t === this.store.getSetting('workerEffort')) ?? 'default',
-      scalingRules: this.storedOff('scalingRules'),
-      workerCap: WORKER_CAPS.find((c) => String(c) === this.store.getSetting('workerCap')) ?? 0,
-      redFirstCheck: this.storedOff('redFirstCheck'),
-      doneEvidence: this.storedOff('doneEvidence'),
-      finishNudge: this.storedFlag('finishNudge'),
-      workerWriteHint: this.storedOff('workerWriteHint'),
-      workerCheckHint: this.storedOff('workerCheckHint'),
-      briefReports: this.storedOff('briefReports'),
-      verifyOnce: this.storedOff('verifyOnce'),
-      lateRetire: this.storedOff('lateRetire'),
-      reportBatch: this.storedOff('reportBatch'),
-      briefAttach: this.storedOff('briefAttach'),
-      leanTeam: this.storedOff('leanTeam'),
-      longBashFix: this.storedOff('longBashFix'),
-      workerLeanCode: this.storedOff('workerLeanCode'),
-      repoDigest: REPO_DIGEST_MODES.find((t) => t === this.store.getSetting('repoDigest')) ?? 'off',
-      workerModel: WORKER_MODEL_MODES.find((t) => t === this.store.getSetting('workerModel')) ?? 'auto',
+      workerModel: workerModel !== undefined && findModel(workerModel) ? workerModel : DEFAULT_WORKER_MODEL,
+      workerEffort: EFFORT_LEVELS.find((e) => e === workerEffort) ?? DEFAULT_WORKER_EFFORT,
     };
-  }
-
-  /** workerMaxTurns as saved: 0 (off) or WORKER_MAX_TURNS_MIN..MAX; anything else reads as off. */
-  private storedMaxTurns(): number {
-    const n = Number(this.store.getSetting('workerMaxTurns'));
-    return Number.isInteger(n) && n >= WORKER_MAX_TURNS_MIN && n <= WORKER_MAX_TURNS_MAX ? n : 0;
-  }
-
-  /** briefLimit as saved: 0 (off) or BRIEF_LIMIT_MIN..MAX; anything else reads as off. */
-  private storedBriefLimit(): number {
-    const n = Number(this.store.getSetting('briefLimit'));
-    return Number.isInteger(n) && n >= BRIEF_LIMIT_MIN && n <= BRIEF_LIMIT_MAX ? n : 0;
-  }
-
-  /** An on/off setting that is off until the user switches it on (reviewWorkers, testWriter, teamShapes). */
-  private storedOff(key: string): boolean {
-    return this.store.getSetting(key) === 'true';
-  }
-
-  /** The saved token savers; both off when nothing valid is stored. */
-  private storedTokenTools(): TokenTools {
-    try {
-      const v = JSON.parse(this.store.getSetting('tokenTools') ?? 'null') as Partial<TokenTools> | null;
-      return { caveman: v?.caveman === true, rtk: v?.rtk === true };
-    } catch {
-      return { caveman: false, rtk: false };
-    }
-  }
-
-  /** The brief, gate and board switches (ConsoleAgents). */
-  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'workerWriteHint' | 'workerCheckHint' | 'briefReports' | 'verifyOnce' | 'lateRetire' | 'reportBatch' | 'briefAttach' | 'leanTeam' | 'repoDigest' | 'workerModel'> {
-    const s = this.getSettings();
-    return {
-      briefSchema: s.briefSchema,
-      gate: s.gate,
-      gateCommand: s.gateCommand,
-      boardAuto: s.boardAuto,
-      briefLimit: s.briefLimit,
-      reviewWorkers: s.reviewWorkers,
-      testWriter: s.testWriter,
-      stallRule: s.stallRule,
-      claimGuard: s.claimGuard,
-      teamShapes: s.teamShapes,
-      finishWaits: s.finishWaits,
-      reviewerRuns: s.reviewerRuns,
-      evaluator: s.evaluator,
-      workerCap: s.workerCap,
-      redFirstCheck: s.redFirstCheck,
-      doneEvidence: s.doneEvidence,
-      finishNudge: s.finishNudge,
-      workerWriteHint: s.workerWriteHint,
-      workerCheckHint: s.workerCheckHint,
-      briefReports: s.briefReports,
-      verifyOnce: s.verifyOnce,
-      lateRetire: s.lateRetire,
-      reportBatch: s.reportBatch,
-      briefAttach: s.briefAttach,
-      leanTeam: s.leanTeam,
-      repoDigest: s.repoDigest,
-      workerModel: s.workerModel,
-    };
-  }
-
-  /** The team switches (ConsoleAgents). */
-  teamSettings(): Pick<Settings, 'teamActions' | 'autoRevive' | 'rosterReminders'> {
-    const s = this.getSettings();
-    return { teamActions: s.teamActions, autoRevive: s.autoRevive, rosterReminders: s.rosterReminders };
   }
 
   /** ConsoleAgents: a parent's message revived its retired worker. */
   reviveAgent(id: string, by: string): AgentSummary {
     return this.revive(id, by);
-  }
-
-  /** An on/off setting that is on until the user switches it off. */
-  private storedFlag(key: 'teamActions' | 'autoRevive' | 'rosterReminders' | 'boardAuto' | 'textFirstChecks' | 'briefSchema' | 'stallRule' | 'claimGuard' | 'finishWaits' | 'reviewerRuns' | 'finishNudge'): boolean {
-    return this.store.getSetting(key) !== 'false';
   }
 
   /** The saved notification preferences; the defaults when nothing valid is stored. */
@@ -587,7 +424,7 @@ export class AgentManager {
    */
   updateSettings(patch: UpdateSettingsRequest): Settings {
     if (patch.workspaceDir !== undefined) ensureWorkspaceDir(patch.workspaceDir);
-    for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' || key === 'tokenTools' ? JSON.stringify(value) : String(value));
+    for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' ? JSON.stringify(value) : String(value));
     if (patch.permissionMode !== undefined && isBypass(patch.permissionMode)) this.consoleHooks?.onBypassEnabled();
     // A moved cutoff is measured against the last window on record at once: lowered under it, everything stops; raised above it, the cutoff lifts.
     if (patch.weeklyCutoff !== undefined) this.evaluateCutoff(null);
@@ -595,7 +432,7 @@ export class AgentManager {
     return this.getSettings();
   }
 
-  // ---- weekly cutoff (docs/autonomy-plan.md T2) ----
+  // ---- weekly cutoff ----
 
   /**
    * True while the weekly cutoff is on. Checked at every gate (a start, a message, a spawn, the usage summary): no event arrives
@@ -739,8 +576,7 @@ export class AgentManager {
   }
 
   createAgent(req: CreateAgentRequest): AgentSummary {
-    // An external agent is normally an orchestrator: it spawns workers and gets their results.
-    const role = req.role ?? (req.external ? 'orchestrator' : 'worker');
+    const role = req.role ?? 'worker';
     const defaults = ROLE_DEFAULTS[role];
     this.checkNameFree(req.name, null);
     if (req.customRole && role !== 'none') throw badRequest('customRole can only be set on agents with the role "none"');
@@ -749,9 +585,8 @@ export class AgentManager {
       name: req.name.trim(),
       role,
       customRole: role === 'none' ? (req.customRole ?? null) : null,
-      // A new orchestrator starts on the setting orchestratorModel; an explicit model always wins, existing agents are untouched.
-      model: req.model ?? (role === 'orchestrator' ? this.getSettings().orchestratorModel : defaults.model),
-      effort: req.effort ?? null, // null: the launcher resolves it (setting orchestratorEffort / workerEffort, else medium)
+      model: req.model ?? defaults.model,
+      effort: req.effort ?? null, // null: medium
       fallbackModel: req.fallbackModel ?? null,
       fastMode: req.fastMode ?? false,
       mode: req.mode ?? 'lean',
@@ -762,13 +597,10 @@ export class AgentManager {
       reportsTo: req.reportsTo ?? null,
       cwd: null,
       position: null,
-      ...(req.external ? { external: true } : {}),
     };
     if (!this.opts.sprites.includes(config.sprite)) throw badRequest(`unknown sprite "${config.sprite}"`);
     this.checkReportsTo(config.id, config.reportsTo);
-    const created = this.addAgent(config);
-    if (config.external) this.writeExternalAccess(this.mustGet(config.id));
-    return created;
+    return this.addAgent(config);
   }
 
   /** Stores a validated config, creates its runtime and tells the UI. */
@@ -813,7 +645,7 @@ export class AgentManager {
     return this.summary(rt);
   }
 
-  // ---- workers: spawned subagents that stay alive after each report (docs/subagents-spec.md, docs/workers-spec.md) ----
+  // ---- workers: spawned subagents that stay alive after each report ----
 
   /** True for an agent a parent spawned (not one the user made). */
   isSubagent(id: string): boolean {
@@ -845,14 +677,6 @@ export class AgentManager {
     return out;
   }
 
-  /** ConsoleAgents (setting redFirstCheck): records what the check of the worker's brief did before it started, for the summary and the `team` output. */
-  noteStartCheck(workerId: string, result: 'vacuous' | 'broken' | 'red'): void {
-    const rt = this.runtimes.get(workerId);
-    if (!rt) return;
-    this.startChecks.set(workerId, result);
-    this.emitAgent(rt);
-  }
-
   /** The `team` tool: one entry per worker the agent spawned (retired ones included), in the order they were made. */
   teamOf(parentId: string): TeamEntry[] {
     return [...this.runtimes.values()]
@@ -868,7 +692,6 @@ export class AgentManager {
           tokens: this.totalsOf(rt).tokensUsed,
           seconds: state === 'working' ? Math.max(0, Math.round((this.now() - (start ?? this.now())) / 1000)) : null,
           sinceReport: rt.lastReportAt === null ? null : Math.max(0, Math.round((this.now() - rt.lastReportAt) / 1000)),
-          ...(this.startChecks.has(rt.config.id) ? { startCheck: this.startChecks.get(rt.config.id) } : {}),
         };
       });
   }
@@ -924,20 +747,18 @@ export class AgentManager {
   }
 
   /**
-   * The `spawn` tool: creates a worker of `parentId` (role worker, reports to and spawned by the parent, Sonnet by default or Haiku,
-   * lean mode, the parent's working folder, an automatic sprite) and sends it `task` as its first message. The parent does not
-   * have to be an orchestrator: spawning makes it one in the UI sense without changing its configured role.
-   * Throws an ApiError with a short message when it cannot.
+   * The `spawn` tool: creates a worker of `parentId` (role worker, reports to and spawned by the parent, on the model and effort of the
+   * workerModel and workerEffort settings, lean mode, the parent's working folder, an automatic sprite) and sends it `task` as its first
+   * message. The console service only lets an orchestrator get here. Throws an ApiError with a short message when it cannot.
    */
-  spawnSubagent(parentId: string, input: { name: string; task: string; model: SpawnModel; maxTurns?: number; owns?: string[]; kind?: SpawnKind }): AgentSummary {
+  spawnSubagent(parentId: string, input: { name: string; task: string; owns?: string[] }): AgentSummary {
     const parent = this.mustGet(parentId);
     if (parent.config.spawnedBy != null) throw badRequest('subagents cannot spawn');
     if (parent.finished) throw new ApiError(409, 'finished', `${parent.config.name} has finished`);
     this.refuseIfCutOff();
     const task = input.task.trim();
     if (task === '') throw badRequest('task is required');
-    const modelId = SPAWN_MODELS[input.model];
-    if (!modelId) throw badRequest(`model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`);
+    const settings = this.getSettings();
     if (this.runningSubagents(parentId).length >= MAX_RUNNING_SUBAGENTS) {
       throw new ApiError(409, 'too_many_subagents', `${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
     }
@@ -948,8 +769,8 @@ export class AgentManager {
       name,
       role: 'worker',
       customRole: null,
-      model: modelId,
-      effort: input.model === 'haiku' ? 'low' : null, // a Haiku worker stays at low; others follow workerEffort, else medium
+      model: settings.workerModel,
+      effort: settings.workerEffort,
       fallbackModel: null,
       fastMode: false,
       mode: 'lean',
@@ -962,12 +783,7 @@ export class AgentManager {
       cwd: parent.config.cwd,
       position: null,
     };
-    if (input.maxTurns !== undefined) {
-      if (!Number.isInteger(input.maxTurns) || input.maxTurns < 1 || input.maxTurns > SPAWN_MAX_TURNS_MAX) throw badRequest(`maxTurns must be a whole number from 1 to ${SPAWN_MAX_TURNS_MAX}`);
-      this.workerTurnCaps.set(config.id, input.maxTurns);
-    }
     if (input.owns && input.owns.length > 0) this.workerOwns.set(config.id, input.owns);
-    if (input.kind === 'review' || input.kind === 'tests') this.workerKinds.set(config.id, input.kind);
     this.addAgent(config);
     this.journal.event(parentId, 'spawned', `Spawned ${name}: ${taskHeadline(task)}`, config.id);
     try {
@@ -1018,7 +834,7 @@ export class AgentManager {
     if (boss.config.role !== 'orchestrator') throw badRequest('reportsTo must be an orchestrator');
   }
 
-  /** The agent's board (the `board` tool and its `milestones` alias). Persisted and pushed to the UI. */
+  /** The agent's board (the `board` tool). Persisted and pushed to the UI. */
   setBoard(id: string, board: Board): void {
     const rt = this.mustGet(id);
     rt.board = board;
@@ -1069,7 +885,6 @@ export class AgentManager {
   private route(rt: Runtime, msg: Outgoing): { queued: boolean; agent: AgentSummary } {
     const id = rt.config.id;
     if (this.isCutOff()) return this.hold(rt, msg, 'weekly cutoff');
-    if (rt.config.external) return this.queueForExternal(rt, msg);
     if (this.isActive(rt) || this.hasFreeSlot()) {
       this.dispatch(rt, msg);
       return { queued: false, agent: this.summary(rt) };
@@ -1264,7 +1079,6 @@ export class AgentManager {
       systemPrompt: c.systemPrompt,
       // A subagent's boss is whoever spawned it, not necessarily an orchestrator; a copy is a normal agent with nobody above it.
       reportsTo: c.spawnedBy != null ? null : c.reportsTo,
-      external: c.external,
     });
     return c.cwd ? this.setCwd(copy.config.id, c.cwd).agent : copy;
   }
@@ -1285,10 +1099,9 @@ export class AgentManager {
     this.store.archiveAgent(id, nowIso);
     this.store.expirePendingForAgent(id, nowIso);
     this.runtimes.delete(id);
-    this.flushReports(id); // reports held for it (setting reportBatch): dropped, since it is gone
+    this.flushReports(id); // reports held for it: dropped, since it is gone
     this.deltas.discard(id);
     this.hourCache.delete(id);
-    this.wakeExternal(id);
     for (const item of open) {
       const after = this.store.getInboxItem(item.id);
       if (after) this.opts.broadcast({ type: 'inbox.updated', item: after });
@@ -1302,7 +1115,7 @@ export class AgentManager {
     this.opts.broadcast({ type: 'agent.removed', agentId: id });
   }
 
-  // ---- finishing (phase 4) ----
+  // ---- finishing ----
 
   isFinished(id: string): boolean {
     return this.runtimes.get(id)?.finished != null;
@@ -1372,9 +1185,7 @@ export class AgentManager {
   ): Promise<void> {
     const id = rt.config.id;
     rt.pendingFinish = null;
-    // An external agent's unfetched messages are dropped like the ones a process would never read.
-    const hadQueue =
-      this.pending.some((p) => p.agentId === id) || rt.held.length > 0 || rt.deferred.length > 0 || (rt.config.external === true && this.store.takeExternal(id, this.iso()).length > 0);
+    const hadQueue = this.pending.some((p) => p.agentId === id) || rt.held.length > 0 || rt.deferred.length > 0;
     await this.stop(id);
     if (rt.finished || !this.runtimes.has(id)) return;
     rt.paused = false;
@@ -1388,7 +1199,7 @@ export class AgentManager {
       if (after) this.opts.broadcast({ type: 'inbox.updated', item: after });
     }
 
-    const start = this.store.firstStartedAt(id) ?? (rt.config.external ? this.store.getAgent(id)?.createdAt : undefined);
+    const start = this.store.firstStartedAt(id);
     const info: FinishedInfo = {
       at: nowIso,
       durationMs: Math.max(0, this.now() - (start ? Date.parse(start) : this.now())),
@@ -1400,7 +1211,7 @@ export class AgentManager {
     this.record(rt, [{ kind: 'status', ts: nowIso, status: 'finished', ...(hadQueue ? { detail: 'messages waiting for it were dropped' } : {}) }]);
     this.journal.event(id, 'finished', report.eventText ?? (report.source === 'agent' ? `Finished: ${firstLine(report.outcome)}` : 'Marked as finished'));
     this.emitAgent(rt);
-    this.flushReports(id); // reports held for it (setting reportBatch): an inbox note each, as for a result that arrives after the finish
+    this.flushReports(id); // reports held for it: an inbox note each, as for a result that arrives after the finish
   }
 
   /** The distinct agents this one messaged or was messaged by, from the message log. */
@@ -1473,7 +1284,6 @@ export class AgentManager {
     for (const timer of this.heldReports.timers.values()) clearTimeout(timer);
     this.heldReports.timers.clear();
     for (const id of this.heldReports.batch.parents()) this.heldReports.batch.drop(id); // in memory only, like the pending queue
-    for (const id of [...this.externalWaiters.keys()]) this.wakeExternal(id);
     this.pending = [];
     for (const rt of this.runtimes.values()) {
       rt.token++;
@@ -1525,99 +1335,6 @@ export class AgentManager {
     return tokens;
   }
 
-  // ---- external agents (docs/external-agent.md) ----
-
-  isExternal(id: string): boolean {
-    return this.runtimes.get(id)?.config.external === true;
-  }
-
-  /** Throws a clear 409 when the agent is external: it has no process to start, stop, restart or hand off. `what` is the refused action. */
-  refuseIfExternal(id: string, what: string): void {
-    const rt = this.mustGet(id);
-    if (rt.config.external) {
-      throw new ApiError(409, 'external_agent', `${rt.config.name} is an external agent: it has no process, so it cannot be ${what}. It is driven over HTTP with its agent token (docs/external-agent.md)`);
-    }
-  }
-
-  private mustExternal(id: string): Runtime {
-    const rt = this.mustGet(id);
-    if (!rt.config.external) throw new ApiError(409, 'not_external', `${rt.config.name} is not an external agent`);
-    return rt;
-  }
-
-  /**
-   * The external agent's console token (the one console-mcp would get), also written to <dataDir>/agents/<id>/mcp.json as for any
-   * agent. Tokens live in memory only: after a server restart this issues a new one.
-   */
-  externalToken(id: string): string {
-    const rt = this.mustExternal(id);
-    if (!this.consoleHooks) throw new ApiError(503, 'console_unavailable', 'the console service is not attached');
-    this.writeExternalAccess(rt);
-    return this.consoleHooks.tokenFor(id);
-  }
-
-  private writeExternalAccess(rt: Runtime): void {
-    this.writeMcpConfig(rt, path.join(this.opts.dataDir, 'agents', rt.config.id), false);
-  }
-
-  /**
-   * Instead of a process's stdin: appends the text to the agent's queue (persisted), shows it in its chat like a delivered user
-   * message, and wakes a waiting long-poll. Images cannot travel over this channel: a note says how many were left out.
-   */
-  private queueForExternal(rt: Runtime, msg: Outgoing): { queued: boolean; agent: AgentSummary } {
-    const id = rt.config.id;
-    const dropped = msg.images?.length ?? 0;
-    const note = dropped > 0 ? `[console: ${dropped} attached image${dropped === 1 ? '' : 's'} could not be delivered to an external agent]` : '';
-    const text = [msg.text, note].filter((t) => t !== '').join('\n');
-    const item = this.store.enqueueExternal(id, this.iso(), text);
-    this.record(rt, [{ kind: 'user_message', ts: item.ts, text }]);
-    this.emitAgent(rt);
-    this.wakeExternal(id);
-    return { queued: false, agent: this.summary(rt) };
-  }
-
-  private wakeExternal(id: string): void {
-    const waiters = this.externalWaiters.get(id);
-    if (!waiters) return;
-    this.externalWaiters.delete(id);
-    for (const wake of waiters) wake();
-  }
-
-  /**
-   * GET /api/console/pending: the messages queued for an external agent, oldest first, marked delivered. Waits up to `waitMs`
-   * (at most MAX_EXTERNAL_WAIT_MS) for one to arrive when there is none. If `aborted()` is true when the wait ends (the caller
-   * hung up), nothing is taken, so no message is lost to a dead connection.
-   */
-  async externalPending(id: string, waitMs: number, aborted: () => boolean = () => false): Promise<ExternalQueueItem[]> {
-    const rt = this.mustExternal(id);
-    const take = () => {
-      const items = this.store.takeExternal(id, this.iso());
-      if (items.length > 0) this.emitAgent(rt);
-      return items;
-    };
-    const first = take();
-    const ms = Math.min(Math.max(0, Number.isFinite(waitMs) ? waitMs : 0), MAX_EXTERNAL_WAIT_MS);
-    if (first.length > 0 || ms === 0 || this.shuttingDown) return first;
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        this.externalWaiters.get(id)?.delete(done);
-        resolve();
-      };
-      const timer = setTimeout(done, ms);
-      const set = this.externalWaiters.get(id) ?? new Set<() => void>();
-      set.add(done);
-      this.externalWaiters.set(id, set);
-    });
-    return aborted() || !this.runtimes.has(id) ? [] : take();
-  }
-
-  /** POST /api/console/say: the external agent writes a chat message; it appears in its panel like any assistant text. */
-  externalSay(id: string, text: string): void {
-    const rt = this.mustExternal(id);
-    this.record(rt, [{ kind: 'assistant_text', ts: this.iso(), messageId: `ext-${crypto.randomUUID()}`, blockIndex: 0, text }]);
-  }
-
   // ---- internals: scheduling ----
 
   private isActive(rt: Runtime): boolean {
@@ -1652,85 +1369,36 @@ export class AgentManager {
   }
 
   private signature(rt: Runtime): string {
-    // The spawn kinds are part of the MCP config, so a change to them relaunches a top-level agent too (its prompt may not change: a custom prompt, or a plain worker).
-    const kinds = rt.config.spawnedBy == null ? this.spawnKinds() : [];
-    // The long-command hook is part of the agent's settings file (setting longBashFix): switching it relaunches the agent like the levers do.
-    const longBash = this.getSettings().longBashFix ? '|longBash' : '';
-    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt)) + (kinds.length > 0 ? `|kinds:${kinds.join(',')}` : '') + longBash;
+    return launchSignature(rt.config, this.getSettings().permissionMode, this.fullPrompt(rt), this.leversOf(rt));
   }
 
-  /** The spawn kinds switched on besides build (reviewWorkers -> review, testWriter -> tests): listed in the orchestrator's MCP server as CONSOLE_KINDS. */
-  private spawnKinds(): string[] {
-    const q = this.qualitySettings();
-    return [...(q.reviewWorkers ? ['review'] : []), ...(q.testWriter ? ['tests'] : [])];
-  }
-
-  /**
-   * The token levers that apply to this agent (docs/efficiency-plan.md, decision 6). A worker's own turn cap (from `spawn`) wins over the
-   * setting; it is kept in memory only, so after a server restart the setting applies again.
-   */
+  /** What kind of agent this is for the launch: a worker (and the files it owns), or a top-level orchestrator. */
   private leversOf(rt: Runtime): LaunchLevers {
-    const s = this.getSettings();
     const worker = rt.config.spawnedBy != null;
+    const owns = worker ? this.workerOwns.get(rt.config.id) : undefined;
     return {
       worker,
       orchestrator: !worker && rt.config.role === 'orchestrator',
-      orchestratorTools: s.orchestratorTools,
-      workerCacheTtl: s.workerCacheTtl,
-      orchestratorCacheTtl: s.orchestratorCacheTtl,
-      orchestratorEffort: s.orchestratorEffort,
-      workerEffort: s.workerEffort,
-      maxTurns: worker ? (this.workerTurnCaps.get(rt.config.id) ?? s.workerMaxTurns) : 0,
-      ...(worker && this.workerKinds.get(rt.config.id) === 'review' ? { toolProfile: 'readonly' as const } : {}),
-      ...(worker && s.ownership !== 'off' && this.workerOwns.has(rt.config.id) ? { owns: { mode: s.ownership, paths: this.workerOwns.get(rt.config.id)! } } : {}),
+      ...(owns ? { owns } : {}),
     };
   }
 
-  /** rtk.exe for the hook, or null (setting off, or not found; the miss is logged once). */
-  private rtkForHook(): string | null {
-    if (!this.getSettings().tokenTools.rtk) return null;
-    if (this.opts.rtkPath) return this.opts.rtkPath;
-    if (!this.rtkMissingLogged) {
-      this.rtkMissingLogged = true;
-      this.log('tokenTools.rtk is on but rtk.exe was not found on PATH (set RTK_PATH or install rtk): the Bash hook is skipped');
-    }
-    return null;
+  /** The page check helper the prompts name. */
+  private checkHelper(): string {
+    return this.opts.checkHelper ?? path.join(path.dirname(this.opts.readGuardHook), 'console-check.mjs');
   }
 
   /** Role prompt plus the console protocol note (only when the agent gets console tools). */
   private fullPrompt(rt: Runtime): string {
     if (rt.config.spawnedBy != null) {
-      // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its only console tool is `request`.
+      // A subagent gets the short Claude-style note (plus a prompt the user typed for it), never the protocol note: its console tools are `request` and `board`.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
-      const terse = this.getSettings().tokenTools.caveman ? this.opts.cavemanPrompt : undefined;
-      return subagentPrompt(rt.config.systemPrompt, rt.parentName, terse, this.getSettings().briefSchema, this.workerKinds.get(rt.config.id) ?? 'build', this.getSettings().reviewerRuns, this.getSettings().doneEvidence, {
-        writeHint: this.getSettings().workerWriteHint,
-        checkHint: this.getSettings().workerCheckHint,
-        briefReports: this.getSettings().briefReports,
-        leanCode: this.getSettings().workerLeanCode,
-      });
+      return subagentPrompt(rt.config.systemPrompt, rt.parentName, this.checkHelper());
     }
-    const s = this.getSettings();
-    const role = effectiveRolePrompt(rt.config, {
-      textFirstChecks: s.textFirstChecks,
-      teamShapes: s.teamShapes,
-      ownership: s.ownership !== 'off',
-      reviewWorkers: s.reviewWorkers,
-      testWriter: s.testWriter,
-      advisorPrompt: s.orchestratorAdvisor === 'opus' && s.advisorPrompt,
-      scalingRules: s.scalingRules,
-      verifyOnce: s.verifyOnce,
-      lateRetire: s.lateRetire,
-      briefAttach: s.briefAttach,
-      leanTeam: s.leanTeam,
-      checkHint: s.workerCheckHint,
-    });
-    const solo = s.orchestratorTools === 'solo' && rt.config.role === 'orchestrator' ? `
-
-${SOLO_PROMPT_LINE}` : '';
-    if (!this.opts.mcpServer) return role + solo;
+    const role = effectiveRolePrompt(rt.config, this.checkHelper());
+    if (!this.opts.mcpServer) return role;
     const boss = rt.config.reportsTo ? this.runtimes.get(rt.config.reportsTo) : undefined;
-    return composePrompt(role, boss?.config.name ?? null) + solo;
+    return composePrompt(role, boss?.config.name ?? null);
   }
 
   /**
@@ -1742,11 +1410,10 @@ ${SOLO_PROMPT_LINE}` : '';
     const spec = this.opts.mcpServer;
     if (!spec || !this.consoleHooks) return null;
     const subagent = rt.config.spawnedBy != null;
-    // The spawn kinds that are on (reviewWorkers -> review, testWriter -> tests): the MCP server lists `kind` only for these, so the
-    // orchestrator is never offered a kind the console refuses (cycle 3 block A). Read at launch, like the playbook lines.
-    const kinds = subagent ? [] : this.spawnKinds();
-    // A subagent's server (CONSOLE_SUBAGENT=1) lists only `request`, routed to its parent (docs/autonomy-plan.md T3), plus `approve`
-    // when a person answers prompts. --strict-mcp-config stays, so nothing else is picked up.
+    // A subagent's server (CONSOLE_SUBAGENT=1) lists only `request`, routed to its parent, and `board`; a top-level orchestrator's
+    // (CONSOLE_ROLE=orchestrator) adds `spawn` and `team` to the tools every top-level agent gets. Plus `approve` when a person
+    // answers prompts. --strict-mcp-config stays, so nothing else is picked up.
+    const orchestrator = !subagent && rt.config.role === 'orchestrator';
     const file = path.join(agentDir, 'mcp.json');
     const config = {
       mcpServers: {
@@ -1761,7 +1428,7 @@ ${SOLO_PROMPT_LINE}` : '';
             // The permission prompt tool is only listed (and only costs tokens) when a person must answer prompts.
             ...(withApprove ? { CONSOLE_APPROVE: '1' } : {}),
             ...(subagent ? { CONSOLE_SUBAGENT: '1' } : {}),
-            ...(kinds.length > 0 ? { CONSOLE_KINDS: kinds.join(',') } : {}),
+            ...(orchestrator ? { CONSOLE_ROLE: 'orchestrator' } : {}),
           },
         },
       },
@@ -1850,13 +1517,11 @@ ${SOLO_PROMPT_LINE}` : '';
       model: rt.config.model,
       fastMode: rt.config.fastMode,
       readGuardHook: this.opts.readGuardHook,
-      // Only agents that have the console's finish tool (no subagents, no plain control agents).
-      finishStopHook: this.opts.plainAgents || rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
-      rtkPath: this.rtkForHook(),
-      advisorModel: advisorModelFor(settings.orchestratorAdvisor, rt.config.model, rt.config.spawnedBy != null),
+      // Only agents that have the console's finish tool (no subagents).
+      finishStopHook: rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
       ownsGuardHook: this.leversOf(rt).owns ? path.join(path.dirname(this.opts.readGuardHook), 'owns-guard-hook.mjs') : null,
       // Command files go next to mcp.json, under data/agents/<id>/ (outside the shared workspace).
-      longBashHook: this.getSettings().longBashFix ? { script: path.join(path.dirname(this.opts.readGuardHook), 'long-bash-hook.mjs'), dir: path.join(agentDir, 'bash') } : null,
+      longBashHook: { script: path.join(path.dirname(this.opts.readGuardHook), 'long-bash-hook.mjs'), dir: path.join(agentDir, 'bash') },
     });
     if (agentSettings) {
       fs.mkdirSync(agentDir, { recursive: true });
@@ -1939,7 +1604,7 @@ ${SOLO_PROMPT_LINE}` : '';
     }
   }
 
-  // ---- threshold handoff (docs/autonomy-plan.md T4; the rules and texts are in agent/handoff.ts) ----
+  // ---- threshold handoff (the rules and texts are in agent/handoff.ts) ----
 
   /**
    * At a turn end: completes a handoff whose note was asked for at the previous turn end, or asks for one when the context is at or
@@ -1954,7 +1619,6 @@ ${SOLO_PROMPT_LINE}` : '';
       contextTokens: rt.contextTokens,
       handoffThreshold: rt.config.handoffThreshold,
       finished: rt.finished !== null || rt.pendingFinish !== null,
-      external: rt.config.external === true,
       paused: rt.paused,
       restarting: rt.restart !== null,
       processAccepting: rt.proc?.accepting === true,
@@ -1972,7 +1636,7 @@ ${SOLO_PROMPT_LINE}` : '';
       return true;
     }
     if (!shouldAskHandoff(check) || !rt.proc) return false;
-    const hasConsoleTools = !this.opts.plainAgents && this.opts.mcpServer !== undefined && rt.config.spawnedBy == null;
+    const hasConsoleTools = this.opts.mcpServer !== undefined && rt.config.spawnedBy == null;
     rt.handoff = { phase: 'asked', askedAt: this.iso(), context: rt.contextTokens };
     rt.turnTail = null; // the turn that just ended is not announced: the ask is what reaches the agent next
     try {
@@ -2039,7 +1703,7 @@ ${SOLO_PROMPT_LINE}` : '';
   private announceIdle(rt: Runtime): void {
     const text = rt.turnTail;
     rt.turnTail = null;
-    if (!text || this.opts.plainAgents || rt.finished || rt.pendingFinish || rt.paused) return;
+    if (!text || rt.finished || rt.pendingFinish || rt.paused) return;
     if (rt.deferred.length > 0 || rt.held.length > 0 || this.pending.some((p) => p.agentId === rt.config.id)) return; // something else is about to reach the agent
     try {
       this.consoleHooks?.onAgentIdle?.(rt.config.id, text);
@@ -2175,9 +1839,7 @@ ${SOLO_PROMPT_LINE}` : '';
   private onSubagentTurnEnded(rt: Runtime, turn: TurnSummary): void {
     const id = rt.config.id;
     const name = rt.config.name;
-    // --max-turns ended the turn: the CLI reports it as an error result, but the worker did work and the parent should get it as a report with a note.
-    const atLimit = endedAtTurnLimit(turn.subtype, turn.terminalReason);
-    if (turn.isError && !atLimit) {
+    if (turn.isError) {
       this.markReported(rt);
       const reason = firstLine(turn.resultText) || 'the turn failed';
       this.journal.event(id, 'error', `Failed: ${reason}`);
@@ -2191,40 +1853,30 @@ ${SOLO_PROMPT_LINE}` : '';
       return;
     }
     const text = turn.resultText.trim() || (this.lastAssistantText(id) ?? '').trim();
-    // The console may check the report first (settings briefSchema, gate): bounce it back to the worker once, or add to what the parent reads.
+    // The console checks the report first: it bounces it back to the worker once, or adds to what the parent reads.
     let review: ReturnType<NonNullable<ConsoleHooks['reviewWorkerReport']>> = null;
     try {
       if (rt.config.spawnedBy) review = this.consoleHooks?.reviewWorkerReport?.(id, rt.config.spawnedBy, text) ?? null;
     } catch (err) {
       this.log(`[${name}] report review failed: ${errText(err)}`);
     }
-    if (review === null) {
-      this.deliverReport(rt, text, text, atLimit);
-      return;
-    }
-    // The worker still owes its report while the review runs, so its parent cannot finish meanwhile.
-    const settle = (r: { bounce: string } | { text: string } | null): void => {
-      if (this.runtimes.get(id) !== rt || rt.finished || rt.state === 'stopped' || rt.state === 'error') return;
-      if (r && 'bounce' in r) {
-        try {
-          this.sendMessage(id, r.bounce, { automated: true });
-          return;
-        } catch (err) {
-          this.log(`[${name}] could not bounce its report: ${errText(err)}`);
-        }
+    if (review && 'bounce' in review) {
+      try {
+        this.sendMessage(id, review.bounce, { automated: true });
+        return;
+      } catch (err) {
+        this.log(`[${name}] could not bounce its report: ${errText(err)}`);
       }
-      this.deliverReport(rt, text, r && 'text' in r ? r.text : text, atLimit);
-    };
-    if (review instanceof Promise) {
-      review.then(settle, (err: unknown) => {
-        this.log(`[${name}] report review failed: ${errText(err)}`);
-        settle(null);
-      });
-    } else settle(review);
+    }
+    this.deliverReport(rt, text, review && 'text' in review ? review.text : text);
   }
 
-  /** Delivers a worker's report: counts it, tells the parent (`shown` is what the parent reads, `text` what the worker wrote). */
-  private deliverReport(rt: Runtime, text: string, shown: string, atLimit: boolean): void {
+  /**
+   * Delivers a worker's report: counts it, tells the parent (`shown` is what the parent reads, `text` what the worker wrote). Reports are
+   * batched: while a sibling still owes the parent a result, the report is held (at most REPORT_HOLD_MS), so the parent wakes once for
+   * the batch; the roster goes on the batch's message (flushReports).
+   */
+  private deliverReport(rt: Runtime, text: string, shown: string): void {
     const id = rt.config.id;
     const name = rt.config.name;
     this.markReported(rt);
@@ -2233,50 +1885,32 @@ ${SOLO_PROMPT_LINE}` : '';
     rt.lastReportAt = this.now();
     this.store.setReports(id, rt.reports);
     const status = this.status(rt);
-    let message = formatResultMessage(name, shown, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports }, atLimit);
+    const message = formatResultMessage(name, shown, { tokens: status.tokensUsedTotal, context: status.contextTokens, turns: rt.reports });
     const parentId = rt.config.spawnedBy;
-    if (parentId && this.getSettings().reportBatch) {
-      // Setting reportBatch: the roster goes on the batch's message (flushReports), not on each report.
-      const now = this.now();
-      const report: HeldReport = { childId: id, childName: name, message, logText: text, failed: false, heldAt: now };
-      // Siblings that still owe the parent a result (given a task or follow-up, not reported yet, able to answer). Unlike
-      // runningSubagents/teamOf, a sibling whose process is still closing the turn it just reported in does not count.
-      const othersWorking = [...this.runtimes.values()].filter(
-        (o) => o !== rt && o.config.spawnedBy === parentId && o.finished === null && o.state !== 'stopped' && o.state !== 'error' && o.awaitingResult,
-      ).length;
-      const parentLive = this.runtimes.get(parentId)?.finished === null;
-      const { batch, timers } = this.heldReports;
-      this.emitAgent(rt); // `reported` / `reports` changed
-      if (shouldHold({ enabled: parentLive, failed: false, othersWorking, oldestHeldAt: batch.oldest(parentId), now })) {
-        batch.hold(parentId, report);
-        if (!timers.has(parentId)) {
-          const timer = setTimeout(() => {
-            timers.delete(parentId);
-            this.flushReports(parentId);
-          }, REPORT_HOLD_MS);
-          timer.unref();
-          timers.set(parentId, timer);
-        }
-        return;
+    this.emitAgent(rt); // `reported` / `reports` changed
+    if (!parentId) return;
+    const now = this.now();
+    const report: HeldReport = { childId: id, childName: name, message, logText: text, failed: false, heldAt: now };
+    // Siblings that still owe the parent a result (given a task or follow-up, not reported yet, able to answer). Unlike
+    // runningSubagents/teamOf, a sibling whose process is still closing the turn it just reported in does not count.
+    const othersWorking = [...this.runtimes.values()].filter(
+      (o) => o !== rt && o.config.spawnedBy === parentId && o.finished === null && o.state !== 'stopped' && o.state !== 'error' && o.awaitingResult,
+    ).length;
+    const parentLive = this.runtimes.get(parentId)?.finished === null;
+    const { batch, timers } = this.heldReports;
+    if (shouldHold({ enabled: parentLive, failed: false, othersWorking, oldestHeldAt: batch.oldest(parentId), now })) {
+      batch.hold(parentId, report);
+      if (!timers.has(parentId)) {
+        const timer = setTimeout(() => {
+          timers.delete(parentId);
+          this.flushReports(parentId);
+        }, REPORT_HOLD_MS);
+        timer.unref();
+        timers.set(parentId, timer);
       }
-      this.flushReports(parentId, report);
       return;
     }
-    if (parentId && this.getSettings().rosterReminders) {
-      // The reporting worker's process may not have gone idle yet: it has just reported, so the roster says so.
-      const roster = formatRoster(this.teamOf(parentId).map((e) => (e.name === name ? { ...e, state: 'reported' as const, seconds: null, sinceReport: 0 } : e)));
-      if (roster !== '') message += `
-${roster}`;
-    }
-    const delivered = this.reportToParent(rt, message, text, false);
-    this.emitAgent(rt); // `reported` / `reports` changed
-    if (delivered && rt.config.spawnedBy) {
-      try {
-        this.consoleHooks?.onWorkerResult?.(id, rt.config.spawnedBy, text);
-      } catch (err) {
-        this.log(`[${name}] report hook failed: ${errText(err)}`);
-      }
-    }
+    this.flushReports(parentId, report);
   }
 
   /** A worker that will never produce the result it owes (crashed, stopped, deleted before it finished): the parent is told, once. */
@@ -2307,7 +1941,7 @@ ${roster}`;
   private reportToParent(child: Runtime, message: string, logText: string, failed: boolean): boolean {
     const parentId = child.config.spawnedBy;
     if (failed && parentId && this.heldReports.batch.held(parentId).length > 0) {
-      // Setting reportBatch: a failure notice is never held; the reports held for the parent go in the same message, before it.
+      // A failure notice is never held; the reports held for the parent go in the same message, before it.
       return this.flushReports(parentId, { childId: child.config.id, childName: child.config.name, message, logText, failed: true, heldAt: this.now() });
     }
     const parent = parentId ? this.runtimes.get(parentId) : undefined;
@@ -2338,7 +1972,7 @@ ${roster}`;
   }
 
   /**
-   * Setting reportBatch: delivers the reports held for the parent, then `extra`, as ONE message (the roster line once, at the end),
+   * Delivers the reports held for the parent, then `extra`, as ONE message (the roster line once, at the end),
    * with the journal lines once per report and the console hook once per result, in arrival order, after the send. A finished
    * parent gets nothing (one inbox note per report, as in reportToParent); a deleted one: dropped. Clears the parent's hold timer.
    * True when the parent got the message.
@@ -2370,7 +2004,7 @@ ${roster}`;
     }
     const results = all.filter((r) => !r.failed);
     let roster = '';
-    if (results.length > 0 && this.getSettings().rosterReminders) {
+    if (results.length > 0) {
       // A worker in the batch may not have gone idle yet: it has reported, so the roster says so.
       const reported = new Set(results.map((r) => r.childName));
       roster = formatRoster(
@@ -2398,7 +2032,7 @@ ${roster}`;
     return true;
   }
 
-  /** Setting reportBatch: flushes every parent whose oldest held report has waited REPORT_HOLD_MS (what the hold timers do; for tests with a fake clock). */
+  /** Flushes every parent whose oldest held report has waited REPORT_HOLD_MS (what the hold timers do; for tests with a fake clock). */
   flushDueReports(now: number): void {
     for (const parentId of this.heldReports.batch.parents()) {
       const oldest = this.heldReports.batch.oldest(parentId);
@@ -2451,7 +2085,6 @@ ${roster}`;
       // A worker that has delivered a result and is idle again (nothing owed, no turn running).
       reported: worker && rt.reports > 0 && !rt.awaitingResult && !this.isActive(rt) && rt.state !== 'error',
       reports: worker ? rt.reports : 0,
-      ...(this.startChecks.has(rt.config.id) ? { startCheck: this.startChecks.get(rt.config.id) } : {}),
     };
   }
 
@@ -2473,7 +2106,7 @@ ${roster}`;
       tokensThisGen: rt.session?.tokensUsed ?? 0,
       costUsd: totals.costUsd,
       fastMode: rt.fastMode,
-      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length + rt.held.length + (rt.config.external ? this.store.countExternal(rt.config.id) : 0),
+      queued: this.pending.filter((p) => p.agentId === rt.config.id).length + rt.deferred.length + rt.held.length,
       paused: rt.paused,
       board: rt.board,
       error: rt.error,
@@ -2499,30 +2132,9 @@ ${roster}`;
   }
 
   /**
-   * ConsoleAgents (setting reviewerRuns): writes server/hooks/console-check.mjs into the agent's work folder, with the console repo's root filled in
-   * so the helper can find Playwright there. Idempotent: an identical copy is left alone, an older copy of ours (first line carries the marker) is
-   * overwritten, any other file of that name is not touched (returns false).
-   */
-  installCheckHelper(id: string): boolean {
-    const dir = this.workingDir(id);
-    const src = path.join(path.dirname(this.opts.readGuardHook), CHECK_HELPER_NAME);
-    const repoRoot = path.resolve(path.dirname(this.opts.readGuardHook), '..', '..');
-    const text = fs.readFileSync(src, 'utf8').replace('const REPO_ROOT = null;', `const REPO_ROOT = ${JSON.stringify(repoRoot)};`);
-    const dest = path.join(dir, CHECK_HELPER_NAME);
-    if (fs.existsSync(dest)) {
-      const current = fs.readFileSync(dest, 'utf8');
-      if (current === text) return true;
-      if (current.split(/\r?\n/, 1)[0]?.trim() !== CHECK_HELPER_MARKER) return false;
-    }
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(dest, text);
-    return true;
-  }
-
-  /**
-   * ConsoleAgents (setting briefAttach): the text of the agent's most recent message from the user. The transcript stores no `automated` flag, so
-   * a console or agent line is told apart by its text: those all start with '[' ("[console]", "[result from", "[request from", "[message from").
-   * Null when there is none.
+   * ConsoleAgents: the text of the agent's most recent message from the user (appended to every brief). The transcript stores no
+   * `automated` flag, so a console or agent line is told apart by its text: those all start with '[' ("[console]", "[result from",
+   * "[request from", "[message from"). Null when there is none.
    */
   lastUserRequest(id: string): string | null {
     let before = this.store.lastSeq(id) + 1;
@@ -2536,56 +2148,6 @@ ${roster}`;
       before = page[0]!.seq;
     }
     return null;
-  }
-
-  /** The user's original request: the agent's first user message that is not a console or worker message. Empty when there is none. */
-  private originalRequest(id: string): string {
-    for (const item of this.store.listTranscript(id, 0, 200)) {
-      if (item.kind === 'user_message' && item.text.trim() !== '' && !/^\s*\[(console|result from)/i.test(item.text)) return item.text;
-    }
-    return '';
-  }
-
-  /** What the evaluator (setting evaluator) said about this agent's first `finish`, or undefined. */
-  evaluatorResult(id: string): (EvaluatorOutcome & { at: string }) | undefined {
-    return this.evaluatorResults.get(id);
-  }
-
-  /**
-   * ConsoleAgents (setting evaluator = 'firstFinish'): runs the one-shot evaluator process in the agent's work folder and records the verdict:
-   * in memory (evaluatorResult), in data/agents/<id>/evaluator.json, in the server log and as a timeline line "Evaluator: fail, 2 misses, $0.042, 41s".
-   * Never rejects.
-   */
-  async runEvaluator(id: string, input: { outcome: string; decisions: string[]; board: Board | null; gateOutput: string | null }): Promise<EvaluatorOutcome | null> {
-    try {
-      const cwd = this.workingDir(id);
-      const prompt = buildEvaluatorPrompt({ request: this.originalRequest(id), board: input.board, decisions: input.decisions, outcome: input.outcome, files: listWorkFiles(cwd), gateOutput: input.gateOutput });
-      const exe = this.opts.evaluatorExe ?? process.env.CONSOLE_EVALUATOR_EXE;
-      const outcome = await runEvaluator(
-        prompt,
-        exe
-          ? { exe, exePrefixArgs: this.opts.evaluatorExePrefixArgs, cwd, timeoutMs: this.opts.evaluatorTimeoutMs }
-          : { exe: this.opts.claudeExe, exePrefixArgs: this.opts.exePrefixArgs, cwd, timeoutMs: this.opts.evaluatorTimeoutMs },
-        this.now,
-      );
-      const record = { ...outcome, at: this.iso() };
-      this.evaluatorResults.set(id, record);
-      const name = this.runtimes.get(id)?.config.name ?? id;
-      const line = `Evaluator: ${outcome.verdict}, ${outcome.misses.length} miss${outcome.misses.length === 1 ? '' : 'es'}, $${outcome.costUsd.toFixed(3)}, ${Math.round(outcome.durationMs / 1000)}s${outcome.status === 'ok' ? '' : ` (${outcome.status})`}`;
-      this.log(`[${name}] ${line}${outcome.misses.length > 0 ? `: ${outcome.misses.map((m) => m.requirement).join('; ')}` : ''}`);
-      this.journal.event(id, 'request', line);
-      try {
-        const dir = path.join(this.opts.dataDir, 'agents', id);
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, 'evaluator.json'), JSON.stringify(record, null, 2));
-      } catch (err) {
-        this.log(`could not write evaluator.json: ${errText(err)}`);
-      }
-      return outcome;
-    } catch (err) {
-      this.log(`evaluator failed for ${id}: ${errText(err)}`);
-      return null;
-    }
   }
 
   /** The folder the agent works in: its own working folder, else the shared workspace. Throws 404 for an unknown agent. */

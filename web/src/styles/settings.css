@@ -417,6 +417,26 @@ label.gs-label,
 .tl-text .tl-link:hover {
   text-decoration-color: var(--text);
 }
+/* team Activity feed (inbox column): the agent in front of the line, and the whole row opens its panel */
+.tl-who {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-right: var(--sp-3);
+  vertical-align: bottom;
+}
+.tl-who b {
+  font-weight: 500;
+  color: var(--text);
+}
+.tl-ev.go {
+  cursor: pointer;
+}
+.tl-ev.go:hover .tl-who b {
+  text-decoration: underline;
+  text-decoration-color: var(--border-hi);
+  text-underline-offset: 2px;
+}
 .tl-t {
   font: var(--fs-xs) var(--mono);
   color: var(--muted);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { boardCounts, type Board } from '@console/shared';
-import { applyBoard, applyMilestones, boardFromMilestones, boardProgress, closeOpenItems, openItems, positionOf, type BoardResult } from './board.js';
+import { applyBoard, boardFromMilestones, boardProgress, closeOpenItems, openItems, positionOf, type BoardResult } from './board.js';
 
 const ok = (r: BoardResult): Board => {
   if (!r.ok) throw new Error(r.error);
@@ -129,7 +129,6 @@ describe('board: the owner rule (a worker may only update what it owns)', () => 
     for (const input of [{ add: ['x'] }, { drop: 'b1' }, { order: ['b1'] }, { update: { id: 'b1', status: 'done' }, add: ['x'] }]) {
       expect(applyBoard(b, input, scout)).toMatchObject({ ok: false, error: expect.stringContaining('workers may only update the items they own') });
     }
-    expect(applyMilestones(b, { set: ['a', 'b', 'c'] }, scout)).toMatchObject({ ok: false, error: expect.stringContaining('workers may only update') });
   });
 
   it('the owner of the board itself is never limited', () => {
@@ -163,101 +162,6 @@ describe('board: progress line and finish', () => {
     expect(positionOf(board, board.items[3]!)).toBe(4);
     expect(positionOf(board, board.items[4]!)).toBe(0);
     expect(closeOpenItems(null)).toEqual({ board: { items: [], next: 1 }, closed: [] });
-  });
-});
-
-describe('the milestones alias on the board', () => {
-  it('set replaces the board with 3-7 todo items, trims labels and makes the first one doing', () => {
-    const b = ok(applyMilestones(null, { set: [' plan ', 'build', 'test'] }));
-    expect(b).toEqual({ items: [{ id: 'b1', title: 'plan', status: 'doing' }, { id: 'b2', title: 'build', status: 'todo' }, { id: 'b3', title: 'test', status: 'todo' }], next: 4 });
-    const again = ok(applyMilestones(ok(applyMilestones(b, { completed: 2 })), { set: ['x', 'y', 'z'] }));
-    expect(statuses(again)).toEqual(['b1:doing', 'b2:todo', 'b3:todo']);
-    expect(again.items.map((i) => i.title)).toEqual(['x', 'y', 'z']);
-  });
-
-  it('requires 3 to 7 non-empty labels', () => {
-    expect(applyMilestones(null, { set: ['a', 'b'] })).toEqual({ ok: false, error: 'set needs 3-7 items (got 2)' });
-    expect(applyMilestones(null, { set: Array(8).fill('x') })).toMatchObject({ ok: false });
-    expect(applyMilestones(null, { set: ['a', '', 'c'] })).toMatchObject({ ok: false });
-    expect(applyMilestones(null, { set: 'abc' })).toMatchObject({ ok: false });
-  });
-
-  it('completed is a count: the first n are done and the next open item is doing; repeating changes nothing, a lower count goes back', () => {
-    let b = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
-    b = ok(applyMilestones(b, { completed: 1 }));
-    expect(statuses(b)).toEqual(['b1:done', 'b2:doing', 'b3:todo', 'b4:todo']);
-    expect(ok(applyMilestones(b, { completed: 1 }))).toEqual(b);
-    b = ok(applyMilestones(b, { completed: 3 }));
-    expect(statuses(b)).toEqual(['b1:done', 'b2:done', 'b3:done', 'b4:doing']);
-    expect(statuses(ok(applyMilestones(b, { completed: 4 })))).toEqual(['b1:done', 'b2:done', 'b3:done', 'b4:done']);
-    expect(statuses(ok(applyMilestones(b, { completed: 0 })))).toEqual(['b1:doing', 'b2:todo', 'b3:todo', 'b4:todo']);
-  });
-
-  it('completed counts only active items and leaves a later blocked item blocked', () => {
-    let b = ok(applyBoard(null, { add: ['a', 'b', 'c', 'd'] }));
-    b = ok(applyBoard(b, { drop: 'b2', update: { id: 'b4', status: 'blocked', note: 'n' } }));
-    b = ok(applyMilestones(b, { completed: 1 }));
-    expect(statuses(b)).toEqual(['b1:done', 'b2:dropped', 'b3:doing', 'b4:blocked']);
-    expect(applyMilestones(b, { completed: 4 })).toEqual({
-      ok: false,
-      error: 'completed must be a whole number from 0 to 3 (how many of your 3 milestones are finished, counting from the first)',
-    });
-  });
-
-  it('a count sent as digits in text is accepted; other text, fractions, negatives and out of range are errors that change nothing', () => {
-    const b = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    expect(statuses(ok(applyMilestones(b, { completed: '2' })))).toEqual(['b1:done', 'b2:done', 'b3:doing']);
-    expect(statuses(ok(applyMilestones(b, { completed: ' 1 ' })))).toEqual(['b1:done', 'b2:doing', 'b3:todo']);
-    for (const completed of ['two', '"1"', '9', 4, -1, 1.5, true]) expect(applyMilestones(b, { completed })).toMatchObject({ ok: false });
-    expect(applyMilestones(b, { current: 1.5 })).toMatchObject({ ok: false });
-    expect(applyMilestones(null, { completed: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('set first') });
-    expect(applyMilestones({ items: [], next: 1 }, { completed: 0 })).toMatchObject({ ok: false, error: expect.stringContaining('set first') });
-    expect(applyMilestones(b, {})).toEqual({ ok: false, error: 'give set, completed or done' });
-  });
-
-  it('done: [i, ...] marks those items in any order, additively, and keeps the first open item doing', () => {
-    let b = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
-    b = ok(applyMilestones(b, { done: [2] }));
-    expect(statuses(b)).toEqual(['b1:doing', 'b2:todo', 'b3:done', 'b4:todo']);
-    expect(boardProgress(b)).toBe('1/4, open: a; b; d');
-    b = ok(applyMilestones(b, { done: [0, 3, 3] }));
-    expect(statuses(b)).toEqual(['b1:done', 'b2:doing', 'b3:done', 'b4:done']);
-    expect(ok(applyMilestones(b, { done: [] }))).toEqual(b);
-    b = ok(applyMilestones(b, { done: [1] }));
-    expect(statuses(b)).toEqual(['b1:done', 'b2:done', 'b3:done', 'b4:done']);
-    expect(boardProgress(b)).toBe('4/4, all done');
-  });
-
-  it('done moves the marker past a doing item it finishes, and combines with completed (completed first)', () => {
-    const b = ok(applyMilestones(null, { set: ['a', 'b', 'c', 'd'] }));
-    expect(statuses(ok(applyMilestones(b, { done: [0] })))).toEqual(['b1:done', 'b2:doing', 'b3:todo', 'b4:todo']);
-    expect(statuses(ok(applyMilestones(b, { completed: 1, done: [3] })))).toEqual(['b1:done', 'b2:doing', 'b3:todo', 'b4:done']);
-  });
-
-  it('done is validated: a bare number, a non-index and an out-of-range index are errors', () => {
-    const b = ok(applyMilestones(null, { set: ['a', 'b', 'c'] }));
-    expect(applyMilestones(b, { done: 1 })).toMatchObject({ ok: false, error: expect.stringContaining('done must be a list of 0-based indexes') });
-    expect(applyMilestones(b, { done: [3] })).toEqual({ ok: false, error: 'done must be indexes from 0 to 2 (indexes start at 0; got 3)' });
-    expect(applyMilestones(b, { done: [-1] })).toMatchObject({ ok: false });
-    expect(applyMilestones(b, { done: [0.5] })).toMatchObject({ ok: false });
-    expect(applyMilestones(b, { done: ['1'] })).toMatchObject({ ok: false, error: expect.stringContaining('got "1"') });
-    expect(applyMilestones(null, { done: [0] })).toMatchObject({ ok: false, error: expect.stringContaining('set first') });
-  });
-
-  it('current (not in the tool schema) still moves the marker; set + completed work in one call', () => {
-    expect(statuses(ok(applyMilestones(null, { set: ['a', 'b', 'c'], completed: 1 })))).toEqual(['b1:done', 'b2:doing', 'b3:todo']);
-    expect(statuses(ok(applyMilestones(null, { set: ['a', 'b', 'c'], completed: 1, current: 2 })))).toEqual(['b1:done', 'b2:todo', 'b3:doing']);
-  });
-
-  it('keeps owners and notes that the board tool set, and reports what it newly finished', () => {
-    let b = ok(applyBoard(null, { add: [{ title: 'a', owner: 'scout', note: 'n' }, 'b', 'c'] }, { agents: ['scout'] }));
-    const res = applyMilestones(b, { completed: 2 });
-    b = ok(res);
-    expect(b.items[0]).toEqual({ id: 'b1', title: 'a', status: 'done', owner: 'scout', note: 'n' });
-    expect(res.ok && res.changed.done.map((i) => i.id)).toEqual(['b1', 'b2']);
-    const fresh = applyMilestones(b, { set: ['x', 'y', 'z'] });
-    expect(fresh.ok && fresh.changed.added.map((i) => i.id)).toEqual(['b1', 'b2', 'b3']);
-    expect(fresh.ok && fresh.changed.done).toEqual([]);
   });
 });
 

@@ -44,7 +44,7 @@ describe('pure helpers', () => {
   });
 
   it('the console server own tools are recognised by their full MCP name only', () => {
-    for (const t of ['request', 'finish', 'message', 'milestones', 'spawn', 'handoff_note', 'approve']) expect(isConsoleTool(`mcp__console__${t}`)).toBe(true);
+    for (const t of ['request', 'finish', 'message', 'board', 'spawn', 'handoff_note', 'approve']) expect(isConsoleTool(`mcp__console__${t}`)).toBe(true);
     for (const t of ['Bash', 'Write', 'request', 'mcp__other__request', 'mcp__consoles__request', 'mcp__console', 'xmcp__console__request']) expect(isConsoleTool(t)).toBe(false);
   });
 

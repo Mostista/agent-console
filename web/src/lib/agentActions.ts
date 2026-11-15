@@ -194,18 +194,20 @@ export async function finishAgents(ids: readonly string[], force: boolean): Prom
   if (done > 0) useShelf.getState().reveal();
 }
 
-/** Back on the graph, same conversation. */
-export async function reviveAgent(id: string): Promise<void> {
+/** Back on the graph, same conversation. True when the agent was revived; a failure shows a toast and gives false. */
+export async function reviveAgent(id: string): Promise<boolean> {
   const shelf = useShelf.getState();
-  if (id in shelf.busy) return;
+  if (id in shelf.busy) return false;
   const name = nameOf(id);
   shelf.setBusy(id, true);
   try {
     const res = await shelfApi.revive(id);
     store().handleMessage({ type: 'agent.updated', agent: res.agent });
     shelf.closeReport();
+    return true;
   } catch (e) {
     store().showToast(`Could not revive ${name}: ${errText(e)}`);
+    return false;
   } finally {
     shelf.setBusy(id, false);
   }

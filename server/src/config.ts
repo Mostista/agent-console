@@ -15,12 +15,12 @@ export const config = {
   webPort: Number(process.env.CONSOLE_WEB_PORT) || WEB_PORT,
   version: '0.0.0',
   dataDir: process.env.CONSOLE_DATA_DIR ?? path.join(repoRoot, 'data'),
-  /** Read-guard hook script, referenced by every lean/ultra agent's settings file. */
+  /** Read-guard hook script, referenced by every lean agent's settings file. */
   readGuardHook: path.join(repoRoot, 'server', 'hooks', 'read-guard-hook.mjs'),
   /** PostToolUse hook that ends an agent's turn right after an accepted `finish` (no closing-line API call). */
   finishStopHook: path.join(repoRoot, 'server', 'hooks', 'finish-stop-hook.mjs'),
-  /** Caveman terse-style text appended to worker prompts when tokenTools.caveman is on. */
-  cavemanPrompt: path.join(repoRoot, 'server', 'prompts', 'caveman.md'),
+  /** The headless page check the prompts tell agents to run, by absolute path (it finds Playwright in this repo). */
+  checkHelper: path.join(repoRoot, 'server', 'hooks', 'console-check.mjs'),
   spritesFile: path.join(repoRoot, 'assets', 'sprites.json'),
 } as const;
 

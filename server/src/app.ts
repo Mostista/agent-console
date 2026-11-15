@@ -5,8 +5,6 @@ import type {
   HealthResponse,
   PauseAllResponse,
   ResolveInboxResponse,
-  CreateAgentResponse,
-  ExternalTokenResponse,
   ResumeResponse,
   SendMessageResponse,
   ServerMessage,
@@ -121,17 +119,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // ---- agents ----
   app.get('/api/agents', async () => manager.listAgents());
-  app.post('/api/agents', async (req, reply) => {
-    const created: CreateAgentResponse = manager.createAgent(parseCreateAgent(req.body, sprites));
-    // An external agent has no process to read its token from a config file: the operator gets it here (and from GET .../token).
-    if (created.config.external) created.token = manager.externalToken(created.config.id);
-    return reply.status(201).send(created);
-  });
-  // The secret is checked here because the onRequest hook only guards changes (this GET hands out a credential).
-  app.get<{ Params: { id: string } }>('/api/agents/:id/token', async (req): Promise<ExternalTokenResponse> => {
-    if (!auth.secretOk(req.headers[USER_SECRET_HEADER])) throw new ApiError(401, 'bad_secret', 'missing or wrong console secret');
-    return { agentId: req.params.id, token: manager.externalToken(req.params.id) };
-  });
+  app.post('/api/agents', async (req, reply) => reply.status(201).send(manager.createAgent(parseCreateAgent(req.body, sprites))));
   // Registered before the :id routes. Stops every working, starting or queued agent.
   app.post('/api/agents/pause-all', async (): Promise<PauseAllResponse> => manager.pauseAll());
   // Ends a pause-all without sending a message: messages agents sent meanwhile are delivered.
@@ -147,10 +135,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     consoleSvc.noteUserMessage(req.params.id);
     return reply.status(202).send(result);
   });
-  app.post<{ Params: { id: string } }>('/api/agents/:id/stop', async (req) => {
-    manager.refuseIfExternal(req.params.id, 'stopped');
-    return manager.stop(req.params.id);
-  });
+  app.post<{ Params: { id: string } }>('/api/agents/:id/stop', async (req) => manager.stop(req.params.id));
   app.get<{ Params: { id: string } }>('/api/agents/:id/transcript', async (req): Promise<TranscriptResponse> => {
     const { after, before, limit } = parseTranscriptQuery(req.query);
     return manager.transcript(req.params.id, after, limit, before);
@@ -187,19 +172,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const body = (req: { body: unknown }): Record<string, unknown> => (typeof req.body === 'object' && req.body !== null ? (req.body as Record<string, unknown>) : {});
 
     tools.post('/api/console/board', async (req) => ({ text: consoleSvc.board(who(req), body(req)) }));
-    tools.post('/api/console/milestones', async (req) => ({ text: consoleSvc.milestones(who(req), body(req)) }));
     tools.post('/api/console/request', async (req) => ({ text: consoleSvc.request(who(req), body(req)) }));
     tools.post('/api/console/message', async (req) => ({ text: consoleSvc.message(who(req), body(req)) }));
-    // spawn answers with a promise when a check or an outline runs first (settings redFirstCheck, repoDigest): without the await the reply was `{ text: {} }`
-    tools.post('/api/console/spawn', async (req) => ({ text: await consoleSvc.spawn(who(req), body(req)) }));
+    tools.post('/api/console/spawn', async (req) => ({ text: consoleSvc.spawn(who(req), body(req)) }));
+    // team answers with a promise when it retires workers: without the await the reply would be `{ text: {} }`.
     tools.post('/api/console/team', async (req) => ({ text: await consoleSvc.team(who(req), body(req)) }));
     tools.post('/api/console/finish', async (req) => ({ text: await consoleSvc.finish(who(req), body(req)) }));
-    tools.get<{ Querystring: { waitMs?: string } }>('/api/console/pending', async (req, reply) => {
-      let gone = false;
-      reply.raw.once('close', () => (gone = true)); // the caller hung up: its messages stay queued
-      return consoleSvc.pending(who(req), Number(req.query.waitMs) || 0, () => gone);
-    });
-    tools.post('/api/console/say', async (req) => ({ text: consoleSvc.say(who(req), body(req)) }));
     tools.post('/api/console/handoff-note', async (req) => ({ text: consoleSvc.handoffNote(who(req), body(req).text) }));
     tools.post('/api/console/approve', async (req) => consoleSvc.approveStart(who(req), body(req)));
     tools.get<{ Params: { id: string }; Querystring: { waitMs?: string } }>('/api/console/approve/:id', async (req) => {

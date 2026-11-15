@@ -119,24 +119,16 @@ export interface NotificationSettings {
   when: 'away' | 'always';
 }
 
+/** A question nobody sees and a failure nobody hears about leave a team waiting: both notify unless the user switches them off. */
 export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   waiting: { enabled: true, sound: true },
   finished: { enabled: true, sound: false },
-  anyRequest: { enabled: false, sound: false },
-  errors: { enabled: false, sound: false },
+  anyRequest: { enabled: true, sound: false },
+  errors: { enabled: true, sound: false },
   milestones: { enabled: false, sound: false, every: 5, scope: 'team' },
   when: 'away',
 };
 
-/** Subagents (docs/subagents-spec.md). The `spawn` tool's model choice, mapped server-side to explicit ids. */
-/** Workers are Haiku or Sonnet only (the user's rule); the orchestrator itself can be any model. */
-export type SpawnModel = 'haiku' | 'sonnet';
-export const SPAWN_MODELS: Record<SpawnModel, string> = {
-  haiku: 'claude-haiku-5-5',
-  sonnet: 'claude-sonnet-5-5',
-};
-/** The model a worker gets when `spawn` names none (docs/workers-spec.md). Its effort is medium (Haiku: low). */
-export const DEFAULT_SPAWN_MODEL: SpawnModel = 'sonnet';
 /** Most subagents one parent may have running at once. */
 export const MAX_RUNNING_SUBAGENTS = 6;
 /** Prefix of the message that carries a subagent's result to its parent: `[result from <name>]\n<text>`. */

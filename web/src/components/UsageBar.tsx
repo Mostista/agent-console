@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiRequestError } from '../lib/api';
+import { teamPauseAction } from '../lib/agentView';
+import { api, ApiRequestError } from '../lib/api';
 import { weekCell } from '../lib/cutoff';
 import { formatFiveHour, formatTokens, pauseResultText } from '../lib/format';
 import { useStore } from '../state/store';
 import { CUTOFF_HINT, CutoffSlider } from './CutoffSlider';
 import { Icon } from './Icon';
 
-type PauseState = { kind: 'idle' } | { kind: 'pausing' } | { kind: 'done'; text: string } | { kind: 'failed'; text: string };
+type PauseState = { kind: 'idle' } | { kind: 'pausing' } | { kind: 'resuming' } | { kind: 'done'; text: string } | { kind: 'failed'; text: string };
 
 const RESULT_MS = 4000;
 
@@ -59,6 +60,7 @@ export function UsageBar() {
   const usage = useStore((s) => s.usage);
   const weeklyCutoff = useStore((s) => s.settings?.weeklyCutoff);
   const pauseAll = useStore((s) => s.pauseAll);
+  const action = useStore((s) => teamPauseAction(Object.values(s.agents)));
   const [pause, setPause] = useState<PauseState>({ kind: 'idle' });
   const [popOpen, setPopOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -73,7 +75,7 @@ export function UsageBar() {
   const five = usage?.windows.fiveHour ?? null;
 
   const onPause = async () => {
-    if (pause.kind === 'pausing') return;
+    if (pause.kind === 'pausing' || pause.kind === 'resuming') return;
     if (timer.current) clearTimeout(timer.current);
     setPause({ kind: 'pausing' });
     let next: PauseState;
@@ -87,7 +89,24 @@ export function UsageBar() {
     timer.current = setTimeout(() => setPause({ kind: 'idle' }), RESULT_MS);
   };
 
+  // Agent states follow over the websocket; the button turns back into "Pause all" once none is paused.
+  const onResume = async () => {
+    if (pause.kind === 'pausing' || pause.kind === 'resuming') return;
+    if (timer.current) clearTimeout(timer.current);
+    setPause({ kind: 'resuming' });
+    let next: PauseState;
+    try {
+      await api.resume();
+      next = { kind: 'done', text: 'Resumed' };
+    } catch (e) {
+      next = { kind: 'failed', text: `Could not resume: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    setPause(next);
+    timer.current = setTimeout(() => setPause({ kind: 'idle' }), RESULT_MS);
+  };
+
   const pausing = pause.kind === 'pausing';
+  const busy = pausing || pause.kind === 'resuming';
   const over = week.over ? ' over' : '';
   return (
     <footer className="usage">
@@ -115,10 +134,17 @@ export function UsageBar() {
       <span className={`pause-result${pause.kind === 'failed' ? ' bad' : ''}`} role="status" aria-live="polite">
         {pause.kind === 'done' || pause.kind === 'failed' ? pause.text : ''}
       </span>
-      <button type="button" className="btn" disabled={pausing} aria-busy={pausing} title="Stop every working or queued agent" onClick={() => void onPause()}>
-        {pausing ? <i className="spin" aria-hidden="true" /> : <Icon name="pause" />}
-        {pausing ? 'Pausing…' : 'Pause all'}
-      </button>
+      {action === 'resume' ? (
+        <button type="button" className="btn" disabled={busy} aria-busy={pause.kind === 'resuming'} title="Deliver the held messages and let every paused agent work again" onClick={() => void onResume()}>
+          {pause.kind === 'resuming' ? <i className="spin" aria-hidden="true" /> : <Icon name="play" />}
+          {pause.kind === 'resuming' ? 'Resuming…' : 'Resume all'}
+        </button>
+      ) : (
+        <button type="button" className="btn" disabled={busy} aria-busy={pausing} title="Stop every working or queued agent" onClick={() => void onPause()}>
+          {pausing ? <i className="spin" aria-hidden="true" /> : <Icon name="pause" />}
+          {pausing ? 'Pausing…' : 'Pause all'}
+        </button>
+      )}
       <button
         type="button"
         className={`icon-btn${popOpen ? ' open' : ''}`}

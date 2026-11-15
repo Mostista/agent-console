@@ -1,5 +1,0 @@
-{"label":"sonnet-lean6","model":"claude-sonnet-5-5","tools":"Read,Write,Edit,Bash,Glob,Grep","custom_system_prompt":false,"n_tools":6,"first_request":5862,"text":"OK"}
-{"label":"sonnet-notools-shortsp","model":"claude-sonnet-5-5","tools":"-","custom_system_prompt":true,"n_tools":0,"first_request":507,"text":"OK"}
-{"label":"sonnet-readonly3","model":"claude-sonnet-5-5","tools":"Read,Glob,Grep","custom_system_prompt":false,"n_tools":3,"first_request":4100,"text":"OK"}
-{"label":"probe1","model":"claude-haiku-5-5","tools":"Read","custom_system_prompt":false,"n_tools":1,"first_request":5919,"text":"OK"}
-{"label":"probe2","model":"claude-haiku-5-5","tools":"Read","custom_system_prompt":false,"n_tools":1,"first_request":5919,"text":"OK"}
