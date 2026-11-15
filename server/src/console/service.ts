@@ -161,7 +161,7 @@ const TEAM_SETTINGS_ON: TeamSettings = { teamActions: true, autoRevive: true, ro
 
 /** The settings of briefs, reports, gates and the board that this service reads (all off by default). */
 export type QualitySettings = Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit'> &
-  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'workerWriteHint' | 'workerCheckHint' | 'briefReports' | 'verifyOnce' | 'lateRetire' | 'reportBatch' | 'briefAttach' | 'leanTeam' | 'repoDigest'>>;
+  Partial<Pick<Settings, 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'workerWriteHint' | 'workerCheckHint' | 'briefReports' | 'verifyOnce' | 'lateRetire' | 'reportBatch' | 'briefAttach' | 'leanTeam' | 'repoDigest' | 'workerModel'>>;
 const QUALITY_OFF: QualitySettings = { briefSchema: false, gate: 'off', gateCommand: '', boardAuto: false, briefLimit: 0 };
 
 /** Setting redFirstCheck: the most time the brief's check may take before the worker starts. */
@@ -173,6 +173,8 @@ interface SpawnContext {
   task: string;
   fields: { brief: BriefFields; items: string[]; kind: SpawnKind };
   model: SpawnModel;
+  /** Setting workerModel changed the model the orchestrator asked for: the reply says so. */
+  modelForced: boolean;
   turns: number | undefined;
   ownCheck: string | null;
   reviewCheck: string | null;
@@ -752,6 +754,10 @@ export class ConsoleService {
     if (!task) return 'error: task is required';
     const model = input.model === undefined || input.model === null || input.model === '' ? DEFAULT_SPAWN_MODEL : input.model;
     if (typeof model !== 'string' || !Object.prototype.hasOwnProperty.call(SPAWN_MODELS, model)) return `error: model must be one of ${Object.keys(SPAWN_MODELS).join(', ')}`;
+    // Setting workerModel: 'sonnet' or 'haiku' replaces the orchestrator's choice for build and tests workers (reviewers keep it).
+    const forced = quality.workerModel === 'sonnet' || quality.workerModel === 'haiku' ? quality.workerModel : null;
+    const workerModel: SpawnModel = forced !== null && fields.kind !== 'review' ? forced : (model as SpawnModel);
+    const modelForced = workerModel !== model && model === input.model;
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
     const turns = input.maxTurns;
     if (turns !== undefined && turns !== null && (typeof turns !== 'number' || !Number.isInteger(turns) || turns < 1 || turns > SPAWN_MAX_TURNS_MAX)) {
@@ -761,7 +767,7 @@ export class ConsoleService {
     if (cutOff) return cutOff;
     const capped = this.capRefusal(agentId, quality);
     if (capped) return capped;
-    const ctx: SpawnContext = { input, task, fields, model: model as SpawnModel, turns: typeof turns === 'number' ? turns : undefined, ownCheck, reviewCheck, reviewerRuns, quality };
+    const ctx: SpawnContext = { input, task, fields, model: workerModel, modelForced, turns: typeof turns === 'number' ? turns : undefined, ownCheck, reviewCheck, reviewerRuns, quality };
     // Settings redFirstCheck and repoDigest need a command run before the worker starts, so the reply waits for it (at most 60 s); otherwise the spawn is synchronous.
     const redFirst = quality.redFirstCheck === true && ownCheck !== null;
     const digest = quality.repoDigest === 'outline';
@@ -812,7 +818,7 @@ export class ConsoleService {
         }
         checkNote = startCheckNote(sub.config.name, ctx.ownCheck, startRes) ?? '';
       }
-      const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
+      const planNote = (ctx.modelForced ? ` (model: ${ctx.model}, set in Settings)` : '') + (this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '');
       const roster = this.rosterLine(agentId);
       const notes = [this.assignNote(agentId, sub.config.name, fields.items, quality), briefLimitNote(ctx.task.length, quality.briefLimit), checkNote].filter((n) => n !== '');
       return `Started ${sub.config.name}. Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${notes.map((n) => `\n${n}`).join('')}${roster === '' ? '' : `\n${roster}`}`;

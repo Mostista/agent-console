@@ -117,9 +117,92 @@ patching an ad-hoc script with sed), where the baseline wrote one Python Playwri
 pip-installed on 10 November). The orchestrator was never told about the check helper, and the helper could not click, type or
 resize, which that check needs. Being fixed: the helper gets `--script` and `--viewport`, and both roles are told.
 
-### Round 2 (running): `verifyOnce` alone, `leanTeam` alone, all levers with Haiku workers
+### Round 2: single levers and Haiku (n=4; base is Round 1's `20261111-161457`; `-163400` verifyOnce, `-163404` leanTeam, `-163407` all levers with Haiku workers)
 
-PENDING
+| arm | mean USD | mean tokens | check steps | note |
+|---|---|---|---|---|
+| base | $0.309 | 266k | 616 of 616 | |
+| `verifyOnce` alone | $0.330 (+7%) | 318k (+19%) | 616 of 616 | orchestrator re-check calls 2.6 against 2.6: the sentence changes nothing |
+| `leanTeam` alone | $0.311 (+1%) | 277k (+4%) | 594 of 616 | workers 2.67 to 2.42; one `multi-8-team` run shipped a broken list app |
+| all levers + Haiku workers | $0.083 (-73%) | 432k (+62%) | 616 of 616 | re-check calls 2.6 to 2.2 |
+
+The lost steps in the `leanTeam` arm are a real defect, not a check artefact: the list app named a variable `history`, which is
+`window.history` in a page script, so every add threw `history.push is not a function` (22 of 90 steps of that run). The worker
+reported it verified and the orchestrator's final check did not open that app. One run in twelve; the baseline had none in this
+round. `leanTeam` stays off; the miss is the first real one this cycle and the reason the finish check must not be cut blindly.
+
+### Round 3: the candidate set (n=5 side by side; `20261111-165727` base, `-165730` longBashFix alone, `-165733` v2)
+
+v2 = `longBashFix`, `workerCheckHint`, `briefReports`, `reportBatch`, `lateRetire`, `briefAttach`, workers at low effort
+(`evals/arms/c5-v2.json`). Left out against Round 1: `workerWriteHint` (the hook replaces it), `verifyOnce`, `leanTeam`.
+Every check step passed in all 45 runs.
+
+| scenario | base | longBashFix alone | v2 |
+|---|---|---|---|
+| multi-8-team | $0.425, 299k tokens | $0.266 (-37%), 201k (-33%) | $0.244 (-42%), 189k (-37%) |
+| multi-4-team | $0.253, 205k | $0.213 (-16%), 166k (-19%) | $0.165 (-35%), 140k (-32%) |
+| fixit-live | $0.227, 310k | $0.242 (+7%), 300k (-3%) | $0.162 (-28%), 174k (-44%) |
+| mean of the three | $0.301, 271k | $0.241 (-20%), 223k (-18%) | $0.191 (-37%), 168k (-38%) |
+
+USD ranges of v2 and base do not overlap on `multi-4-team` and `multi-8-team`; they overlap on `fixit-live`.
+
+Direct effects of v2, mean of the three scenarios:
+
+| metric | base | v2 |
+|---|---|---|
+| worker output tokens | 15.6k | 8.1k (-48%) |
+| worker USD | $0.232 | $0.136 (-42%) |
+| orchestrator USD | $0.069 | $0.055 (-21%) |
+| orchestrator turns | 3.2 | 2.0 |
+| orchestrator turns started by a report | 2.2 | 1.0 |
+| report length per worker | 1,784 chars | 1,091 (-39%) |
+| brief length per spawn | 983 chars | 577 (-41%) |
+| worker calls looking for a browser | 1.5 | 0 |
+| workers per run | 2.67 | 2.93 (+10%) |
+| orchestrator read/run calls after the first report | 1.6 | 1.9 (+17%) |
+| failed worker calls per run | 1.8 | 1.1 |
+
+`longBashFix` alone removes the truncated commands (failed calls 1.8 to 0.2 a run) and is worth 20% by itself on the build
+scenarios; it does nothing for `fixit-live`, which has no long commands.
+
+What is still wrong in v2 (read with `python evals/tools/failed_calls.py <folder>`):
+
+1. **The page check helper's `--script` times out.** Of the 16 failed worker calls in the 15 runs, 7 end in `script timed out
+   after 30s` (6 of the 9 in the build runs) and 2 more in `Cannot find module` for the script path: the worker's script waits
+   on a selector that is not there, Playwright waits its default 30 s, the helper kills the script and names no selector. The
+   worker then guesses and retries. The files were written (the write and the check are one command), so nothing is
+   rewritten, but it is 30 s of wall time and one or two extra calls each time.
+2. **Workers patch files with throwaway scripts instead of Edit** (`fixit-live`, 6 failed calls in 5 runs): `python3 - <<'E'`
+   with an exact-match replace that asserts, or a Node script; `python3` is not on the PATH, and the match fails on a regex
+   literal that contains a line break. `workerWriteHint` covered this and is not in v2.
+3. **The orchestrator still re-checks** (1.9 calls after the first report, up from 1.6) and **spawns more workers** (2.93
+   against 2.67). Neither prompt sentence built so far (`verifyOnce`, `leanTeam`) moved its number without a cost.
+4. The metric "failed heredoc writes" in `anatomy.py` now over-counts: it counts a write-and-check command that failed on the
+   check. Read `failed_calls.py` beside it.
+
+## 4. Decisions so far (defaults not flipped yet)
+
+| setting | verdict | why |
+|---|---|---|
+| `longBashFix` | flip on after the confirmation round | -20% alone at n=5, removes a measured failure, no prompt text |
+| `briefReports`, `reportBatch`, `lateRetire`, `briefAttach` | flip on after the confirmation round | each moved its own metric by 37 to 55% in two rounds, all steps passed |
+| `workerCheckHint` | flip on after the helper fix | browser hunting to 0; the `--script` time-out must be fixed first |
+| `workerEffort=low` | flip on after the blind review | -21% alone (first arms), apps 20% smaller; the check scripts cannot see code quality |
+| `workerWriteHint` | off | the hook does the same with no prompt text; revisit only for the Edit part (item 2 above) |
+| `verifyOnce` | off | no effect on re-check calls in two rounds |
+| `leanTeam` | off | no saving, and the one real defect of the cycle shipped in this arm |
+| `workerModel=haiku` | stays a user choice | -63 to -73% at list price with 1.6 to 1.9 times the tokens; plan-usage effect unknown |
+| `workerLeanCode` | not measured | built 2026-11-11, arm `evals/arms/c5-lean-code.json` |
+
+Before any flip: a confirmation round of v2 against base on scenarios the levers were not tuned on (`kanban`, `fixit`, `bugfix`,
+`team`, `revisit`, `contract`, `chain`), n=5, and the blind review below.
+
+## 5. Quality: what the check scripts do not see
+
+Every number above rests on Playwright check scripts (15 to 90 steps a run) that use the app as a user would. They do not judge
+code quality, layout, or behaviour outside the script. Planned and not done: a blind review, where an Opus judge gets the same
+app built by base and by v2 as an unlabelled pair (files and a screenshot) and scores correctness beyond the script,
+code quality and look. No default that makes workers write less (`workerEffort=low`, `workerLeanCode`, Haiku) flips before it.
 
 ## What a dollar means here
 

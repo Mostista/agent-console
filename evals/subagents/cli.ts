@@ -7,6 +7,7 @@
  * Output: evals/.runs/<timestamp>/results.json, summary.md, ws-events.jsonl, server.log and, per run,
  * <scenario>/<orch>-<n>/{run.json, outcome.json, app.png, transcripts/*.json, work/}.
  */
+import { ensureRunPackageJson } from './files.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -108,6 +109,9 @@ async function main(): Promise<void> {
       runRoot = path.join(REPO_ROOT, 'evals', '.runs', `${stamp(startedAt)}-${n}`);
     }
   }
+  // npm treats the nearest folder with a package.json or a node_modules as the project: without this file an agent's `npm i x` in the
+  // scratch folder lands in evals/ (twice a stray evals/package.json broke the evals typecheck).
+  ensureRunPackageJson(runRoot);
   const log = (m: string): void => console.log(`[eval ${new Date().toLocaleTimeString('en-GB')}] ${m}`);
 
   let variantLabel: string | null = null;

@@ -18,6 +18,7 @@ import {
   WORKER_EFFORTS,
   WORKER_CAPS,
   REPO_DIGEST_MODES,
+  WORKER_MODEL_MODES,
   ORCHESTRATOR_EFFORTS,
   ORCHESTRATOR_TOOLS,
   OWNERSHIP_MODES,
@@ -471,7 +472,9 @@ export class AgentManager {
       briefAttach: this.storedOff('briefAttach'),
       leanTeam: this.storedOff('leanTeam'),
       longBashFix: this.storedOff('longBashFix'),
+      workerLeanCode: this.storedOff('workerLeanCode'),
       repoDigest: REPO_DIGEST_MODES.find((t) => t === this.store.getSetting('repoDigest')) ?? 'off',
+      workerModel: WORKER_MODEL_MODES.find((t) => t === this.store.getSetting('workerModel')) ?? 'auto',
     };
   }
 
@@ -503,7 +506,7 @@ export class AgentManager {
   }
 
   /** The brief, gate and board switches (ConsoleAgents). */
-  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'workerWriteHint' | 'workerCheckHint' | 'briefReports' | 'verifyOnce' | 'lateRetire' | 'reportBatch' | 'briefAttach' | 'leanTeam' | 'repoDigest'> {
+  qualitySettings(): Pick<Settings, 'briefSchema' | 'gate' | 'gateCommand' | 'boardAuto' | 'briefLimit' | 'reviewWorkers' | 'testWriter' | 'stallRule' | 'claimGuard' | 'teamShapes' | 'finishWaits' | 'reviewerRuns' | 'evaluator' | 'workerCap' | 'redFirstCheck' | 'doneEvidence' | 'finishNudge' | 'workerWriteHint' | 'workerCheckHint' | 'briefReports' | 'verifyOnce' | 'lateRetire' | 'reportBatch' | 'briefAttach' | 'leanTeam' | 'repoDigest' | 'workerModel'> {
     const s = this.getSettings();
     return {
       briefSchema: s.briefSchema,
@@ -532,6 +535,7 @@ export class AgentManager {
       briefAttach: s.briefAttach,
       leanTeam: s.leanTeam,
       repoDigest: s.repoDigest,
+      workerModel: s.workerModel,
     };
   }
 
@@ -1703,6 +1707,7 @@ export class AgentManager {
         writeHint: this.getSettings().workerWriteHint,
         checkHint: this.getSettings().workerCheckHint,
         briefReports: this.getSettings().briefReports,
+        leanCode: this.getSettings().workerLeanCode,
       });
     }
     const s = this.getSettings();

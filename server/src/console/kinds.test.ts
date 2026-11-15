@@ -258,7 +258,8 @@ describe('reviewerRuns: spawn', () => {
     d.svc.spawn(d.boss, { name: 'rev', task: 'look', kind: 'review' });
     await until(() => resultOf(d.rt, d.boss, 'rev') !== undefined);
     expect(resultOf(d.rt, d.boss, 'rev')).toBe('[result from rev]\necho: look');
-  });
+    // five runtimes and six fake CLI processes: over the default 5 s when the whole suite runs in parallel
+  }, 20_000);
 
   it('with the setting off the brief has no derived check and the note has no helper line', async () => {
     const { rt, svc, boss } = setup({ reviewWorkers: true, reviewerRuns: false, gate: 'report+finish', gateCommand: 'node gate.mjs' });

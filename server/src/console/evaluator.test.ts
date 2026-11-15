@@ -239,7 +239,9 @@ describe('evaluator = firstFinish', () => {
     (rt.manager as unknown as { opts: { evaluatorTimeoutMs: number } }).opts.evaluatorTimeoutMs = 400;
     expect(await svc.finish(boss, { outcome: 'Done.' })).toMatch(OK);
     expect(rt.manager.evaluatorResult(boss)).toMatchObject({ verdict: 'unknown', status: 'timeout' });
-  });
+    // The finish now returns only after the hung evaluator has exited (so cleanup can delete the folder it ran in): setup, the 400 ms
+    // timeout and a taskkill, about 1 s when idle but several seconds on a loaded machine, hence a budget above the 5 s default.
+  }, 30_000);
 
   it('a finish refused by another guard does not count as the first finish', async () => {
     const { rt, svc, boss } = await setup('firstFinish', 'EVAL_FAIL build a thing');

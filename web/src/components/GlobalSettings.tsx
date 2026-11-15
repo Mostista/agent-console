@@ -16,6 +16,7 @@ import {
   type OwnershipMode,
   type PermissionMode,
   type RepoDigestMode,
+  type WorkerModelMode,
   type WorkerCap,
   type WorkerCacheTtl,
   type WorkerEffort,
@@ -400,6 +401,11 @@ const REPO_DIGEST_OPTIONS: ReadonlyArray<{ value: RepoDigestMode; label: string 
   { value: 'off', label: 'Off' },
   { value: 'outline', label: 'Outline' },
 ];
+const WORKER_MODEL_OPTIONS: ReadonlyArray<{ value: WorkerModelMode; label: string }> = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' },
+];
 
 /** 0 stays 0 (off); 1-299 round up to the minimum; above the maximum clamps. */
 export function clampBriefLimit(n: number): number {
@@ -641,6 +647,9 @@ function TeamCostSection() {
   const loading = settings === null;
   return (
     <Section title="Team cost">
+      <Row label="Worker model" hint="Auto lets the orchestrator choose. Haiku workers cost far less per token and use more tokens." stack>
+        <Segmented full label="Worker model" value={settings?.workerModel ?? 'auto'} options={WORKER_MODEL_OPTIONS} onChange={(value) => void updateSettings({ workerModel: value })} />
+      </Row>
       <Row label="Workers write with Write" hint="Workers are told to create files with the Write tool, not through a Bash heredoc.">
         <Toggle checked={settings?.workerWriteHint ?? false} label="Workers write with Write" disabled={loading} onChange={(next) => void updateSettings({ workerWriteHint: next })} />
       </Row>
@@ -667,6 +676,9 @@ function TeamCostSection() {
       </Row>
       <Row label="Long Bash commands" hint="A command too long for Git Bash on Windows is moved into a file and run from there, instead of failing and being sent again.">
         <Toggle checked={settings?.longBashFix ?? false} label="Long Bash commands" disabled={loading} onChange={(next) => void updateSettings({ longBashFix: next })} />
+      </Row>
+      <Row label="Workers write lean code" hint="Workers are told to write the smallest code that meets the brief, with no extras.">
+        <Toggle checked={settings?.workerLeanCode ?? false} label="Workers write lean code" disabled={loading} onChange={(next) => void updateSettings({ workerLeanCode: next })} />
       </Row>
     </Section>
   );

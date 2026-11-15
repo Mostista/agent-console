@@ -105,6 +105,9 @@ export const WORKER_CAPS: readonly WorkerCap[] = [0, 1, 2, 3, 6];
 /** Cycle 4: 'outline' puts a one-screen outline of a seeded work folder into the worker's brief. */
 export type RepoDigestMode = 'off' | 'outline';
 export const REPO_DIGEST_MODES: readonly RepoDigestMode[] = ['off', 'outline'];
+/** Cycle 5: the model of build and test workers. 'auto' lets the orchestrator's `spawn` choose (default Sonnet). */
+export type WorkerModelMode = 'auto' | 'sonnet' | 'haiku';
+export const WORKER_MODEL_MODES: readonly WorkerModelMode[] = ['auto', 'sonnet', 'haiku'];
 /** briefLimit: 0 is off, otherwise MIN..MAX characters of `spawn.task`. */
 export const BRIEF_LIMIT_MIN = 300;
 export const BRIEF_LIMIT_MAX = 4000;
@@ -227,8 +230,12 @@ export interface Settings {
   leanTeam: boolean;
   /** A Bash command too long for Git Bash on Windows (its runtime cuts a quoted argument at 8,186 characters, so the command fails and is sent again) is moved into a file by a PreToolUse hook and sourced from there. Off by default (cycle 5). */
   longBashFix: boolean;
+  /** Workers are told to write the smallest code that meets the brief (worker-built apps were 1.1 to 1.9 times the size of the same app built by one agent). Off by default (cycle 5). */
+  workerLeanCode: boolean;
   /** 'outline': a seeded work folder gets a one-screen outline in the worker's brief. Default 'off'. */
   repoDigest: RepoDigestMode;
+  /** 'sonnet' or 'haiku' forces that model for every build and tests worker, whatever the orchestrator passed to `spawn`; review workers keep the orchestrator's choice. 'auto' (default) lets the orchestrator choose. Cycle 5. */
+  workerModel: WorkerModelMode;
   /** Read-only: whether rtk.exe was found at startup. Not accepted by PATCH. */
   tokenToolsStatus?: { rtk: 'ready' | 'missing' };
   /** Desktop notification preferences (phase 4). Missing: DEFAULT_NOTIFICATIONS. */

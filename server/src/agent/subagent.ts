@@ -62,9 +62,15 @@ export interface WorkerPromptOptions {
   writeHint?: boolean;
   checkHint?: boolean;
   briefReports?: boolean;
+  /** Setting workerLeanCode. */
+  leanCode?: boolean;
 }
 
 /** Setting workerWriteHint (build workers): files go through Write/Edit, never a Bash heredoc (12 of 23 cycle-4 workers lost a long heredoc and wrote the file again). */
+/** Setting workerLeanCode: worker-built apps were 1.1 to 1.9 times the size of the same app built by one agent (docs/evals/cycle5.md). */
+export const LEAN_CODE_HINT =
+  'Write the smallest code that meets the brief: no features, options, comments or styling beyond what it asks for. ';
+
 export const WRITE_HINT =
   'Create and change files with the Write and Edit tools, one file per call; never write a file through a Bash heredoc, echo or cat, because a long command fails and the file has to be written again. ';
 
@@ -94,6 +100,7 @@ export function subagentPrompt(
       : kind === 'tests'
         ? testWriterNote(boss)
         : `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
+          (options.leanCode ? LEAN_CODE_HINT : '') +
           (options.writeHint ? WRITE_HINT : '') +
           (options.checkHint ? CHECK_HINT : '') +
           (typedReport ? (options.briefReports ? BRIEF_REPORT_ASK : TYPED_REPORT_ASK) + (doneEvidence ? EVIDENCE_ASK : '') : 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ') +

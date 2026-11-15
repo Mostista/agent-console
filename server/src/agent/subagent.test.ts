@@ -9,6 +9,7 @@ import {
   CHECK_HINT,
   EVIDENCE_ASK,
   TYPED_REPORT_ASK,
+  LEAN_CODE_HINT,
   WRITE_HINT,
   claimedNotOnDisk,
   missingEvidence,
@@ -119,6 +120,8 @@ describe('worker prompt switches (settings workerWriteHint, workerCheckHint, bri
     expect(typed({ writeHint: true })).toBe(HEAD + WRITE_HINT + TYPED_REPORT_ASK + TAIL);
     expect(typed({ checkHint: true })).toBe(HEAD + CHECK_HINT + TYPED_REPORT_ASK + TAIL);
     expect(typed({ briefReports: true })).toBe(HEAD + BRIEF_REPORT_ASK + TAIL);
+    expect(typed({ leanCode: true })).toBe(HEAD + LEAN_CODE_HINT + TYPED_REPORT_ASK + TAIL);
+    expect(typed({ leanCode: true, writeHint: true })).toBe(HEAD + LEAN_CODE_HINT + WRITE_HINT + TYPED_REPORT_ASK + TAIL);
     const free = 'Then reply with a report: what you did, how you verified it, what is left or uncertain. ';
     expect(subagentPrompt('', 'boss', null, false, 'build', false, false, { writeHint: true })).toBe(HEAD + WRITE_HINT + free + TAIL);
   });
