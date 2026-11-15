@@ -25,6 +25,7 @@ const REPO_ROOT = null;
 const SETTLE_MS = 2000;
 const SCRIPT_LIMIT_MS = 30_000;
 const SCRIPT_SETTLE_MS = 300;
+const STEP_TIMEOUT_MS = 3000;
 const USAGE = 'usage: node console-check.mjs <file.html> [--viewport <W>x<H>] [--script <steps.mjs>]';
 
 /** The command line: { file, viewport, script } or { error }. Options take `--name value` or `--name=value`. */
@@ -165,6 +166,8 @@ async function withPlaywright(found, url, viewport, scriptFile) {
     const title = await page.title();
     let script;
     if (scriptFile) {
+      // A wrong selector fails after 3 s with Playwright's message (it names the selector) instead of waiting out the 30 s limit.
+      page.setDefaultTimeout(STEP_TIMEOUT_MS);
       script = await runScript(scriptFile, page, url, viewport);
       await page.waitForTimeout(SCRIPT_SETTLE_MS).catch(() => undefined); // late errors from the last step
     }
