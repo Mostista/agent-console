@@ -18,7 +18,9 @@
     "build": "npm run build --workspaces --if-present",
     "start": "npm run build && npm run start -w server",
     "typecheck": "npm run build -w shared && npm run typecheck --workspaces --if-present",
-    "test": "npm run build -w shared && npm run test --workspaces --if-present"
+    "test": "npm run build -w shared && npm run test --workspaces --if-present",
+    "check:live": "npm run build -w shared && npm run build -w console-mcp && npm run check:live -w server",
+    "setup": "npx playwright-core install chromium-headless-shell"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
