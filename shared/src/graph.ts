@@ -130,8 +130,6 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   when: 'away',
 };
 
-/** Most subagents one parent may have running at once. */
-export const MAX_RUNNING_SUBAGENTS = 6;
 /** Prefix of the message that carries a subagent's result to its parent: `[result from <name>]\n<text>`. */
 export const RESULT_PREFIX = '[result from ';
 /** Longest result text delivered to the parent; longer results are cut with a note. */

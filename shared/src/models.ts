@@ -75,10 +75,6 @@ export function findModel(id: string): ModelInfo | undefined {
   return MODELS.find((m) => m.id === id);
 }
 
-export function modelLabel(id: string): string {
-  return findModel(id)?.label ?? id;
-}
-
 export function supportsFastMode(id: string): boolean {
   return findModel(id)?.supportsFastMode ?? false;
 }

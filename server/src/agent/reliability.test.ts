@@ -140,7 +140,7 @@ describe('C7: an agent the user creates under an orchestrator is its worker in e
     const mine = rt.manager.createAgent({ name: 'designer', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' }).config.id;
     rt.console.spawn(boss, { owns: [], name: 'x', task: 'x' }); // told about designer
     expect(rt.console.spawn(boss, { owns: [], name: 'helper', task: 'hello' })).toMatch(/^Started helper\./);
-    await until(() => rt.manager.getAgent(byName(rt, 'helper')).reported === true);
+    await until(() => rt.manager.getAgent(byName(rt, 'helper')).reported === true && results(rt, boss).length === 1 && settled(rt, boss)); // the boss read the report
     expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/ok: you are finished/);
     await until(() => rt.manager.getAgent(byName(rt, 'helper')).finished != null);
     expect(rt.manager.getAgent(mine).finished ?? null).toBeNull();
@@ -192,7 +192,7 @@ describe('C8: a worker that asked its parent a question still owes its result', 
     expect(rt.store.getAgent(w)!.askedParent).toBe(false);
     await until(() => results(rt, boss).length === 1);
     expect(results(rt, boss)[0]).toMatch(/^\[result from w\]\necho: blue/);
-    await until(() => rt.manager.teamOf(boss)[0]!.state === 'reported');
+    await until(() => rt.manager.teamOf(boss)[0]!.state === 'reported' && settled(rt, boss)); // the boss read the report
     expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
   });
 });
@@ -282,6 +282,213 @@ describe('the stale-question nudge', () => {
     expect(nudges(second)).toHaveLength(1);
     expect(second.store.getInboxItem(item)!.status).toBe('pending');
   }, 20_000);
+});
+
+/** The agent is not in a turn and nothing waits for it (no unread message: `finish` is not refused for one). */
+const settled = (rt: TestRuntime, id: string) => ['waiting', 'idle'].includes(status(rt, id).state) && rt.manager.queuedFor(id) === 0;
+const sleep = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+
+function team(clock?: { now: number }) {
+  process.env.LOG_LEVEL = 'silent';
+  const rt = makeRuntime(clock ? { now: () => clock.now } : {});
+  runtimes.push(rt);
+  const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+  return { rt, boss };
+}
+
+describe('A1: only a worker that owes a result holds finish up', () => {
+  it('a worker that reported and is then talking to the user (a turn that never ends) does not block finish, and finish retires it', async () => {
+    const { rt, boss } = team();
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'hello' });
+    const w = byName(rt, 'w');
+    await until(() => results(rt, boss).length === 1 && rt.manager.getAgent(w).reported === true && settled(rt, boss));
+    rt.manager.sendMessage(w, 'hang', { origin: 'user' });
+    await until(() => status(rt, w).state === 'working');
+    expect(rt.manager.getAgent(w).owes).toBe(false);
+    expect(rt.manager.runningSubagents(boss)).toEqual([]);
+    expect(rt.manager.teamOf(boss)[0]!.state).toBe('reported');
+    await until(() => settled(rt, boss));
+    expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    await until(() => rt.manager.getAgent(w).finished != null && rt.manager.getAgent(boss).finished != null);
+    expect(rt.manager.inspect(w).pid).toBeUndefined(); // its turn with the user was stopped
+    expect(rt.manager.getAgent(w).finished!.report.outcome).toBe('echo: hello');
+  });
+
+  it('a worker that reported and was then paused does not block finish', async () => {
+    const { rt, boss } = team();
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'hello' });
+    const w = byName(rt, 'w');
+    await until(() => results(rt, boss).length === 1 && rt.manager.getAgent(w).reported === true && settled(rt, boss));
+    await rt.manager.pause(w);
+    expect(status(rt, w).work).toBe('paused');
+    expect(rt.manager.teamOf(boss)[0]!.state).toBe('reported');
+    expect(rt.manager.runningSubagents(boss)).toEqual([]);
+    await until(() => settled(rt, boss));
+    expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    await until(() => rt.manager.getAgent(w).finished != null);
+  });
+
+  it('a worker that owes its result and is paused still blocks finish', async () => {
+    const { rt, boss } = team();
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'hang' });
+    const w = byName(rt, 'w');
+    await until(() => status(rt, w).state === 'working');
+    await rt.manager.pause(w);
+    expect(rt.manager.getAgent(w).owes).toBe(true);
+    expect(rt.manager.teamOf(boss)[0]!.state).toBe('paused');
+    expect(rt.manager.runningSubagents(boss)).toEqual(['w']);
+    expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/^waiting: 1 worker still running \(w\); finish again when they report\nteam: w paused/);
+    await sleep();
+    expect(rt.manager.getAgent(boss).finished).toBeNull();
+    expect(rt.manager.getAgent(w).finished).toBeNull();
+  });
+});
+
+describe("A2: a worker's question cannot be left hanging", () => {
+  const ASKING = '[console] w is waiting for your answer to its question "Blue or green?": answer it with message.';
+  const askingLines = (rt: TestRuntime, id: string) => [...userTexts(rt, id), ...rt.store.listQueue(id).map((r) => r.text)].filter((t) => t === ASKING);
+
+  it("the parent's turn ends without an answer: it is told once (not again within 10 minutes)", async () => {
+    const clock = { now: Date.now() };
+    const { rt, boss } = team(clock);
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'hang' });
+    const w = byName(rt, 'w');
+    await until(() => status(rt, w).state === 'working' && settled(rt, boss));
+    expect(rt.console.request(w, { title: 'Blue or green?', kind: 'question' })).toMatch(/sent to boss$/);
+    expect(rt.store.getAgent(w)).toMatchObject({ askedParent: true, askedTitle: 'Blue or green?' });
+    await until(() => userTexts(rt, boss).includes(ASKING) && settled(rt, boss));
+    await sleep();
+    expect(askingLines(rt, boss)).toHaveLength(1); // the turn the line started ended too: no second line
+  });
+
+  it('the tick reminds a parent that is not mid-turn once the worker has asked for 10 minutes; never one that is mid-turn', async () => {
+    const clock = { now: Date.now() };
+    const { rt, boss } = team(clock);
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'hang' });
+    const w = byName(rt, 'w');
+    await until(() => status(rt, w).state === 'working' && settled(rt, boss));
+    rt.console.request(w, { title: 'Blue or green?', kind: 'question' });
+    await until(() => askingLines(rt, boss).length === 1 && settled(rt, boss));
+    clock.now += 9 * 60_000;
+    rt.console.tick();
+    await sleep();
+    expect(askingLines(rt, boss)).toHaveLength(1);
+    clock.now += 60_000;
+    rt.console.tick();
+    await until(() => askingLines(rt, boss).length === 2 && settled(rt, boss));
+    // mid-turn, the parent may still answer: the tick leaves it alone
+    rt.manager.sendMessage(boss, 'hang', { origin: 'user' });
+    await until(() => status(rt, boss).state === 'working');
+    clock.now += 20 * 60_000;
+    rt.console.tick();
+    await sleep();
+    expect(askingLines(rt, boss)).toHaveLength(2);
+  });
+
+  it("the user's message to an asking worker answers it: that turn's end is the report its parent is owed", async () => {
+    const { rt, boss } = team();
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'slow' });
+    const w = byName(rt, 'w');
+    expect(rt.console.request(w, { title: 'Blue or green?', kind: 'question' })).toMatch(/sent to boss$/);
+    await until(() => rt.manager.transcript(w, 0, 100).items.some((i) => i.kind === 'turn_end') && status(rt, w).state === 'waiting');
+    await sleep();
+    expect(results(rt, boss)).toEqual([]);
+    expect(status(rt, w).work).toBe('asking');
+    rt.manager.sendMessage(w, 'green', { origin: 'user' });
+    expect(rt.store.getAgent(w)!.askedParent).toBe(false);
+    await until(() => results(rt, boss).length === 1);
+    expect(results(rt, boss)[0]).toMatch(/^\[result from w\]\necho: green/);
+    expect(rt.manager.getAgent(w)).toMatchObject({ owes: false, reports: 1 });
+  });
+});
+
+describe('A3: finish is refused while messages for the agent are unread', () => {
+  it('a report written to a working orchestrator, then finish in the same turn: refused, the report is delivered, a later finish goes through', async () => {
+    const { rt, boss } = team();
+    rt.manager.sendMessage(boss, 'slow', { origin: 'user' });
+    await until(() => userTexts(rt, boss).includes('slow') && status(rt, boss).state === 'working'); // its turn is running
+    rt.manager.sendMessage(boss, '[result from w]\nall done', { origin: 'console' });
+    expect(rt.manager.queuedFor(boss)).toBe(1);
+    expect(rt.console.finish(boss, { outcome: 'done' })).toBe(
+      'error: you cannot finish yet: 1 message arrived for you during this turn: end your turn, read them, then finish.',
+    );
+    rt.manager.sendMessage(boss, 'and one more', { origin: 'user' });
+    expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/^error: you cannot finish yet: 2 messages arrived for you during this turn:/);
+    await until(() => userTexts(rt, boss).includes('[result from w]\nall done') && userTexts(rt, boss).includes('and one more') && settled(rt, boss));
+    expect(rt.manager.getAgent(boss).finished).toBeNull();
+    expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    await until(() => rt.manager.getAgent(boss).finished != null);
+  });
+});
+
+describe('A4: Resume continues a turn a restart interrupted', () => {
+  it('restart with A mid-turn; Pause all inside the grace; pause A; Resume all; Resume A: A continues', async () => {
+    const { dataDir, dbFile } = files();
+    const clock = { now: Date.now() };
+    const first = open(dbFile, dataDir, clock);
+    const a = first.manager.createAgent({ name: 'a', model: 'claude-haiku-5-5' }).config.id;
+    first.manager.sendMessage(a, 'busy', { origin: 'user' });
+    await until(() => toolDone(first, a));
+    await close(first);
+
+    const second = open(dbFile, dataDir, clock);
+    expect(status(second, a)).toMatchObject({ interrupted: 'restart' });
+    await second.manager.pauseAll();
+    await second.manager.pause(a);
+    second.manager.resumeAll();
+    clock.now += RESTART_GRACE_MS * 2;
+    second.console.tick();
+    await sleep();
+    expect(second.manager.inspect(a).pid).toBeUndefined();
+    expect(status(second, a)).toMatchObject({ interrupted: 'restart', work: 'paused' });
+    second.manager.resume(a);
+    await until(() => userTexts(second, a).some((t) => t.startsWith('[console] You were interrupted (the console restarted)')));
+    expect(status(second, a).interrupted).toBeNull();
+  }, 20_000);
+});
+
+describe("B2: the user's Stop holds", () => {
+  it("a stopped orchestrator is not started by its worker's report; the user's message then delivers the report and the message, in order", async () => {
+    const { rt, boss } = team();
+    rt.manager.sendMessage(boss, 'hello', { origin: 'user' });
+    await until(() => settled(rt, boss));
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'merge' });
+    const w = byName(rt, 'w');
+    await until(() => userTexts(rt, w).length === 1 && status(rt, w).state === 'working');
+    await rt.manager.stop(boss);
+    expect(rt.store.getAgent(boss)!.stoppedByUser).toBe(true);
+    expect(status(rt, w).state).toBe('working'); // its workers keep running
+    rt.manager.sendMessage(w, 'go', { origin: 'console' }); // joins the open turn: the worker reports
+    await until(() => rt.store.listQueue(boss).length === 1);
+    await sleep();
+    expect(rt.manager.inspect(boss).pid).toBeUndefined();
+    expect(status(rt, boss)).toMatchObject({ work: 'stopped', queued: 1 });
+    const held = rt.manager.transcript(boss, 0, 200).items.filter((i) => i.kind === 'status' && i.status === 'held');
+    expect(held.map((i) => (i.kind === 'status' ? i.detail : null))).toEqual(['you stopped this agent; write to it to continue']);
+    rt.manager.sendMessage(boss, 'continue', { origin: 'user' });
+    expect(rt.store.getAgent(boss)!.stoppedByUser).toBe(false);
+    await until(() => userTexts(rt, boss).includes('continue'));
+    const texts = userTexts(rt, boss);
+    expect(texts[0]).toBe('hello');
+    expect(texts[1]).toMatch(/^\[result from w\]\necho: merge[^]*\+go/);
+    expect(texts[2]).toBe('continue');
+  });
+
+  it("a worker the user stopped takes no work from its parent: the parent's message is refused at once and the worker owes nothing", async () => {
+    const { rt, boss } = team();
+    rt.console.spawn(boss, { owns: [], name: 'w', task: 'hello' });
+    const w = byName(rt, 'w');
+    await until(() => rt.manager.getAgent(w).reported === true);
+    await rt.manager.stop(w);
+    expect(rt.console.message(boss, { to: 'w', text: 'more work' })).toBe('error: w was stopped by the user: it takes no work until the user writes to it');
+    expect(rt.store.listQueue(w)).toEqual([]);
+    expect(rt.manager.getAgent(w).owes ?? false).toBe(false);
+    expect(rt.manager.runningSubagents(boss)).toEqual([]); // nothing the parent's finish would wait for
+    // the user writes to it: it takes work again
+    rt.manager.sendMessage(w, 'hello again', { origin: 'user' });
+    await until(() => settled(rt, w));
+    expect(rt.console.message(boss, { to: 'w', text: 'more work' })).toBe('ok');
+  });
 });
 
 describe('C6: a reply goes to whoever started the turn', () => {

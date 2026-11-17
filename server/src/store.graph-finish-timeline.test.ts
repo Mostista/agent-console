@@ -11,8 +11,8 @@ const config = (id: string): AgentConfig => ({
   mode: 'lean', handoffThreshold: 100000, sprite: 'knight', systemPrompt: '', reportsTo: null, cwd: null,
 });
 
-describe('migration 7 (phase 4)', () => {
-  it('upgrades a phase-3 database in place: agents keep everything, new columns start empty, new tables exist', () => {
+describe('migration 7 (graph, finish, messages, timeline)', () => {
+  it('upgrades a database at migration 6 in place: agents keep everything, new columns start empty, new tables exist', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-store-'));
     try {
       const file = path.join(dir, 'console.db');

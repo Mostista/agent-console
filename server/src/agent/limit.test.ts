@@ -111,6 +111,35 @@ describe('C4: the plan limit', () => {
     expect(rt.manager.usage().limit?.resetsAt).toBe(new Date(WEEK_RESET).toISOString());
   }, 20_000);
 
+  it('a weekly plan limit days away is said with its day, in the inbox note and in a queued spawn; the session limit with a clock time', async () => {
+    const { rt } = setup(PLAN_T0);
+    const boss = mk(rt, 'boss', { role: 'orchestrator' });
+    rt.manager.sendMessage(boss, 'limitweekly', { origin: 'user' });
+    await until(() => rt.manager.usage().limit?.kind === 'weekly' && status(rt, boss).state === 'waiting');
+    expect(notes(rt)[0]!.title).toMatch(/^Usage limit reached: everything waits until \w{3} 4 Nov \d{2}:\d{2}$/);
+    expect(rt.console.spawn(boss, { owns: [], name: 'scout', task: 'look around' })).toMatch(/^Queued scout: the usage limit was reached, it starts at \w{3} 4 Nov \d{2}:\d{2}\./);
+  });
+
+  it('B4: when the plan limit lifts and the weekly window is past the cutoff by then, the weekly cutoff starts and nobody continues', async () => {
+    const { rt, clock } = setup(PLAN_T0);
+    const a = mk(rt, 'a');
+    rt.manager.sendMessage(a, 'limit', { origin: 'user' });
+    await until(() => rt.manager.usage().limit !== null && status(rt, a).state === 'waiting');
+    expect(rt.manager.usage().windows.sevenDay).toEqual({ utilization: 0.6, resetsAt: new Date(WEEK_RESET).toISOString() });
+    // meanwhile the week is past the cutoff (here: the cutoff is lowered under it); the plan limit in force wins until it lifts
+    rt.manager.updateSettings({ weeklyCutoff: 0.55 });
+    expect(rt.manager.usage().limit?.kind).toBe('five_hour');
+    clock.now = FIVE_HOUR_RESET + LIMIT_SLACK_MS;
+    rt.console.tick();
+    expect(rt.manager.usage().limit).toMatchObject({ kind: 'weekly_cutoff', utilization: 0.6, cutoff: 0.55, resetsAt: new Date(WEEK_RESET).toISOString() });
+    clock.now += LIMIT_CONTINUE_GAP_MS * 5;
+    rt.console.tick();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(status(rt, a)).toMatchObject({ interrupted: 'limit', work: 'limit' });
+    expect(userTexts(rt, a).some((t) => t.startsWith('[console] You were interrupted'))).toBe(false);
+    expect(notes(rt).map((n) => n.title)).toContain('Weekly cutoff: usage is at 60%, everything waits');
+  });
+
   it('a turn that ends with allowed_warning alone is no limit', async () => {
     const { rt } = setup(PLAN_T0);
     const a = mk(rt, 'a');
@@ -173,7 +202,7 @@ describe('C4: the weekly cutoff', () => {
     expect(res.statusCode).toBe(202);
     expect(res.json<SendMessageResponse>().queued).toBe(true);
     expect(rt.console.message(boss, { to: 'worker', text: 'two' })).toBe('ok');
-    expect(rt.console.spawn(boss, { owns: [], name: 'scout', task: 'look around' })).toMatch(/^Queued scout: the usage limit was reached, it starts at \d{2}:\d{2}\./);
+    expect(rt.console.spawn(boss, { owns: [], name: 'scout', task: 'look around' })).toMatch(/^Queued scout: the usage limit was reached, it starts at \w{3} 4 Nov \d{2}:\d{2}\./);
     expect((await app.inject('/api/usage')).json<UsageSummary>().limit?.kind).toBe('weekly_cutoff');
     await new Promise((r) => setTimeout(r, 150));
     expect(status(rt, worker)).toMatchObject({ state: 'idle', queued: 2, work: 'limit' });

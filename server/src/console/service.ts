@@ -35,8 +35,10 @@ import { LoopGuard, type GuardVerdict } from './guard.js';
 import { AUTO_APPROVED_COMMENT, isBypass, isConsoleTool, pendingPermissionPrompts } from './bypass.js';
 import { applyBoard, assignItems, boardProgress, closeOpenItems, openItems, positionOf, type BoardInput, type BoardResult } from './board.js';
 import {
+  ASKING_WAIT_MS,
   FINISH_NUDGE,
   NudgeLog,
+  askingNudge,
   unfinishedCheck,
   formatClock,
   idleTeamNudge,
@@ -70,41 +72,57 @@ export interface AgentLite {
   board: Board | null;
 }
 
+/** A worker waiting for its parent's answer to the question it asked with `request`. */
+export interface AskingWorker {
+  id: string;
+  name: string;
+  parentId: string;
+  /** The question's title (null for a mark made before titles were kept). */
+  title: string | null;
+  /** When it asked (ms). */
+  since: number;
+  /** The parent is mid-turn (it may still answer in that turn). */
+  parentMidTurn: boolean;
+}
+
 /** What the service needs from the agent manager. */
 export interface ConsoleAgents {
-  listAgents(): AgentSummary[];
-  /** Cheap reads of the runtime map (no summaries built). When absent, the service derives them from listAgents(). */
-  agentLite?(id: string): AgentLite | undefined;
-  agentLites?(): AgentLite[];
+  /** Cheap reads of the runtime map (no summaries built). */
+  agentLite(id: string): AgentLite | undefined;
+  agentLites(): AgentLite[];
   hasAgent(id: string): boolean;
   sendMessage(id: string, text: string, options: DeliveryOptions): unknown;
   setBoard(id: string, board: Board): void;
   /** The global permission switch as it is now. */
   permissionMode(): PermissionMode;
-  /** Who agents may message (default 'anyone' when absent). */
-  messagePolicy?(): MessagePolicy;
+  /** Who agents may message. */
+  messagePolicy(): MessagePolicy;
   /** The agent called `finish`: its turn ends, then it is stopped and moved to the shelf. Throws when it already finished. */
-  requestFinish?(id: string, input: { outcome: string; decisions: string[] }): void;
+  requestFinish(id: string, input: { outcome: string; decisions: string[] }): void;
   /** Creates a worker of `parentId` (owning `owns`) and sends it its task. Throws an ApiError with a short message when it cannot. */
-  spawnSubagent?(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary;
-  /** Names of the agent's workers that keep it from finishing: working, queued, paused, interrupted or asking. Idle workers that reported are not listed. */
-  runningSubagents?(parentId: string): string[];
-  /** A worker asked its parent a question: it owes its result until the parent's next message (team state `asking`). */
-  markAskedParent?(id: string): void;
+  spawnSubagent(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary;
+  /** Names of the agent's workers that keep it from finishing: every unfinished one that owes it a result (asking ones included). */
+  runningSubagents(parentId: string): string[];
+  /** A worker asked its parent the question `title`: it owes its result until the parent's (or the user's) next message (team state `asking`). */
+  markAskedParent(id: string, title: string): void;
+  /** Workers waiting for their parent's answer to a question (only `parentId`'s when given). */
+  askingWorkers(parentId?: string): AskingWorker[];
+  /** How many stored messages wait for the agent (not taken up by its process yet). */
+  queuedFor(id: string): number;
   /** The agent's workers with their state, reports, tokens and seconds in the current turn (the `team` tool). */
-  teamOf?(parentId: string): TeamEntry[];
+  teamOf(parentId: string): TeamEntry[];
   /** Why a just-spawned worker's task did not start at once ("it starts when a worker slot is free (6 working, cap 6)"), or null. */
-  spawnWait?(id: string): string | null;
+  spawnWait(id: string): string | null;
   /** The manager's timed work (stalls, idle workers, report batches, the usage limit, retries), run from the console's tick. */
-  tick?(now: number): void;
-  /** The agent finished: retires its idle workers (stops them, shelves them with their last report). Resolves with their names. */
-  retireWorkers?(parentId: string): Promise<string[]>;
+  tick(now: number): void;
+  /** The agent finished: retires the workers it spawned that owe it nothing (stops them, shelves them with their last report). Resolves with their names. */
+  retireWorkers(parentId: string): Promise<string[]>;
   /** The parent retires one of its own workers (the `team` tool's `retire`); resolves once it is on the shelf, rejects with a short ApiError. */
-  retireWorker?(parentId: string, childId: string): Promise<void>;
+  retireWorker(parentId: string, childId: string): Promise<void>;
   /** Back from the shelf, journaled as revived by `by` (a parent's `message` to its retired worker). Throws when it has not finished. */
-  reviveAgent?(id: string, by: string): unknown;
+  revive(id: string, by?: string): unknown;
   /** The user's own messages to the agent since it last finished (not the console's or another agent's), joined; null when there are none. */
-  lastUserRequest?(id: string): string | null;
+  lastUserRequest(id: string): string | null;
 }
 
 /** The text of the owns-guard hook's block message (hooks/owns-guard-hook.mjs); a failed tool result containing it is a denied write. */
@@ -135,19 +153,6 @@ function routingOf(a: AgentLite): RoutingAgent {
   return { id: a.id, name: a.name, role: a.role, reportsTo: a.reportsTo, spawnedBy: a.spawnedBy };
 }
 
-function liteOf(a: AgentSummary): AgentLite {
-  return {
-    id: a.config.id,
-    name: a.config.name,
-    role: a.config.role,
-    reportsTo: a.config.reportsTo,
-    spawnedBy: a.config.spawnedBy ?? null,
-    finished: a.finished != null,
-    state: a.status.state,
-    board: a.status.board,
-  };
-}
-
 export interface ConsoleServiceOptions {
   store: Store;
   agents: ConsoleAgents;
@@ -173,13 +178,13 @@ const MAX_AGENT_SAYS = 400;
 const MAX_NOTE = 20_000;
 const MAX_MESSAGE = 8000;
 const MAX_OUTCOME = 1500;
-/** Longest `task` a subagent is started with. */
+/** Longest `task` a worker is started with. */
 const MAX_TASK = 20_000;
 /** The heading before the user's request appended to every worker's task, and the most of the request that is kept. */
 export const REQUEST_HEADING = "\n\nThe user's request, word for word (your brief above says which part of it is yours):\n";
 const MAX_ATTACHED_REQUEST = 6000;
-/** Reply to a subagent that somehow calls a console tool other than `request`: it has none. */
-const SUBAGENT_DENIED = 'error: subagents have no console tools';
+/** Reply to a worker that somehow calls a console tool other than `request` and `board`: it has none. */
+const SUBAGENT_DENIED = 'error: workers have no console tools';
 const MAX_DECISION = 300;
 const MAX_DECISIONS = 8;
 /** Open (unanswered) `request`s one agent may have in the user's inbox. */
@@ -243,7 +248,7 @@ export function describeToolUse(
 }
 
 /**
- * Everything behind the console-mcp tools: per-agent tokens, milestones, requests (to the user inbox or routed to an
+ * Everything behind the console-mcp tools: per-agent tokens, the board, requests (to the user inbox or routed to an
  * orchestrator), agent-to-agent messages with the loop guard, handoff notes, and permission prompts (the only blocking case).
  * Each tool handler returns the short text the agent sees.
  */
@@ -261,9 +266,9 @@ export class ConsoleService {
   private readonly noted = new Map<string, number>();
   private readonly nudges: NudgeLog;
   private readonly workers = new Map<string, WorkerRecord>();
-  /** Tool calls of the turn in progress, per top-level agent (the finish nudge). */
   /** Idle team members (made by the user, never given a task) an orchestrator was already pointed at, by orchestrator id. In memory: after a restart it is told once more. */
   private readonly idleTold = new Map<string, Set<string>>();
+  /** Tool calls of the turn in progress, per top-level agent (the finish nudge). */
   private readonly turnCalls = new Map<string, number>();
   /** Top-level agents whose turn in progress started a background command: its end is not "unfinished", the command reports later. */
   private readonly turnBackground = new Set<string>();
@@ -333,12 +338,12 @@ export class ConsoleService {
     return this.lites().map((a) => a.name);
   }
 
-  /** Persists a successful result, journals every item newly done ("Reached milestone 2 of 3: Write body"), and returns the reply line. */
+  /** Persists a successful result, journals every item newly done ("Done 2 of 3: Write body"), and returns the reply line. */
   private storeBoard(ownerId: string, res: BoardResult, options: { ids: boolean }): string {
     if (!res.ok) return `error: ${res.error}`;
     this.agents.setBoard(ownerId, res.board);
     const total = boardCounts(res.board).total;
-    for (const item of res.changed.done) this.journal.event(ownerId, 'milestone', `Reached milestone ${positionOf(res.board, item)} of ${total}: ${item.title}`);
+    for (const item of res.changed.done) this.journal.event(ownerId, 'milestone', `Done ${positionOf(res.board, item)} of ${total}: ${item.title}`);
     return `ok ${boardProgress(res.board, options)}`;
   }
 
@@ -379,7 +384,7 @@ export class ConsoleService {
         return `error: ${err instanceof Error ? err.message : String(err)}`;
       }
       // A worker that asked its parent still owes its result: the parent's `finish` waits for the answer and the report after it.
-      if (route.to === 'parent') this.agents.markAskedParent?.(sender.id);
+      if (route.to === 'parent') this.agents.markAskedParent(sender.id, clip(title, MAX_TITLE));
       this.journal.message(sender.id, boss.id, `Request (${kind}): ${clip(title, MAX_TITLE)}${detail ? ` - ${detail}` : ''}`);
       this.journal.event(sender.id, 'request', `Asked ${boss.name}: ${title}`, boss.id);
       return `ok ${shortId()} sent to ${boss.name}`;
@@ -422,18 +427,18 @@ export class ConsoleService {
     const list = this.routingAgents();
     const recipient = findRecipient(input.to, list);
     if (typeof recipient === 'string') return recipient;
-    const denied = messageDenial(sender, recipient, this.agents.messagePolicy?.() ?? 'anyone', list);
+    const denied = messageDenial(sender, recipient, this.agents.messagePolicy(), list);
     if (denied) return denied;
     // A parent's message to its own retired worker revives it; anyone else's message to a finished agent is refused.
     const finished = this.isFinished(recipient.id);
-    const revive = finished && recipient.spawnedBy === sender.id && this.agents.reviveAgent !== undefined;
+    const revive = finished && recipient.spawnedBy === sender.id;
     if (finished && !revive) return `error: ${recipient.name} has finished`;
     const body = clip(text, MAX_MESSAGE);
     const verdict = this.guard.attempt(sender.id, recipient.id, { family: isFamily(sender, recipient) });
     if (!verdict.ok) return this.refuse(sender, recipient, verdict);
     if (revive) {
       try {
-        this.agents.reviveAgent!(recipient.id, sender.name);
+        this.agents.revive(recipient.id, sender.name);
       } catch (err) {
         return `error: ${err instanceof Error ? err.message : String(err)}`;
       }
@@ -444,7 +449,7 @@ export class ConsoleService {
 
   /** The roster line for the parent, or '' when it has no workers. */
   private rosterLine(parentId: string): string {
-    return formatRoster(this.agents.teamOf?.(parentId) ?? []);
+    return formatRoster(this.agents.teamOf(parentId));
   }
 
   /** Hands an agent's message to the recipient and logs it. Returns what the sender sees: 'ok' or a short error. */
@@ -473,10 +478,14 @@ export class ConsoleService {
    */
   tick(): void {
     const now = this.now();
-    this.agents.tick?.(now);
+    this.agents.tick(now);
     for (const n of staleRequestNudges(this.store.listInboxItems({ status: 'pending' }), now)) {
       if (n.itemId === undefined || this.store.nudgedAt(n.itemId) !== null) continue;
       if (this.nudge(n)) this.store.setNudgedAt(n.itemId, this.iso());
+    }
+    // A worker's question its parent left unanswered (the parent ended its turn before the question arrived, or ignored it).
+    for (const w of this.agents.askingWorkers()) {
+      if (!w.parentMidTurn && now - w.since >= ASKING_WAIT_MS) this.nudge(askingNudge(w));
     }
   }
 
@@ -511,8 +520,8 @@ export class ConsoleService {
    * told once per 10 minutes to check the result and finish, or give a worker more work.
    */
   private nudgeIdleTeam(agentId: string, board: Board | null): void {
-    if (this.openRequests(agentId).length > 0 || (this.agents.runningSubagents?.(agentId) ?? []).length > 0) return;
-    const n = idleTeamNudge(agentId, this.agents.teamOf?.(agentId) ?? [], openItems(board).length);
+    if (this.openRequests(agentId).length > 0 || this.agents.runningSubagents(agentId).length > 0) return;
+    const n = idleTeamNudge(agentId, this.agents.teamOf(agentId), openItems(board).length);
     if (n) this.nudge(n);
   }
 
@@ -527,7 +536,8 @@ export class ConsoleService {
   /**
    * ConsoleHooks: a top-level agent's turn ended; `text` is its final message, the chat the user sees. A working turn of an agent with no
    * workers that ends without `finish`, nothing open and no question, earns one FINISH_NUDGE (key `finish|id`, so at most once per 10 minutes).
-   * A turn that started a background command is waiting for it, not unfinished: no nudge.
+   * A turn that started a background command is waiting for it, not unfinished: no nudge. A worker still waiting for this agent's
+   * answer to its question earns one line each (key `asking|<worker>`), unless more messages wait for the agent (its next turn ends again).
    */
   onAgentTurnEnd(agentId: string, text: string): void {
     const toolCalls = this.turnCalls.get(agentId) ?? 0;
@@ -535,9 +545,11 @@ export class ConsoleService {
     const asked = this.turnAsked.delete(agentId);
     const background = this.turnBackground.delete(agentId);
     const agent = this.lite(agentId);
-    if (!agent || agent.finished || agent.spawnedBy != null || background) return;
+    if (!agent || agent.finished || agent.spawnedBy != null) return;
+    if (this.agents.queuedFor(agentId) === 0) for (const w of this.agents.askingWorkers(agentId)) this.nudge(askingNudge(w));
+    if (background) return;
     // A message that asks the user something gets a question card a moment later (chatQuestion, once the agent is idle): that turn is waiting, not unfinished.
-    if (!asked && detectChatQuestion(text) === null && unfinishedCheck({ toolCalls, text, teamSize: (this.agents.teamOf?.(agentId) ?? []).length, openRequests: this.openRequests(agentId).length })) {
+    if (!asked && detectChatQuestion(text) === null && unfinishedCheck({ toolCalls, text, teamSize: this.agents.teamOf(agentId).length, openRequests: this.openRequests(agentId).length })) {
       this.nudge({ key: `finish|${agentId}`, to: agentId, text: FINISH_NUDGE });
     }
   }
@@ -560,24 +572,23 @@ export class ConsoleService {
   /**
    * The `spawn` tool: an orchestrator starts a worker on a brief and goes on (or ends its turn); the worker's report arrives later and it
    * can be sent follow-ups with `message`. Returns the one line the agent sees. The manager does the work (name, config, first message);
-   * its short refusals ("6 subagents are already running") come back as text.
+   * its short refusals ("the user paused you; end your turn") come back as text.
    */
   spawn(agentId: string, input: { name?: unknown; task?: unknown; owns?: unknown; items?: unknown }): string {
     const agent = this.lite(agentId);
     this.mustAgent(agentId);
-    if (this.isSubagent(agentId)) return 'error: subagents cannot spawn';
+    if (this.isSubagent(agentId)) return 'error: workers cannot spawn';
     if (agent?.role !== 'orchestrator') return NOT_ORCHESTRATOR;
     const task = str(input.task)?.trim() ?? '';
     if (!task) return 'error: task is required';
     const parsed = parseSpawnFields(input);
     if (!parsed.ok) return parsed.error;
     const { fields } = parsed;
-    if (!this.agents.spawnSubagent) return 'error: subagents are not available';
     const idle = this.untoldIdleMembers(agentId);
     if (idle.length > 0) return idleMembersReply(idle);
     try {
       // The user's request goes after the brief, so the orchestrator writes only what is specific to the worker.
-      const request = this.agents.lastUserRequest?.(agentId);
+      const request = this.agents.lastUserRequest(agentId);
       const attached = typeof request === 'string' && request.trim() !== '' ? REQUEST_HEADING + clip(request, MAX_ATTACHED_REQUEST) : '';
       const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK) + attached, owns: fields.brief.owns });
       this.workers.set(sub.config.id, { written: new Set(), verifiedBounced: false, denied: 0 });
@@ -585,7 +596,7 @@ export class ConsoleService {
       const roster = this.rosterLine(agentId);
       const notes = [this.assignNote(agentId, sub.config.name, fields.items)].filter((n) => n !== '');
       // Stored, not started at once: no worker slot is free, or a usage limit is in force.
-      const wait = this.agents.spawnWait?.(sub.config.id) ?? null;
+      const wait = this.agents.spawnWait(sub.config.id);
       const head = wait === null ? `Started ${sub.config.name}.` : `Queued ${sub.config.name}: ${wait}.`;
       return `${head} Its result will arrive as a message "[result from ${sub.config.name}]".${planNote}${notes.map((n) => `\n${n}`).join('')}${roster === '' ? '' : `\n${roster}`}`;
     } catch (err) {
@@ -600,7 +611,7 @@ export class ConsoleService {
    */
   private untoldIdleMembers(agentId: string): string[] {
     const told = this.idleTold.get(agentId) ?? new Set<string>();
-    const fresh = (this.agents.teamOf?.(agentId) ?? []).filter((e) => e.state === 'idle' && !told.has(e.name)).map((e) => e.name);
+    const fresh = this.agents.teamOf(agentId).filter((e) => e.state === 'idle' && !told.has(e.name)).map((e) => e.name);
     for (const name of fresh) told.add(name);
     if (fresh.length > 0) this.idleTold.set(agentId, told);
     return fresh;
@@ -657,7 +668,7 @@ export class ConsoleService {
     if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
     if (agent?.role !== 'orchestrator') return NOT_ORCHESTRATOR;
     const retire = input.retire;
-    if (retire === undefined || retire === null || (Array.isArray(retire) && retire.length === 0)) return formatTeam(this.agents.teamOf?.(agentId) ?? []);
+    if (retire === undefined || retire === null || (Array.isArray(retire) && retire.length === 0)) return formatTeam(this.agents.teamOf(agentId));
     if (!Array.isArray(retire) || retire.some((n) => typeof n !== 'string')) return 'error: retire must be a list of worker names';
     return this.retireByName(agentId, retire as string[]);
   }
@@ -668,7 +679,7 @@ export class ConsoleService {
    */
   private async retireByName(agentId: string, names: string[]): Promise<string> {
     const workers = this.routingAgents().filter((a) => a.spawnedBy === agentId);
-    const state = new Map((this.agents.teamOf?.(agentId) ?? []).map((e) => [e.name, e.state]));
+    const state = new Map(this.agents.teamOf(agentId).map((e) => [e.name, e.state]));
     const retired: string[] = [];
     const problems: string[] = [];
     const jobs: Promise<void>[] = [];
@@ -690,7 +701,7 @@ export class ConsoleService {
     await Promise.all(jobs);
     if (retired.length === 0) return problems.join('\n') || 'error: name the workers to retire';
     const roster = this.rosterLine(agentId);
-    return [`retired ${retired.join(', ')}`, ...problems, ...(roster === '' ? [] : [roster]), formatTeam(this.agents.teamOf?.(agentId) ?? [])].join('\n');
+    return [`retired ${retired.join(', ')}`, ...problems, ...(roster === '' ? [] : [roster]), formatTeam(this.agents.teamOf(agentId))].join('\n');
   }
 
   // ---- handoff note ----
@@ -708,15 +719,10 @@ export class ConsoleService {
   // ---- finish ----
 
   /**
-   * The agent says its whole task is done. The manager stops it after the current turn and fills in who it worked with,
-   * how long it took and the tokens used. Returns the short reply the agent sees.
+   * The agent says its whole task is done: refused with a short reason, or accepted. Once accepted the manager stops it after the
+   * current turn and fills in who it worked with, how long it took and the tokens used. Returns the short reply the agent sees.
    */
   finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string {
-    return this.tryFinish(agentId, input);
-  }
-
-  /** Refuses the finish with a short reason, or finishes. */
-  private tryFinish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: workers do not finish themselves: your parent retires you when it finishes';
     const outcome = str(input.outcome)?.trim();
@@ -727,6 +733,11 @@ export class ConsoleService {
       decisions = (input.decisions as string[]).map((d) => d.trim()).filter((d) => d !== '').slice(0, MAX_DECISIONS).map((d) => clip(d, MAX_DECISION));
     }
     if (this.isFinished(agentId)) return 'error: you have already finished';
+    // Not while messages for it wait unread (reports or the user's words that arrived during this turn): finishing would drop them.
+    const unread = this.agents.queuedFor(agentId);
+    if (unread > 0) {
+      return `error: you cannot finish yet: ${unread} message${unread === 1 ? '' : 's'} arrived for you during this turn: end your turn, read them, then finish.`;
+    }
     // Not while the agent's questions or workers are still open. Open board items alone do not block: refusing for them never changed
     // anything (the agent just marked them done and finished again), so calling `finish` closes them all.
     const board = this.agentById(agentId)?.board ?? null;
@@ -743,29 +754,29 @@ export class ConsoleService {
       return `waiting: ${running.length} worker${running.length === 1 ? '' : 's'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}); finish again when they report${roster === '' ? '' : `\n${roster}`}`;
     }
     if (this.openWork(agentId, true, stale.length > 0) !== null) {
-      // Full wording, milestones left untouched. Workers still out get the roster line, so the refusal shows who they are.
+      // Full wording, board left untouched. Workers still out get the roster line, so the refusal shows who they are.
       const roster = running.length > 0 || this.askingWorkers(agentId).length > 0 ? this.rosterLine(agentId) : '';
       return `error: you cannot finish yet: ${this.openWork(agentId, false, stale.length > 0)}${roster === '' ? '' : `\n${roster}`}`;
     }
     const decided = stale.map((q) => `Decided myself: ${clip(q.title.replace(/\s+/g, ' ').trim(), MAX_DECISION - 30)} (no answer)`);
     decisions = [...decisions, ...decided].slice(0, MAX_DECISIONS);
     try {
-      this.agents.requestFinish?.(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions });
+      this.agents.requestFinish(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions });
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
     this.skipStale(stale);
     // Accepted: its idle workers (all of them, the guard above saw none mid-turn) go to the shelf with their last report.
-    void this.agents.retireWorkers?.(agentId)?.catch((err) => this.log(`could not retire the workers of ${agentId}: ${err instanceof Error ? err.message : String(err)}`));
+    void this.agents.retireWorkers(agentId).catch((err) => this.log(`could not retire the workers of ${agentId}: ${err instanceof Error ? err.message : String(err)}`));
     this.expireChatCards(agentId);
     // Only after finish was accepted, so a refusal never changes the board. The closed items are marked `closedAtFinish` and journaled as such.
     if (openCount > 0) {
       const { board: closedBoard, closed } = closeOpenItems(board);
       this.agents.setBoard(agentId, closedBoard);
       const total = boardCounts(closedBoard).total;
-      for (const item of closed) this.journal.event(agentId, 'milestone', `Milestone ${positionOf(closedBoard, item)} of ${total} closed at finish: ${item.title}`);
+      for (const item of closed) this.journal.event(agentId, 'milestone', `Closed at finish, ${positionOf(closedBoard, item)} of ${total}: ${item.title}`);
     }
-    const marked = openCount === 0 ? '' : openCount === 1 ? 'Marked the last milestone done. ' : `Marked ${openCount} open milestones done. `;
+    const marked = openCount === 0 ? '' : `Marked ${openCount} open board item${openCount === 1 ? '' : 's'} done. `;
     return `${marked}ok: you are finished. Reply with one short closing line.`;
   }
 
@@ -1066,29 +1077,25 @@ export class ConsoleService {
     return new Date(this.now()).toISOString();
   }
 
-  private agentList(): AgentSummary[] {
-    return this.agents.listAgents();
-  }
-
   private lites(): AgentLite[] {
-    return this.agents.agentLites?.() ?? this.agentList().map(liteOf);
+    return this.agents.agentLites();
   }
 
   private lite(id: string): AgentLite | undefined {
-    return this.agents.agentLite ? this.agents.agentLite(id) : this.agentList().map(liteOf).find((a) => a.id === id);
+    return this.agents.agentLite(id);
   }
 
   private isSubagent(id: string): boolean {
     return this.lite(id)?.spawnedBy != null;
   }
 
-  /** One short line saying what keeps the agent from finishing (open milestones, subagents not back yet), or null when nothing does. `ignoreMilestones`: the caller (finish) closes open milestones itself and only wants the other blockers. */
-  private openWork(agentId: string, ignoreMilestones = false, ignoreQuestions = false, ignoreWorkers = false): string | null {
+  /** One short line saying what keeps the agent from finishing (open board items, workers not back yet), or null when nothing does. `ignoreBoard`: the caller (finish) closes open board items itself and only wants the other blockers. */
+  private openWork(agentId: string, ignoreBoard = false, ignoreQuestions = false, ignoreWorkers = false): string | null {
     const parts: string[] = [];
-    const open = ignoreMilestones ? [] : openItems(this.agentById(agentId)?.board ?? null);
+    const open = ignoreBoard ? [] : openItems(this.agentById(agentId)?.board ?? null);
     if (open.length > 0) {
       const shown = open.slice(0, 3).map((i) => `"${clip(i.title, 40)}"`).join(', ');
-      parts.push(`${open.length} milestone${open.length === 1 ? '' : 's'} still open (${shown}${open.length > 3 ? ', ...' : ''}): finish ${open.length === 1 ? 'it' : 'them'}, then mark ${open.length === 1 ? 'it' : 'them'} done on the board.`);
+      parts.push(`${open.length} board item${open.length === 1 ? '' : 's'} still open (${shown}${open.length > 3 ? ', ...' : ''}): finish ${open.length === 1 ? 'it' : 'them'}, then mark ${open.length === 1 ? 'it' : 'them'} done on the board.`);
     }
     // A question the user has not answered: finishing would throw the answer away (chat-made cards resolve themselves, so they do not count).
     const asked = ignoreQuestions ? [] : this.openRequests(agentId).filter((i) => i.source !== 'chat');
@@ -1099,20 +1106,20 @@ export class ConsoleService {
     for (const name of this.askingWorkers(agentId)) parts.push(`${name} is waiting for your answer to its question: answer it with message.`);
     const running = ignoreWorkers ? [] : this.runningWorkers(agentId);
     if (running.length > 0) {
-      parts.push(`${running.length} subagent${running.length === 1 ? ' is' : 's are'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}): end your turn and wait for ${running.length === 1 ? 'its result' : 'their results'}.`);
+      parts.push(`${running.length} worker${running.length === 1 ? ' is' : 's are'} still working (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}): end your turn and wait for ${running.length === 1 ? 'its result' : 'their results'}.`);
     }
     return parts.length > 0 ? parts.join(' ') : null;
   }
 
   /** The agent's workers in the `asking` state (waiting for its answer to their question). */
   private askingWorkers(agentId: string): string[] {
-    return (this.agents.teamOf?.(agentId) ?? []).filter((e) => e.state === 'asking').map((e) => e.name);
+    return this.agents.teamOf(agentId).filter((e) => e.state === 'asking').map((e) => e.name);
   }
 
   /** The agent's workers that keep it from finishing and wait for nothing from it (runningSubagents without the asking ones). */
   private runningWorkers(agentId: string): string[] {
     const asking = new Set(this.askingWorkers(agentId));
-    return (this.agents.runningSubagents?.(agentId) ?? []).filter((n) => !asking.has(n));
+    return this.agents.runningSubagents(agentId).filter((n) => !asking.has(n));
   }
 
   /** The agent's own questions and approvals still waiting for the user (the `request` tool and chat-made cards; not permission prompts or suggestions). */

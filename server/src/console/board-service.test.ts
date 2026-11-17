@@ -63,16 +63,16 @@ describe('board tool: an agent on its own board', () => {
     svc.board(boss, { update: [{ id: 'b2', status: 'done' }] });
     svc.board(boss, { update: [{ id: 'b2', status: 'done' }, { id: 'b1', status: 'blocked', note: 'x' }] }); // b2 again is no new event
     svc.board(boss, { add: ['Ship'], update: { id: 'b3', status: 'done' } });
-    expect(timelineTexts(rt, boss).filter((t) => t.startsWith('Reached'))).toEqual(['Reached milestone 3 of 4: Test', 'Reached milestone 2 of 3: Build']);
+    expect(timelineTexts(rt, boss).filter((t) => t.startsWith('Done '))).toEqual(['Done 3 of 4: Test', 'Done 2 of 3: Build']);
   });
 
   it('finish closes open and blocked items alike and leaves dropped ones out of the count', () => {
     const { rt, svc, boss } = setup();
     svc.board(boss, { add: ['a', 'b', 'c', 'd'], update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'blocked', note: 'n' }], drop: 'b4' });
-    expect(svc.finish(boss, { outcome: 'Done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
+    expect(svc.finish(boss, { outcome: 'Done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
     expect(board(rt, boss)!.items.map((i) => [i.status, i.closedAtFinish ?? false])).toEqual([['done', false], ['done', true], ['done', true], ['dropped', false]]);
-    expect(timelineTexts(rt, boss)).toContain('Milestone 2 of 3 closed at finish: b');
-    expect(timelineTexts(rt, boss)).toContain('Milestone 3 of 3 closed at finish: c');
+    expect(timelineTexts(rt, boss)).toContain('Closed at finish, 2 of 3: b');
+    expect(timelineTexts(rt, boss)).toContain('Closed at finish, 3 of 3: c');
   });
 });
 
@@ -89,7 +89,7 @@ describe('board tool: a worker on its parent\'s board (the owner rule)', () => {
     expect(svc.board(scout, { add: ['mine'] })).toBe('error: workers may only update the items they own (update: {id, status, note})');
     expect(svc.board(scout, { drop: 'b1' })).toMatch(/^error: workers may only update/);
     expect(svc.board(scout, { update: { id: 'b1', status: 'done' } })).toBe('ok 1/2, open: b2 Review it');
-    expect(timelineTexts(rt, boss)).toContain('Reached milestone 1 of 2: Scrape the list'); // journaled on the parent
+    expect(timelineTexts(rt, boss)).toContain('Done 1 of 2: Scrape the list'); // journaled on the parent
   });
 
   it('a worker whose parent was deleted has no board to update', async () => {
@@ -97,7 +97,7 @@ describe('board tool: a worker on its parent\'s board (the owner rule)', () => {
     const scout = spawn(rt, boss, 'scout');
     svc.board(boss, { add: [{ title: 'a', owner: 'scout' }] });
     await rt.manager.archiveAgent(boss);
-    expect(svc.board(scout, { update: { id: 'b1', status: 'done' } })).toBe('error: subagents have no console tools');
+    expect(svc.board(scout, { update: { id: 'b1', status: 'done' } })).toBe('error: workers have no console tools');
   });
 });
 

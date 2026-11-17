@@ -105,7 +105,7 @@ describe('the cutoff slider', () => {
     expect(percentToCutoff(Number.NaN)).toBe(0.96);
   });
 
-  it('labels itself "Pause the team at N% of the week"', () => {
-    expect(cutoffLabel(96)).toBe('Pause the team at 96% of the week');
+  it('labels itself "Hold all work at N% of the week"', () => {
+    expect(cutoffLabel(96)).toBe('Hold all work at 96% of the week');
   });
 });

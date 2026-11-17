@@ -51,7 +51,7 @@ describe('filters', () => {
 
   it('groups every kind under one chip', () => {
     expect(applyFilter(all, 'all')).toHaveLength(9);
-    expect(applyFilter(all, 'milestones').map((e) => e.id)).toEqual(['2']);
+    expect(applyFilter(all, 'board').map((e) => e.id)).toEqual(['2']);
     expect(applyFilter(all, 'messages').map((e) => e.id)).toEqual(['3', '4']);
     expect(applyFilter(all, 'requests').map((e) => e.id)).toEqual(['5']);
     expect(applyFilter(all, 'lifecycle').map((e) => e.id)).toEqual(['1', '6', '7', '8']);

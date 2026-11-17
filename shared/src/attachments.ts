@@ -67,10 +67,3 @@ export function sniffImageType(bytes: Uint8Array): ModelImageType | null {
   if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
   return null;
 }
-
-/** Why a file the person picked cannot be sent as an image, or null when it can. (Client-side pre-check; the server checks again.) */
-export function imageProblem(type: string, size: number): string | null {
-  if (!(MODEL_IMAGE_TYPES as readonly string[]).includes(type)) return 'Only PNG, JPEG, GIF and WebP images can be sent.';
-  if (size > MAX_IMAGE_BYTES) return `The image is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`;
-  return null;
-}

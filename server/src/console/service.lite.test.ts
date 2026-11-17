@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeRuntime, type TestRuntime } from '../../test/helpers.js';
-import { ConsoleService, type ConsoleAgents } from './service.js';
 
 const runtimes: TestRuntime[] = [];
 afterEach(async () => {
@@ -38,20 +37,5 @@ describe('the console service reads agents through the cheap accessors', () => {
     expect(lite.board).toEqual(summary.status.board);
     expect(rt.manager.agentLites().map((a) => a.id)).toEqual(rt.manager.listAgents().map((a) => a.config.id));
     expect(rt.manager.agentLite('nope')).toBeUndefined();
-  });
-
-  it('without the accessors (a fake ConsoleAgents) it falls back to listAgents and behaves the same', () => {
-    const { rt, w, rev } = team();
-    const agents: ConsoleAgents = {
-      listAgents: () => rt.manager.listAgents(),
-      hasAgent: (id) => rt.manager.hasAgent(id),
-      setBoard: () => undefined,
-      permissionMode: () => rt.manager.permissionMode(),
-      sendMessage: (id, text, o) => rt.manager.sendMessage(id, text, o),
-    };
-    const svc = new ConsoleService({ store: rt.store, agents, broadcast: () => undefined });
-    expect(svc.request(w, { title: 'a', kind: 'question' })).toMatch(/^ok /);
-    expect(svc.request(rev, { title: 'b', kind: 'question' })).toMatch(/^ok /);
-    expect(() => svc.request('missing', { title: 'c', kind: 'question' })).toThrow(/not found/);
   });
 });

@@ -146,7 +146,7 @@ describe('messages between agents', () => {
     expect(svc.message(orch, { to: 'scraper', text: 'build the page' })).toBe('ok');
     await until(() => userTexts(rt, w1).length === 1);
     expect(userTexts(rt, w1)[0]).toBe('build the page');
-    expect(svc.message(w1, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
+    expect(svc.message(w1, { to: 'boss', text: 'hi' })).toBe('error: workers have no console tools');
   });
 
   it('enforces who may talk to whom (team policy)', () => {

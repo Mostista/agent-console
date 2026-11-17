@@ -26,6 +26,9 @@ function setup() {
 const stateOf = (rt: TestRuntime, id: string) => rt.manager.getAgent(id).status.state;
 const finishedOf = (rt: TestRuntime, id: string) => rt.manager.getAgent(id).finished;
 const replies = (rt: TestRuntime, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' ? [i.text] : []));
+const userTexts = (rt: TestRuntime, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' ? [i.text] : []));
+/** Not in a turn, nothing unread: `finish` is not refused for a message waiting. */
+const settled = (rt: TestRuntime, id: string) => ['waiting', 'idle'].includes(stateOf(rt, id)) && rt.manager.queuedFor(id) === 0;
 
 describe('the finish tool (console service)', () => {
   it('lets the current turn end normally, then stops the process and fills in the report', async () => {
@@ -33,7 +36,7 @@ describe('the finish tool (console service)', () => {
     svc.message(boss, { to: 'writer', text: 'start please' }); // boss and writer have talked
     await until(() => stateOf(rt, w) === 'waiting');
     rt.manager.sendMessage(w, 'slow', { origin: 'user' }); // a 400 ms turn
-    await until(() => stateOf(rt, w) === 'working');
+    await until(() => stateOf(rt, w) === 'working' && userTexts(rt, w).includes('slow')); // the turn took the message up
     const pid = rt.manager.inspect(w).pid;
 
     const reply = svc.finish(w, { outcome: 'Wrote the intro and the body.', decisions: ['Kept it short', '  ', 'Used plain words'] });
@@ -115,8 +118,8 @@ describe('the finish tool (console service)', () => {
 
   it('does nothing when the process is stopped before the turn ends (a crash or stop never finishes an agent)', async () => {
     const { rt, svc, w } = setup();
-    rt.manager.sendMessage(w, 'hang', { origin: 'user' });
-    await until(() => stateOf(rt, w) === 'working');
+    rt.manager.sendMessage(w, 'busy', { origin: 'user' }); // a turn that never ends
+    await until(() => stateOf(rt, w) === 'working' && userTexts(rt, w).includes('busy'));
     expect(svc.finish(w, { outcome: 'x' })).toMatch(/^ok/);
     await rt.manager.stop(w);
     expect(finishedOf(rt, w)).toBeNull();
@@ -127,20 +130,33 @@ describe('the finish tool (console service)', () => {
     expect(finishedOf(rt, w)).toBeNull();
   });
 
-  it('drops held messages with a clear status and expires its pending requests', async () => {
+  it('expires its pending requests and ends its own pause', async () => {
     const { rt, svc, w } = setup();
-    rt.manager.updateAgent(w, { reportsTo: null });
     // (a suggestion does not hold up `finish`; an unanswered question or approval does, see the guard test below)
     const id = svc.request(w, { title: 'Idea for the user', kind: 'suggestion' }).split(' ')[1]!;
-    rt.manager.pause(w);
-    rt.manager.sendMessage(w, 'held message', { origin: 'console' });
-    expect(rt.manager.getAgent(w).status.queued).toBe(1);
-    svc.finish(w, { outcome: 'Done early' });
+    await rt.manager.pause(w);
+    expect(svc.finish(w, { outcome: 'Done early' })).toMatch(/^ok: you are finished/);
     await until(() => finishedOf(rt, w) !== null);
-    expect(rt.manager.getAgent(w).status.queued).toBe(0);
     expect(rt.manager.getAgent(w).status.paused).toBe(false);
     expect(rt.store.getInboxItem(id)!.status).toBe('expired');
-    const status = rt.manager.transcript(w, 0, 100).items.find((i) => i.kind === 'status' && i.status === 'finished');
+  });
+
+  it('is refused while a message waits for the agent; a retired worker drops what was held for it, with a clear status', async () => {
+    const { rt, svc, boss, w } = setup();
+    await rt.manager.pause(w);
+    rt.manager.sendMessage(w, 'held message', { origin: 'console' });
+    expect(rt.manager.getAgent(w).status.queued).toBe(1);
+    expect(svc.finish(w, { outcome: 'Done early' })).toBe('error: you cannot finish yet: 1 message arrived for you during this turn: end your turn, read them, then finish.');
+    expect(rt.manager.getAgent(w).status.queued).toBe(1);
+    // a worker its parent retires while the user's message waits for it (paused)
+    svc.spawn(boss, { owns: [], name: 'scout', task: 'hello' });
+    const s = rt.manager.listAgents().find((a) => a.config.name === 'scout')!.config.id;
+    await until(() => rt.manager.getAgent(s).reported === true && stateOf(rt, s) === 'waiting');
+    await rt.manager.pause(s);
+    rt.manager.sendMessage(s, 'held message', { origin: 'user' });
+    await rt.manager.retireWorker(boss, s);
+    expect(rt.manager.getAgent(s).status.queued).toBe(0);
+    const status = rt.manager.transcript(s, 0, 100).items.find((i) => i.kind === 'status' && i.status === 'finished');
     expect(status).toMatchObject({ detail: 'messages waiting for it were dropped' });
   });
 });
@@ -156,6 +172,8 @@ describe('the finish guard for unanswered requests', () => {
     expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
     svc.resolve(q, 'accept', null, 'warm');
     svc.resolve(a, 'veto', null);
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 2 messages arrived for you during this turn/); // the answers, unread
+    await until(() => userTexts(rt, w).length === 2 && settled(rt, w));
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
     await until(() => finishedOf(rt, w) !== null);
   });
@@ -167,6 +185,7 @@ describe('the finish guard for unanswered requests', () => {
     svc.request(w, { title: 'Maybe add a footer', kind: 'suggestion' });
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: your question/);
     svc.resolve(q, 'veto', null);
+    await until(() => userTexts(rt, w).length === 1 && settled(rt, w)); // the skip, read
     expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
     await until(() => finishedOf(rt, w) !== null);
   });
@@ -227,12 +246,12 @@ describe('the finish guard for unanswered requests', () => {
     svc.board(w, { add: ['Plan', 'Write', 'Verify and finish'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
     const reply = svc.finish(w, { outcome: 'Done' });
-    expect(reply).toBe('Marked the last milestone done. ok: you are finished. Reply with one short closing line.');
+    expect(reply).toBe('Marked 1 open board item done. ok: you are finished. Reply with one short closing line.');
     const items = rt.manager.getAgent(w).status.board!.items;
     expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
-    expect(rt.manager.timeline(w, 20).some((e) => e.text === 'Milestone 3 of 3 closed at finish: Verify and finish')).toBe(true);
+    expect(rt.manager.timeline(w, 20).some((e) => e.text === 'Closed at finish, 3 of 3: Verify and finish')).toBe(true);
     expect(items.map((i) => i.closedAtFinish ?? false)).toEqual([false, false, true]); // only the one finish closed, not the two the agent ticked
-    expect(rt.manager.timeline(w, 20).filter((e) => e.text.startsWith('Reached milestone')).length).toBe(2);
+    expect(rt.manager.timeline(w, 20).filter((e) => e.text.startsWith('Done ')).length).toBe(2);
     await until(() => finishedOf(rt, w) !== null);
   });
 
@@ -242,7 +261,7 @@ describe('the finish guard for unanswered requests', () => {
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
     svc.request(w, { title: 'Which one?', kind: 'question' });
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 milestone still open .* your question "Which one\?" is still unanswered/);
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 board item still open .* your question "Which one\?" is still unanswered/);
     expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'todo']);
     expect(rt.manager.getAgent(w).status.board!.items.some((i) => i.closedAtFinish)).toBe(false); // a refusal closes nothing
   });
@@ -251,21 +270,21 @@ describe('the finish guard for unanswered requests', () => {
     const { rt, svc, w } = setup();
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }] });
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
     const items = rt.manager.getAgent(w).status.board!.items;
     expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     expect(items.map((i) => i.closedAtFinish ?? false)).toEqual([false, true, true]);
     const lines = rt.manager.timeline(w, 20).map((e) => e.text);
-    expect(lines).toContain('Milestone 2 of 3 closed at finish: b');
-    expect(lines).toContain('Milestone 3 of 3 closed at finish: c');
-    expect(lines).toContain('Reached milestone 1 of 3: a');
+    expect(lines).toContain('Closed at finish, 2 of 3: b');
+    expect(lines).toContain('Closed at finish, 3 of 3: c');
+    expect(lines).toContain('Done 1 of 3: a');
     await until(() => finishedOf(rt, w) !== null);
   });
 
   it('closes every milestone for an agent that never ticked any', async () => {
     const { rt, svc, w } = setup();
     svc.board(w, { add: ['a', 'b', 'c'] });
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open milestones done. ok: you are finished. Reply with one short closing line.');
+    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open board items done. ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     expect(rt.manager.getAgent(w).status.board!.items.every((i) => i.closedAtFinish)).toBe(true);
     await until(() => finishedOf(rt, w) !== null);
@@ -285,7 +304,7 @@ describe('the finish guard for unanswered requests', () => {
     rt.manager.updateAgent(w, { reportsTo: null });
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.request(w, { title: 'Which one?', kind: 'question' });
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/3 milestones still open .* your question "Which one\?" is still unanswered/);
+    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/3 board items still open .* your question "Which one\?" is still unanswered/);
   });
 });
 

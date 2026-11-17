@@ -35,12 +35,6 @@ describe('server/hooks/console-check.mjs', () => {
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('is never copied, so it has no repo-root slot: it finds Playwright from its own folder (or CONSOLE_CHECK_REPO)', () => {
-    const text = fs.readFileSync(HELPER, 'utf8');
-    expect(text).not.toContain('REPO_ROOT');
-    expect(text).toContain('process.env.CONSOLE_CHECK_REPO');
-  });
-
   it('runs the finished app (fixture page-check) in a headless browser: no errors, exit 0', () => {
     const { code, summary } = run(GOOD_APP);
     expect(summary).toMatchObject({ ok: true, mode: 'playwright', title: 'Shared notes', consoleErrors: [], pageErrors: [] });
@@ -157,6 +151,46 @@ describe('server/hooks/console-check.mjs', () => {
       fs.writeFileSync(path.join(dir, 'index.html'), '<script>throw new Error("only at runtime")</script>');
       const { code, summary } = run(dir, 'index.html', copy());
       expect(summary).toMatchObject({ ok: true, mode: 'syntax-only' });
+      expect(code).toBe(0);
+    });
+  });
+
+  describe('a Playwright package whose browser does not start', () => {
+    /** A fake package in the work folder: its chromium either fails to launch, or opens a fake page titled after the package. */
+    const fakePackage = (name: string, launches: boolean): void => {
+      const pkg = path.join(dir, 'node_modules', ...name.split('/'));
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name, main: 'index.js' }));
+      const page = `{ on() {}, async goto() {}, async waitForTimeout() {}, async title() { return ${JSON.stringify(`from ${name}`)}; }, setDefaultTimeout() {} }`;
+      const launch = launches
+        ? `async () => ({ async newPage() { return ${page}; }, async close() {} })`
+        : `async () => { throw new Error("Executable doesn't exist at ${name}\\nrun npx playwright install"); }`;
+      fs.writeFileSync(path.join(pkg, 'index.js'), `exports.chromium = { launch: ${launch} };\n`);
+    };
+    const copy = (): string => {
+      const dest = path.join(dir, 'console-check.mjs');
+      fs.copyFileSync(HELPER, dest);
+      return dest;
+    };
+
+    it('the next package found is tried: playwright fails to launch, @playwright/test opens the page', () => {
+      fs.writeFileSync(path.join(dir, 'index.html'), '<title>x</title>');
+      fakePackage('playwright', false);
+      fakePackage('@playwright/test', true);
+      const { code, summary } = run(dir, 'index.html', copy());
+      expect(summary).toMatchObject({ ok: true, mode: 'playwright', title: 'from @playwright/test', consoleErrors: [], pageErrors: [] });
+      expect(code).toBe(0);
+    });
+
+    it('when none starts, the syntax-only note names each failure and ends with the setup hint', () => {
+      fs.writeFileSync(path.join(dir, 'index.html'), '<title>Plain</title><script>var a = 1;</script>');
+      fakePackage('playwright', false);
+      fakePackage('playwright-core', false);
+      const { code, summary } = run(dir, 'index.html', copy());
+      expect(summary).toMatchObject({ ok: true, mode: 'syntax-only', title: 'Plain' });
+      expect(summary.note).toBe(
+        "no runtime check was possible: no browser started (playwright: Executable doesn't exist at playwright; playwright-core: Executable doesn't exist at playwright-core); only script syntax and script files were checked. Run \"npm run setup\" in the console's folder to install the headless browser.",
+      );
       expect(code).toBe(0);
     });
   });

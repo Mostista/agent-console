@@ -34,12 +34,15 @@ export const LEAN_TOOLS = 'Read,Write,Edit,Bash,Glob,Grep,WebSearch,WebFetch';
 
 /**
  * The tool list of a top-level orchestrator: it plans and checks, its workers write. No Write, Edit, WebSearch or WebFetch.
- * Only applies in lean mode (off mode passes no --tools).
+ * Only applies in lean mode (off mode passes no --tools; ORCHESTRATOR_DISALLOWED_TOOLS keeps the file-editing tools out there).
  */
 export const COORDINATOR_TOOLS = 'Read,Glob,Grep,Bash';
 
 /** Built-in tools no agent gets (--disallowedTools, every mode): the CLI's own subagent tool, under its current and its old name. */
 export const DISALLOWED_TOOLS = 'Agent,Task';
+
+/** What a top-level orchestrator never gets, in every mode (full mode passes no --tools): the subagent tool and the file-editing tools. */
+export const ORCHESTRATOR_DISALLOWED_TOOLS = `${DISALLOWED_TOOLS},Write,Edit,MultiEdit,NotebookEdit`;
 
 /** Late backstop for the CLI's own auto-compact; the server's handoff threshold (default 100K) fires first. */
 export const AUTO_COMPACT_WINDOW = 300_000;
@@ -48,7 +51,7 @@ export const AUTO_COMPACT_WINDOW = 300_000;
 const STRIPPED_ENV = /^(CLAUDE|ANTHROPIC)/i;
 
 /** The hooks' variables (owns guard, write guard): removed from the inherited environment of every agent, then set per agent. */
-const CONSOLE_HOOK_ENV = ['CONSOLE_ROLE', 'CONSOLE_OWNS', 'CONSOLE_OWNS_SET', 'CONSOLE_OWNS_MODE', 'CONSOLE_WORKDIR'] as const;
+const CONSOLE_HOOK_ENV = ['CONSOLE_ROLE', 'CONSOLE_OWNS', 'CONSOLE_OWNS_SET', 'CONSOLE_WORKDIR'] as const;
 
 export const LEAN_ENV: Readonly<Record<string, string>> = {
   ENABLE_TOOL_SEARCH: 'false',
@@ -105,8 +108,6 @@ export interface LaunchGlobals {
   workspaceDir: string;
   /** Default true. */
   partialMessages?: boolean;
-  /** Default AUTO_COMPACT_WINDOW. */
-  autoCompactWindow?: number;
   /** Environment to start from. Default process.env. */
   baseEnv?: NodeJS.ProcessEnv;
 }
@@ -155,14 +156,16 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
   if (config.fallbackModel && config.fallbackModel !== config.model) args.push('--fallback-model', config.fallbackModel);
   args.push('--permission-mode', globals.permissionMode);
   if (config.permissionPromptTool) args.push('--permission-prompt-tool', config.permissionPromptTool);
-  // The built-in subagent tool (Agent, formerly Task) would run work the console cannot see; off mode has it by default.
-  args.push('--disallowedTools', DISALLOWED_TOOLS);
+  const levers = config.levers;
+  const orchestrator = levers?.orchestrator === true && !levers.worker;
+  // The built-in subagent tool (Agent, formerly Task) would run work the console cannot see; off mode has it by default. An
+  // orchestrator never edits files, whatever the mode: its workers do.
+  args.push('--disallowedTools', orchestrator ? ORCHESTRATOR_DISALLOWED_TOOLS : DISALLOWED_TOOLS);
   if (config.allowedTools && config.allowedTools.length > 0) args.push('--allowedTools', config.allowedTools.join(','));
   args.push(config.resume ? '--resume' : '--session-id', config.sessionId);
 
-  const levers = config.levers;
   if (lean) {
-    const tools = levers?.orchestrator && !levers.worker ? COORDINATOR_TOOLS : LEAN_TOOLS;
+    const tools = orchestrator ? COORDINATOR_TOOLS : LEAN_TOOLS;
     args.push('--tools', tools, '--exclude-dynamic-system-prompt-sections');
   }
   if (config.settingsPath) args.push('--settings', config.settingsPath);
@@ -173,7 +176,7 @@ export function buildLaunch(config: LaunchConfig, globals: LaunchGlobals): Launc
     Object.assign(env, LEAN_ENV);
     if (config.settingsPath && config.hookLogDir) env.FILTER_LOG_DIR = config.hookLogDir;
   }
-  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(globals.autoCompactWindow ?? AUTO_COMPACT_WINDOW);
+  env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(AUTO_COMPACT_WINDOW);
   // The hooks' own variables are never inherited from the server's environment: only the agent's values below count.
   for (const key of CONSOLE_HOOK_ENV) delete env[key];
   if (levers?.worker && levers.owns !== undefined) {

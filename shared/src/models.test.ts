@@ -27,7 +27,7 @@ describe('MODELS', () => {
 });
 
 describe('roles and effort', () => {
-  it('offers four roles and never the governor', () => {
+  it('offers four roles', () => {
     expect([...PICKER_ROLES]).toEqual(['orchestrator', 'worker', 'reviewer', 'none']);
   });
 

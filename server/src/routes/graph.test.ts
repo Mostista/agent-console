@@ -140,7 +140,7 @@ describe('POST /api/agents/:id/finish (mark as finished)', () => {
     expect(f.report.source).toBe('summary');
     expect(f.report.workedWith.map((w) => w.name)).toEqual(['boss', 'tester']);
     expect(f.report.workedWith[0]!.agentId).toBe(boss);
-    expect(f.report.outcome).toContain('Milestones: 1 of 3 done (Plan); not done: Build, Test.');
+    expect(f.report.outcome).toContain('Board: 1 of 3 done (Plan); not done: Build, Test.');
     expect(f.report.outcome).toContain('Messaged: boss, tester.');
     expect(f.report.outcome).toContain('Last message: echo: please work');
     expect(f.tokens).toBe(tokensBefore); // no model call was made for the report
@@ -366,7 +366,7 @@ describe('timeline', () => {
     const { events } = res.json() as { events: TimelineEvent[] };
     expect(events.map((e) => e.kind)).toEqual(['revived', 'finished', 'request', 'handoff', 'request', 'message_sent', 'milestone', 'milestone', 'started']);
     const byKind = (k: string) => events.filter((e) => e.kind === k);
-    expect(byKind('milestone')[0]!.text).toBe('Reached milestone 2 of 3: Write body');
+    expect(byKind('milestone')[0]!.text).toBe('Done 2 of 3: Write body');
     expect(byKind('message_sent')[0]).toMatchObject({ text: 'Messaged boss', otherAgentId: boss });
     expect(byKind('request').map((e) => e.text)).toEqual(['Asked you: Need a decision', 'Asked you: Which site first?']);
     expect(byKind('request')[1]!.otherAgentId).toBeUndefined();
@@ -392,7 +392,7 @@ describe('timeline', () => {
     rt.console.board(w1, { update: [{ id: 'b1', status: 'done' }] });
     const live = rt.messages.filter((m): m is Extract<ServerMessage, { type: 'timeline.appended' }> => m.type === 'timeline.appended' && m.event.agentId === w1);
     expect(live.map((m) => m.event.kind)).toEqual(['started', 'milestone']);
-    expect(live[1]!.event.text).toBe('Reached milestone 1 of 3: a');
+    expect(live[1]!.event.text).toBe('Done 1 of 3: a');
   });
 
   it('GET /api/timeline: every agent, newest first, with the same limit rules', async () => {

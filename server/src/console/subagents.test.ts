@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { DEFAULT_WORKER_EFFORT, DEFAULT_WORKER_MODEL, MAX_RUNNING_SUBAGENTS, type AgentSummary } from '@console/shared';
+import { DEFAULT_WORKER_EFFORT, DEFAULT_WORKER_MODEL, type AgentSummary } from '@console/shared';
 import { subagentPrompt } from '../agent/subagent.js';
 import { config } from '../config.js';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
@@ -53,8 +53,12 @@ const FOOTER = /\n\(\S[^\n]*: [\d.]+k tokens, [\d.]+k context, \d+ turns?\)(\nte
 const ROSTER = /\nteam: [^\n]*$/;
 const noRoster = (t: string): string => t.replace(ROSTER, '');
 const noFooter = (t: string): string => t.replace(FOOTER, '');
-/** The idle-team nudge an orchestrator gets once its whole team has reported has its own tests (team.test.ts); the tests here leave it out. */
-const notIdleNudge = (t: string): boolean => t !== IDLE_TEAM_TEXT && t !== `echo: ${IDLE_TEAM_TEXT}`;
+/**
+ * The idle-team nudge an orchestrator gets once its whole team has reported (team.test.ts), and the reminder of a worker's open question
+ * (reliability.test.ts, A2), have their own tests; the tests here leave them out.
+ */
+const ASKING_REMINDER = /^(echo: )?\[console\] \S+ is waiting for your answer to its question/;
+const notIdleNudge = (t: string): boolean => t !== IDLE_TEAM_TEXT && t !== `echo: ${IDLE_TEAM_TEXT}` && !ASKING_REMINDER.test(t);
 const rawUserTexts = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'user_message' && notIdleNudge(i.text) ? [i.text] : []));
 const userTexts = (rt: Rt, id: string) => rawUserTexts(rt, id).map(noFooter);
 const replies = (rt: Rt, id: string) => rt.manager.transcript(id, 0, 1000).items.flatMap((i) => (i.kind === 'assistant_text' && notIdleNudge(i.text) ? [noFooter(i.text)] : []));
@@ -223,28 +227,26 @@ describe('spawn: who can, and how many', () => {
   it('a subagent cannot spawn, and has no console tool but request', () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
-    expect(svc.spawn(s, { owns: [], name: 'grandchild', task: 'x' })).toBe('error: subagents cannot spawn');
-    expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
-    expect(svc.handoffNote(s, 'n')).toBe('error: subagents have no console tools');
+    expect(svc.spawn(s, { owns: [], name: 'grandchild', task: 'x' })).toBe('error: workers cannot spawn');
+    expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: workers have no console tools');
+    expect(svc.handoffNote(s, 'n')).toBe('error: workers have no console tools');
     expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
     expect(svc.request(s, { title: 't', kind: 'question' })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
     expect(rt.manager.listAgents()).toHaveLength(2);
     expect(get(rt, s).status.board).toBeNull();
   });
 
-  it(`allows ${MAX_RUNNING_SUBAGENTS} running subagents and refuses the next one with a short error`, () => {
-    const { rt, svc, boss } = setup();
-    for (let i = 1; i <= MAX_RUNNING_SUBAGENTS; i++) spawn(rt, boss, `s${i}`, 'hang');
-    expect(svc.spawn(boss, { owns: [], name: 'one-too-many', task: 'hang' })).toBe(`error: ${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
-    expect(rt.manager.listAgents()).toHaveLength(1 + MAX_RUNNING_SUBAGENTS);
-    // another parent has its own six
-    const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
-    expect(svc.spawn(other, { owns: [], name: 'free', task: 'hang' })).toMatch(/^Started free\./);
+  it('maxConcurrentAgents is the only cap: a spawn over it is queued, never refused', () => {
+    const { rt, svc, boss } = setup({ maxConcurrent: 6 });
+    for (let i = 1; i <= 6; i++) spawn(rt, boss, `s${i}`, 'hang');
+    expect(svc.spawn(boss, { owns: [], name: 'one-more', task: 'hang' })).toMatch(/^Queued one-more: it starts when a worker slot is free \(6 working, cap 6\)\./);
+    expect(rt.manager.listAgents()).toHaveLength(8);
+    expect(get(rt, byName(rt, 'one-more').config.id).status).toMatchObject({ queued: 1, work: 'queued' });
   });
 
-  it('workers that reported and are idle do not count towards the limit', async () => {
-    const { rt, svc, boss } = setup();
-    for (let i = 1; i <= MAX_RUNNING_SUBAGENTS; i++) spawn(rt, boss, `done${i}`, `task ${i}`);
+  it('workers that reported and are idle do not take a worker slot', async () => {
+    const { rt, svc, boss } = setup({ maxConcurrent: 6 });
+    for (let i = 1; i <= 6; i++) spawn(rt, boss, `done${i}`, `task ${i}`);
     await until(() => rt.manager.listAgents().filter((a) => a.config.spawnedBy === boss).every((a) => a.reported === true));
     expect(svc.spawn(boss, { owns: [], name: 'fresh', task: 'hang' })).toMatch(/^Started fresh\./);
   });
@@ -497,7 +499,7 @@ describe('follow-ups (the parent\'s `message` to its worker)', () => {
   it('a worker cannot message its parent (it has no `message` tool); its report and its requests go back', () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
-    expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: subagents have no console tools');
+    expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: workers have no console tools');
   });
 });
 
@@ -614,7 +616,7 @@ describe('retiring workers (the parent calls finish)', () => {
     const idle = spawn(rt, boss, 'idle', 'hello');
     await until(() => isReported(rt, busy) && isReported(rt, idle));
     expect(svc.message(boss, { to: 'busy', text: 'hang' })).toBe('ok'); // a follow-up that never ends
-    await until(() => state(rt, busy) === 'working');
+    await until(() => state(rt, busy) === 'working' && rt.manager.queuedFor(boss) === 0 && state(rt, boss) === 'waiting'); // the boss read the reports
     expect(get(rt, busy)).toMatchObject({ reported: false, reports: 1 });
 
     expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (busy); finish again when they report\nteam: busy working <1m · idle reported, idle <1m Idle workers take more work by message.');
@@ -680,7 +682,7 @@ describe('finish guard', () => {
     const { rt, svc, boss } = setup();
     svc.board(boss, { add: ['Plan the page', 'Write the code', 'Check it'] });
     svc.board(boss, { update: [{ id: 'b1', status: 'done' }] });
-    expect(svc.finish(boss, { outcome: 'All done' })).toBe('Marked 2 open milestones done. ok: you are finished. Reply with one short closing line.');
+    expect(svc.finish(boss, { outcome: 'All done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     await until(() => isFinished(rt, boss));
   });
@@ -764,7 +766,7 @@ describe('the spawn route', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ text: 'Started scout. Its result will arrive as a message "[result from scout]".\nteam: scout working <1m' });
     const s = byName(rt, 'scout').config.id;
-    expect((await call(s, { name: 'x', task: 'y' })).json()).toEqual({ text: 'error: subagents cannot spawn' });
+    expect((await call(s, { name: 'x', task: 'y' })).json()).toEqual({ text: 'error: workers cannot spawn' });
     expect((await app.inject({ method: 'POST', url: '/api/console/spawn', headers: { 'x-agent-id': boss, 'x-agent-token': 'wrong' }, payload: {} })).statusCode).toBe(401);
   });
 

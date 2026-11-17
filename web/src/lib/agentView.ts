@@ -58,7 +58,8 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
       break;
     case 'queued':
       label = 'Queued';
-      detail = 'waiting for a worker slot';
+      // Only a worker waits for a worker slot; a top-level agent waits for the end of a turn.
+      detail = agent.config.spawnedBy ? 'waiting for a worker slot' : 'waiting for its turn';
       break;
     case 'starting':
       label = 'Starting';
@@ -116,13 +117,13 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
   return { tone: toneOf(work), label, detail, waiting };
 }
 
-/** Work states of a worker that still owes its parent a result (the server's list of what blocks `finish`, plus a usage limit). */
-const OWING: ReadonlySet<WorkState> = new Set(['starting', 'working', 'queued', 'paused', 'interrupted', 'limit', 'asking']);
-
-/** How many workers of `parentId` still owe it a result. */
+/**
+ * How many workers of `parentId` it is waiting for: unfinished, owing it a result (the server's `owes`), and not asking it a
+ * question (an asking worker waits for the parent, not the other way round).
+ */
 export function owingWorkers(agents: Iterable<AgentSummary | undefined>, parentId: string): number {
   let n = 0;
-  for (const a of agents) if (a && !a.finished && a.config.spawnedBy === parentId && OWING.has(a.status.work)) n++;
+  for (const a of agents) if (a && !a.finished && a.config.spawnedBy === parentId && a.owes === true && a.status.work !== 'asking') n++;
   return n;
 }
 

@@ -40,7 +40,7 @@ export function buildSummaryReport(input: SummaryInput): CompletionReport {
   if (items.length > 0) {
     const done = items.filter((i) => i.status === 'done');
     const left = items.filter((i) => i.status !== 'done');
-    let line = `Milestones: ${done.length} of ${items.length} done`;
+    let line = `Board: ${done.length} of ${items.length} done`;
     if (done.length > 0) line += ` (${done.map((i) => i.title).join(', ')})`;
     if (left.length > 0) line += `; not done: ${left.map((i) => (i.status === 'blocked' ? `${i.title} (blocked${i.note ? `: ${i.note}` : ''})` : i.title)).join(', ')}`;
     parts.push(`${line}.`);
@@ -48,6 +48,6 @@ export function buildSummaryReport(input: SummaryInput): CompletionReport {
   if (input.workedWith.length > 0) parts.push(`Messaged: ${input.workedWith.map((w) => w.name).join(', ')}.`);
   const last = input.lastText === null ? '' : oneLine(input.lastText);
   if (last !== '') parts.push(`Last message: ${clip(last, SUMMARY_LAST_TEXT)}`);
-  if (parts.length === 0) parts.push('Marked as finished. No milestones, messages or replies were recorded.');
+  if (parts.length === 0) parts.push('Marked as finished. No board items, messages or replies were recorded.');
   return { outcome: parts.join(' '), workedWith: input.workedWith, decisions: [], source: 'summary' };
 }

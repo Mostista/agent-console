@@ -8,7 +8,6 @@ import {
   DEFAULT_NOTIFICATIONS,
   DEFAULT_WORKER_EFFORT,
   DEFAULT_WORKER_MODEL,
-  MAX_RUNNING_SUBAGENTS,
   MESSAGE_POLICIES,
   WEEKLY_CUTOFF_DEFAULT,
   WEEKLY_CUTOFF_MAX,
@@ -64,7 +63,7 @@ import { REPORT_HOLD_MS, ReportBatcher, joinReports, shouldHold, type HeldReport
 import { composePrompt } from '../console/protocol.js';
 import { isBypass } from '../console/bypass.js';
 import { formatClock } from '../console/nudges.js';
-import type { AgentLite } from '../console/service.js';
+import type { AgentLite, AskingWorker } from '../console/service.js';
 import { ROLE_DEFAULTS, effectiveRolePrompt } from './roles.js';
 import { fallbackHandoffNote, formatContext, handoffAskText, handoffBlocker, handoffContinuationText, pickHandoffNote, shouldAskHandoff, type HandoffCheck } from './handoff.js';
 import {
@@ -80,7 +79,7 @@ import {
   uniqueSubagentName,
   neutralizeResultText,
 } from './subagent.js';
-import { RUNNING_TEAM_STATES, teamState, workState, type WorkInput } from './work-state.js';
+import { teamState, workState, type WorkInput } from './work-state.js';
 
 export type { MessageOrigin } from '../store.js';
 
@@ -256,7 +255,10 @@ interface Runtime {
   failures: number;
   /** Stalls since the last successful turn end: the first is restarted, the second is a failure. */
   stalls: number;
-  /** The user's own Stop ended its work, and nothing started it since. */
+  /**
+   * The user's own Stop ended its work (persisted). It holds: only a message from the user starts it again; messages from the console
+   * and from agents are stored and wait. Cleared when the user writes to it, resumes, revives it or starts a fresh session.
+   */
   stoppedByUser: boolean;
   /** The next exit is the quiet stop of an idle worker: nothing goes in the chat. */
   quietStop: boolean;
@@ -266,8 +268,11 @@ interface Runtime {
   owns: string[] | null;
   /** The user's messages since the agent last finished (persisted). */
   userRequests: string[];
-  /** A worker waiting for its parent's answer to its question (persisted). */
-  askedParent: boolean;
+  /**
+   * A worker waiting for its parent's answer to its question (persisted with the question's title): until the parent's next message, or
+   * the user's, its turn ends deliver no report. `since` is when it asked (ms, this.now; the server start for a mark made before it).
+   */
+  asked: { title: string | null; since: number } | null;
   /** Set when the agent finished: it sits on the Completed shelf, its process is stopped and nothing is delivered to it. */
   finished: FinishedInfo | null;
   /** The agent called `finish`: its report waits for the current turn to end, then the process is stopped. */
@@ -395,7 +400,8 @@ export class AgentManager {
         interruptedDoing: row.interruptedDoing,
         owns: row.owns,
         userRequests: row.userRequests,
-        askedParent: row.askedParent,
+        asked: row.askedParent ? { title: row.askedTitle, since: this.now() } : null,
+        stoppedByUser: row.stoppedByUser,
         finished: row.finished,
         awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
         // A task taken up before the restart: its message left the queue, so the next turn end of the worker reports.
@@ -470,7 +476,7 @@ export class AgentManager {
       idleSince: null,
       owns: null,
       userRequests: [],
-      askedParent: false,
+      asked: null,
       finished: null,
       pendingFinish: null,
       awaitingResult: false,
@@ -514,11 +520,6 @@ export class AgentManager {
       workerModel: workerModel !== undefined && findModel(workerModel) ? workerModel : DEFAULT_WORKER_MODEL,
       workerEffort: EFFORT_LEVELS.find((e) => e === workerEffort) ?? DEFAULT_WORKER_EFFORT,
     };
-  }
-
-  /** ConsoleAgents: a parent's message revived its retired worker. */
-  reviveAgent(id: string, by: string): AgentSummary {
-    return this.revive(id, by);
   }
 
   /** The saved notification preferences; the defaults when nothing valid is stored. */
@@ -574,6 +575,12 @@ export class AgentManager {
     const at = Date.parse(limit.resetsAt);
     const base = Number.isFinite(at) ? at : this.now() + LIMIT_FALLBACK_MS;
     return limit.kind === 'weekly_cutoff' ? base : base + LIMIT_SLACK_MS;
+  }
+
+  /** When the limit lifts, as the user and the agents read it: a clock time for the session window, a day and time for anything weekly (days away). */
+  private limitWhen(limit: UsageLimit): string {
+    const at = this.limitLiftAt(limit);
+    return limit.kind === 'five_hour' ? formatClock(at) : formatCutoffDate(new Date(at).toISOString());
   }
 
   private checkLimit(now: number): void {
@@ -634,7 +641,7 @@ export class AgentManager {
     const targets = [...this.runtimes.values()].filter((rt) => rt.interrupted === null && rt.finished === null && this.isMidTurn(rt));
     const marked = [...this.runtimes.values()].filter((rt) => rt.interrupted === 'limit');
     const names = [...new Set([...marked, ...targets].map((rt) => rt.config.name))];
-    const when = limit.kind === 'weekly_cutoff' ? formatCutoffDate(limit.resetsAt) : formatClock(this.limitLiftAt(limit));
+    const when = this.limitWhen(limit);
     const who = names.length === 0 ? 'No agent was running.' : `Interrupted ${names.length === 1 ? names[0] : `${names.length} agents (${names.join(', ')})`}: they continue then.`;
     this.log(`usage limit (${limit.kind}): nothing starts until ${when}`);
     const noteAgent = agentId ?? targets[0]?.config.id ?? this.runtimes.keys().next().value ?? null;
@@ -659,11 +666,20 @@ export class AgentManager {
     this.emitAll();
   }
 
-  /** Ends the limit: the agents it interrupted continue LIMIT_CONTINUE_GAP_MS apart (top-level agents first), then what waits is delivered. */
+  /**
+   * Ends the limit: the agents it interrupted continue LIMIT_CONTINUE_GAP_MS apart (top-level agents first), then what waits is delivered.
+   * Unless the weekly cutoff applies by then: it is entered instead and everything keeps waiting.
+   */
   private liftLimit(reason: string): void {
     if (!this.limit) return;
     this.limit = null;
     this.cancel('limit');
+    // The weekly window may have passed the cutoff while a plan limit was in force: then the cutoff starts now and nobody continues.
+    this.evaluateCutoff(null);
+    if (this.limit) {
+      this.log(`usage limit lifted (${reason}), but the weekly cutoff applies now`);
+      return;
+    }
     const now = this.now();
     const interrupted = [...this.runtimes.values()].filter((rt) => rt.interrupted === 'limit');
     const ordered = [...interrupted.filter((rt) => rt.config.spawnedBy == null), ...interrupted.filter((rt) => rt.config.spawnedBy != null)];
@@ -788,11 +804,12 @@ export class AgentManager {
     return this.runtimes.get(id)?.config.spawnedBy != null;
   }
 
-  /** Names of the parent's workers that keep it from finishing: working, queued, paused, interrupted or asking (see teamOf). */
+  /**
+   * Names of the parent's workers that keep it from finishing: every unfinished member that owes it a result (a task or follow-up not
+   * reported yet, or a question it asked; whatever its process is doing). A member that owes nothing never holds the finish up.
+   */
   runningSubagents(parentId: string): string[] {
-    return this.teamOf(parentId)
-      .filter((e) => RUNNING_TEAM_STATES.has(e.state))
-      .map((e) => e.name);
+    return [...this.runtimes.values()].filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.awaitingResult).map((rt) => rt.config.name);
   }
 
   /** The `team` tool: one entry per worker the agent spawned (retired ones included), in the order they were made. */
@@ -822,14 +839,15 @@ export class AgentManager {
    * The parent retires one of its workers (`team { retire }`, or `finish`): the process is stopped and it goes to the Completed shelf.
    * Its outcome is its last report, `failed: <reason>` when it errored, or `no report` when it never reported (source 'agent', worked
    * with the parent). `reason` is the journal line, default "Retired by <parent>". Throws a short ApiError for a worker that is not the
-   * parent's, is still at work, or is retired already.
+   * parent's, still owes it a result, or is retired already. A worker that owes nothing is retired even mid-turn (answering the user):
+   * its process is stopped first.
    */
   async retireWorker(parentId: string, childId: string, reason?: string): Promise<void> {
     const parent = this.mustGet(parentId);
     const rt = this.mustGet(childId);
     if (rt.config.spawnedBy !== parentId) throw badRequest(`${rt.config.name} is not your worker`);
     if (rt.finished !== null) throw new ApiError(409, 'finished', `${rt.config.name} already retired`);
-    if (RUNNING_TEAM_STATES.has(this.memberState(rt))) throw new ApiError(409, 'working', `${rt.config.name} is still working`);
+    if (rt.awaitingResult) throw new ApiError(409, 'working', `${rt.config.name} is still working`);
     const outcome =
       rt.state === 'error'
         ? `failed: ${firstLine(rt.error ?? '') || 'the turn failed'}`
@@ -846,8 +864,9 @@ export class AgentManager {
   }
 
   /**
-   * The parent finished: every worker of it that is not at work is retired (see retireWorker), errored and never-reported ones
-   * included. A worker at work (the console refuses `finish` then) is left alone. Resolves with their names once they are on the shelf.
+   * The parent finished: every worker it spawned that owes it nothing is retired (see retireWorker), errored, never-reported ones and
+   * ones mid-turn with the user included. A worker that owes a result (the console refuses `finish` then) is left alone. Resolves with
+   * their names once they are on the shelf.
    */
   async retireWorkers(parentId: string): Promise<string[]> {
     const parent = this.runtimes.get(parentId);
@@ -855,7 +874,7 @@ export class AgentManager {
     const retired: string[] = [];
     const jobs: Promise<void>[] = [];
     for (const rt of [...this.runtimes.values()]) {
-      if (rt.config.spawnedBy !== parentId || rt.finished !== null || RUNNING_TEAM_STATES.has(this.memberState(rt))) continue;
+      if (rt.config.spawnedBy !== parentId || rt.finished !== null || rt.awaitingResult) continue;
       // A member the user made is the user's to finish: only the workers this parent spawned leave with it.
       if (rt.config.spawned !== true) continue;
       retired.push(rt.config.name);
@@ -873,17 +892,15 @@ export class AgentManager {
    */
   spawnSubagent(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary {
     const parent = this.mustGet(parentId);
-    if (parent.config.spawnedBy != null) throw badRequest('subagents cannot spawn');
+    if (parent.config.spawnedBy != null) throw badRequest('workers cannot spawn');
     if (parent.config.role !== 'orchestrator') throw new ApiError(403, 'not_orchestrator', 'only an orchestrator can spawn workers');
     if (parent.finished) throw new ApiError(409, 'finished', `${parent.config.name} has finished`);
     // A spawn from a turn that was still running when the pause began (the turn is being stopped).
-    if (this.teamPaused || parent.paused) throw new ApiError(409, 'team_paused', 'the user paused the team; end your turn');
+    if (this.teamPaused) throw new ApiError(409, 'team_paused', 'the user paused the team; end your turn');
+    if (parent.paused) throw new ApiError(409, 'paused', 'the user paused you; end your turn');
     const task = input.task.trim();
     if (task === '') throw badRequest('task is required');
     const settings = this.getSettings();
-    if (this.runningSubagents(parentId).length >= MAX_RUNNING_SUBAGENTS) {
-      throw new ApiError(409, 'too_many_subagents', `${MAX_RUNNING_SUBAGENTS} subagents are already running, wait for their results`);
-    }
     const owners = [...this.runtimes.values()]
       .filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.owns !== null)
       .map((rt) => ({ name: rt.config.name, owns: rt.owns! }));
@@ -928,7 +945,7 @@ export class AgentManager {
   spawnWait(id: string): string | null {
     const rt = this.mustGet(id);
     if (rt.inFlight.length > 0 || this.isActive(rt) || rt.queue.length === 0) return null;
-    if (this.limit) return `the usage limit was reached, it starts at ${formatClock(this.limitLiftAt(this.limit))}`;
+    if (this.limit) return `the usage limit was reached, it starts at ${this.limitWhen(this.limit)}`;
     return `it starts when a worker slot is free (${this.activeWorkers()} working, cap ${this.getSettings().maxConcurrentAgents})`;
   }
 
@@ -965,10 +982,7 @@ export class AgentManager {
     rt.awaitingResult = false;
     rt.turnOwes = false;
     rt.workStartedAt = null;
-    if (rt.askedParent) {
-      rt.askedParent = false;
-      this.store.setAskedParent(rt.config.id, false);
-    }
+    this.clearAsked(rt);
     this.store.setResultSent(rt.config.id, true);
   }
 
@@ -1014,6 +1028,11 @@ export class AgentManager {
       if (options.origin !== 'user') throw new ApiError(409, 'finished', `${rt.config.name} has finished`);
       this.revive(id);
     }
+    // A worker the user stopped takes no work from its parent: stored, the task would sit behind the Stop while the parent waits
+    // for a result that nothing produces. The parent hears it at once and can plan around it.
+    if (options.origin === 'parent' && rt.stoppedByUser) {
+      throw new ApiError(409, 'stopped_by_user', `${rt.config.name} was stopped by the user: it takes no work until the user writes to it`);
+    }
     this.checkLimit(this.now());
     const images = options.images && options.images.length > 0 ? options.images : null;
     const fields: Omit<QueueRow, 'id'> = { agentId: id, at: this.iso(), origin: options.origin, fromId: options.fromId ?? null, text, images };
@@ -1025,6 +1044,9 @@ export class AgentManager {
         rt.userRequests = requests;
         this.store.setUserRequests(id, requests);
       }
+      // The user wrote to it: a Stop no longer holds, and a question it asked its parent counts as answered (by the user).
+      this.clearStoppedByUser(rt);
+      this.clearAsked(rt);
     }
     if (options.origin === 'parent' && rt.config.spawnedBy != null) {
       if (!rt.awaitingResult) {
@@ -1032,10 +1054,7 @@ export class AgentManager {
         rt.workStartedAt = this.now();
         this.store.setResultSent(id, false);
       }
-      if (rt.askedParent) {
-        rt.askedParent = false;
-        this.store.setAskedParent(id, false);
-      }
+      this.clearAsked(rt);
     }
     const held = this.holdReason(rt);
     if (held) this.record(rt, [{ kind: 'status', ts: this.iso(), status: 'held', detail: held }]);
@@ -1044,21 +1063,40 @@ export class AgentManager {
     return { queued: !rt.inFlight.includes(rowId), agent: this.summary(rt) };
   }
 
-  /** Why a stored message cannot be taken now because of a pause or a limit (the transcript's `held` line), or null. */
+  /** Why a stored message cannot be taken now because of a pause, a limit or the user's Stop (the transcript's `held` line), or null. */
   private holdReason(rt: Runtime): string | null {
     if (rt.paused) return 'paused';
     if (this.teamPaused) return 'team paused';
     if (this.limit) return 'usage limit';
+    if (this.heldByStop(rt)) return 'you stopped this agent; write to it to continue';
     return null;
   }
 
+  /** The user's Stop holds the agent: nothing from the user waits for it (a user message clears the flag; this covers a restart in between). */
+  private heldByStop(rt: Runtime): boolean {
+    return rt.stoppedByUser && !rt.queue.some((r) => r.origin === 'user');
+  }
+
+  private clearStoppedByUser(rt: Runtime): void {
+    if (!rt.stoppedByUser) return;
+    rt.stoppedByUser = false;
+    this.store.setStoppedByUser(rt.config.id, false);
+  }
+
+  /** The worker's question is answered (or moot): its next turn end that owes the parent a result is a report again. */
+  private clearAsked(rt: Runtime): void {
+    if (rt.asked === null) return;
+    rt.asked = null;
+    this.store.setAskedParent(rt.config.id, null);
+  }
+
   /**
-   * True when the agent may be given its stored messages now: not finished, not paused (itself or the team), no usage limit, no
-   * restart or handoff in flight, no interrupted turn waiting, and either its process is alive and accepting, or it is top-level
-   * (they always run), or a worker slot is free.
+   * True when the agent may be given its stored messages now: not finished, not paused (itself or the team), no usage limit, not held
+   * by the user's Stop, no restart or handoff in flight, no interrupted turn waiting, and either its process is alive and accepting,
+   * or it is top-level (they always run), or a worker slot is free.
    */
   private canTake(rt: Runtime): boolean {
-    if (rt.finished || rt.paused || this.teamPaused || this.limit !== null || this.shuttingDown) return false;
+    if (rt.finished || rt.paused || this.teamPaused || this.limit !== null || this.shuttingDown || this.heldByStop(rt)) return false;
     if (rt.restart !== null || rt.handoff !== null || rt.interrupted !== null) return false;
     if (rt.proc?.alive) return rt.proc.accepting;
     return rt.config.spawnedBy == null || this.activeWorkers() < this.getSettings().maxConcurrentAgents;
@@ -1129,14 +1167,19 @@ export class AgentManager {
 
   /**
    * The user's own Stop: drops the agent's stored messages and any interrupted turn, and stops its process (graceful, then kill).
-   * A worker that owes its parent a result: the parent is told it failed (stopped by the user).
+   * A worker that owes its parent a result: the parent is told it failed (stopped by the user). The Stop holds until the user writes
+   * to it (or resumes, revives it, starts a fresh session): what the console and other agents send meanwhile is stored and waits.
+   * Its own workers keep running; their reports wait in its queue.
    */
   async stop(id: string): Promise<AgentSummary> {
     const rt = this.mustGet(id);
     rt.token++; // cancels a config-change restart that is still waiting for the old process to exit, and pending retries
     this.dropQueue(rt);
     this.clearInterrupted(rt);
-    rt.stoppedByUser = true;
+    if (!rt.stoppedByUser) {
+      rt.stoppedByUser = true;
+      this.store.setStoppedByUser(id, true);
+    }
     const owed = rt.awaitingResult;
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
     else if (rt.state !== 'idle' && rt.state !== 'stopped' && rt.state !== 'error') this.setState(rt, 'stopped', null);
@@ -1257,7 +1300,10 @@ export class AgentManager {
     return this.summary(rt);
   }
 
-  /** Ends the agent's own pause: its interrupted turn continues and its stored messages are delivered. 409 while the whole team is paused. */
+  /**
+   * Ends the agent's own pause (and a Stop that holds it): its interrupted turn continues (cut by a pause, or by a restart whose grace a
+   * team pause cancelled) and its stored messages are delivered. 409 while the whole team is paused.
+   */
   resume(id: string): AgentSummary {
     const rt = this.mustGet(id);
     if (this.teamPaused) throw new ApiError(409, 'team_paused', 'the team is paused: use Resume all');
@@ -1265,7 +1311,8 @@ export class AgentManager {
       rt.paused = false;
       this.store.setPaused(id, false);
     }
-    if (rt.interrupted === 'pause') this.continueInterrupted(rt);
+    this.clearStoppedByUser(rt);
+    if (rt.interrupted === 'pause' || rt.interrupted === 'restart') this.continueInterrupted(rt);
     this.pump(rt);
     this.emitAgent(rt);
     return this.summary(rt);
@@ -1328,6 +1375,7 @@ export class AgentManager {
     const rt = this.mustGet(id);
     rt.token++;
     this.clearInterrupted(rt);
+    this.clearStoppedByUser(rt);
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
     if (rt.awaitingResult && rt.queue.length === 0 && !this.shuttingDown) this.subagentGaveUp(rt, 'its memory was cleared by the user');
     const old = rt.session;
@@ -1474,6 +1522,7 @@ export class AgentManager {
     if (!rt.finished) throw new ApiError(409, 'not_finished', `${rt.config.name} has not finished`);
     rt.finished = null;
     this.store.setFinished(id, null);
+    this.clearStoppedByUser(rt);
     this.journal.event(id, 'revived', by ? `Revived by ${by}` : 'Revived');
     if (rt.state === 'error') this.setState(rt, 'stopped', null);
     else this.emitAgent(rt);
@@ -1622,7 +1671,7 @@ export class AgentManager {
     return { items, lastSeq: this.store.lastSeq(id) };
   }
 
-  /** For tests and the smoke script: how the current process was launched. */
+  /** For tests: how the current process was launched. */
   inspect(id: string): AgentInspection {
     const rt = this.mustGet(id);
     return { pid: rt.proc?.pid, launch: rt.lastLaunch, cumulativeIncludesPrior: rt.lastIncludesPrior };
@@ -2031,7 +2080,6 @@ export class AgentManager {
     rt.proc = proc;
     rt.inFlight = [];
     rt.error = null;
-    rt.stoppedByUser = false;
     rt.idleSince = null;
     this.setState(rt, 'starting', null);
     this.record(rt, [{ kind: 'status', ts: this.iso(), status: resume ? 'resumed' : 'started', detail: rt.config.model }]);
@@ -2104,7 +2152,7 @@ export class AgentManager {
 
   /**
    * The turn after the ask ended: takes the note (saved with `handoff_note` since the ask, else the last reply, else a fallback built
-   * from the milestones), ends the session with reason `handoff`, starts generation N+1 on a new session id with the milestones kept,
+   * from the board), ends the session with reason `handoff`, starts generation N+1 on a new session id with the board kept,
    * and sends the note as its first message. Like a config-change restart, the agent never shows as stopped in between; messages
    * that arrive meanwhile are stored and follow the note.
    */
@@ -2135,7 +2183,7 @@ export class AgentManager {
         rt.contextTokens = 0;
         rt.contextWindow = null;
         rt.fastMode = null;
-        this.journal.event(id, 'handoff', `Handed off to gen ${nextGen} at ${formatContext(ask.context)} context (${picked ? (picked.source === 'note' ? 'note saved' : 'note from the reply') : 'no note: milestones only'})`);
+        this.journal.event(id, 'handoff', `Handed off to gen ${nextGen} at ${formatContext(ask.context)} context (${picked ? (picked.source === 'note' ? 'note saved' : 'note from the reply') : 'no note: board only'})`);
         rt.handoffFirstTurn = true;
         rt.handoffGrace = true;
         const text = handoffContinuationText(nextGen, note);
@@ -2313,7 +2361,7 @@ export class AgentManager {
     rt.handoffFirstTurn = false;
     // A reply goes to whoever started the work: only a worker that owes its parent a result reports. A worker waiting for its
     // parent's answer to its question keeps owing: the turn that follows the answer reports.
-    if (!turn.isError && rt.config.spawnedBy != null && rt.turnOwes && !rt.askedParent && !rt.finished && rt.handoff?.phase !== 'asked' && !noteTurn) {
+    if (!turn.isError && rt.config.spawnedBy != null && rt.turnOwes && rt.asked === null && !rt.finished && rt.handoff?.phase !== 'asked' && !noteTurn) {
       rt.turnOwes = false;
       this.onSubagentTurnEnded(rt, turn);
     }
@@ -2429,7 +2477,7 @@ export class AgentManager {
     const parents = new Set<string>();
     for (const rt of this.runtimes.values()) {
       const parentId = rt.config.spawnedBy;
-      if (parentId == null || rt.finished || !rt.awaitingResult || rt.askedParent || rt.interrupted !== null || rt.queue.length > 0 || rt.reports === 0) continue;
+      if (parentId == null || rt.finished || !rt.awaitingResult || rt.asked !== null || rt.interrupted !== null || rt.queue.length > 0 || rt.reports === 0) continue;
       if (!this.runtimes.has(parentId)) continue;
       const text = this.heldReportText(rt.config.id);
       if (text === null) continue;
@@ -2464,6 +2512,7 @@ export class AgentManager {
   /** A worker that will never produce the result it owes (crashed, stopped, deleted before it finished): the parent is told, once. */
   private subagentGaveUp(rt: Runtime, reason: string): void {
     rt.turnOwes = false;
+    this.clearAsked(rt); // its question is moot: the parent is not reminded of it any more
     this.markReported(rt, true);
     this.reportToParent(rt, formatFailureMessage(rt.config.name, reason), `Failed: ${reason}`, true);
   }
@@ -2645,6 +2694,7 @@ export class AgentManager {
       // A worker that has delivered a result and is idle again (nothing owed, no turn running).
       reported: worker && rt.reports > 0 && !rt.awaitingResult && !this.isActive(rt) && rt.state !== 'error',
       reports: worker ? rt.reports : 0,
+      owes: worker && rt.awaitingResult,
     };
   }
 
@@ -2664,7 +2714,7 @@ export class AgentManager {
       worker: rt.config.spawnedBy != null,
       owes: rt.awaitingResult,
       reports: rt.reports,
-      askedParent: rt.askedParent,
+      askedParent: rt.asked !== null,
       stoppedByUser: rt.stoppedByUser,
       talked: rt.session !== null,
     };
@@ -2727,14 +2777,36 @@ export class AgentManager {
 
   /**
    * ConsoleAgents: a worker asked its parent a question (`request`). Until the parent's next message its turn ends deliver no report
-   * (it still owes one), `team` shows it as asking, and the parent's `finish` names it.
+   * (it still owes one), `team` shows it as asking, and the parent's `finish` names it. `title` is the question's (a second question
+   * replaces it; the wait counts from the first).
    */
-  markAskedParent(id: string): void {
+  markAskedParent(id: string, title: string): void {
     const rt = this.mustGet(id);
-    if (rt.config.spawnedBy == null || rt.askedParent) return;
-    rt.askedParent = true;
-    this.store.setAskedParent(id, true);
+    if (rt.config.spawnedBy == null) return;
+    rt.asked = { title, since: rt.asked?.since ?? this.now() };
+    this.store.setAskedParent(id, title);
     this.emitAgent(rt);
+  }
+
+  /**
+   * ConsoleAgents: the unfinished workers waiting for their parent's answer to a question, with the question's title, since when they
+   * wait, and whether the parent is mid-turn (it may still answer in that turn). Only the workers of `parentId` when given.
+   */
+  askingWorkers(parentId?: string): AskingWorker[] {
+    const out: AskingWorker[] = [];
+    for (const rt of this.runtimes.values()) {
+      const p = rt.config.spawnedBy;
+      if (p == null || rt.asked === null || rt.finished !== null || (parentId !== undefined && p !== parentId)) continue;
+      const parent = this.runtimes.get(p);
+      if (!parent || parent.finished !== null) continue;
+      out.push({ id: rt.config.id, name: rt.config.name, parentId: p, title: rt.asked.title, since: rt.asked.since, parentMidTurn: this.isMidTurn(parent) });
+    }
+    return out;
+  }
+
+  /** ConsoleAgents: how many stored messages wait for the agent (written to its process and not taken up yet, or not written). */
+  queuedFor(id: string): number {
+    return this.mustGet(id).queue.length;
   }
 
   /** The folder the agent works in: its own working folder, else the shared workspace. Throws 404 for an unknown agent. */

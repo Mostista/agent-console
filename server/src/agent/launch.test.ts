@@ -4,6 +4,7 @@ import {
   COORDINATOR_TOOLS,
   DISALLOWED_TOOLS,
   LEAN_TOOLS,
+  ORCHESTRATOR_DISALLOWED_TOOLS,
   buildAgentSettings,
   buildHookSettings,
   buildLaunch,
@@ -273,7 +274,6 @@ describe('owns-guard hook', () => {
     const env = buildLaunch({ ...lean, levers: { ...worker, owns } }, globals).env;
     expect(JSON.parse(env.CONSOLE_OWNS!)).toEqual(['src/a.ts', 'tests/']);
     expect(env.CONSOLE_OWNS_SET).toBe('1');
-    expect(env.CONSOLE_OWNS_MODE).toBeUndefined();
     expect(env.CONSOLE_WORKDIR).toBe('C:/ws');
     // an empty list is a real list: the worker owns nothing, the hook blocks every write
     const none = buildLaunch({ ...lean, levers: { ...worker, owns: [] } }, globals).env;
@@ -285,8 +285,8 @@ describe('owns-guard hook', () => {
   });
 
   it("the hooks' variables are never inherited from the server's environment, for any agent", () => {
-    const baseEnv = { PATH: 'p', CONSOLE_OWNS: '["*"]', CONSOLE_OWNS_SET: '1', CONSOLE_OWNS_MODE: 'warn', CONSOLE_WORKDIR: 'C:/elsewhere', CONSOLE_ROLE: 'orchestrator' };
-    const keys = ['CONSOLE_OWNS', 'CONSOLE_OWNS_SET', 'CONSOLE_OWNS_MODE', 'CONSOLE_WORKDIR', 'CONSOLE_ROLE'] as const;
+    const baseEnv = { PATH: 'p', CONSOLE_OWNS: '["*"]', CONSOLE_OWNS_SET: '1', CONSOLE_WORKDIR: 'C:/elsewhere', CONSOLE_ROLE: 'orchestrator' };
+    const keys = ['CONSOLE_OWNS', 'CONSOLE_OWNS_SET', 'CONSOLE_WORKDIR', 'CONSOLE_ROLE'] as const;
     for (const levers of [undefined, worker, { worker: false, orchestrator: false }]) {
       const env = buildLaunch({ ...lean, levers }, { ...globals, baseEnv }).env;
       for (const k of keys) expect(env[k], `${k} with levers ${JSON.stringify(levers)}`).toBeUndefined();
@@ -294,7 +294,7 @@ describe('owns-guard hook', () => {
     }
     // a worker gets its own values, not the inherited ones
     const own = buildLaunch({ ...lean, levers: { ...worker, owns: ['a.ts'] } }, { ...globals, baseEnv }).env;
-    expect([own.CONSOLE_OWNS, own.CONSOLE_OWNS_SET, own.CONSOLE_WORKDIR, own.CONSOLE_OWNS_MODE, own.CONSOLE_ROLE]).toEqual(['["a.ts"]', '1', 'C:/ws', undefined, undefined]);
+    expect([own.CONSOLE_OWNS, own.CONSOLE_OWNS_SET, own.CONSOLE_WORKDIR, own.CONSOLE_ROLE]).toEqual(['["a.ts"]', '1', 'C:/ws', undefined]);
   });
 });
 
@@ -367,13 +367,15 @@ describe('built-in subagents and the write guard', () => {
   const guard = 'C:\\h\\write-guard-hook.mjs';
   type Pre = { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }> } };
 
-  it('every agent gets one --disallowedTools Agent,Task, in both modes and for every kind of agent', () => {
+  it('every agent gets one --disallowedTools: Agent,Task, and an orchestrator also loses the file-editing tools, in both modes', () => {
     expect(DISALLOWED_TOOLS).toBe('Agent,Task');
+    expect(ORCHESTRATOR_DISALLOWED_TOOLS).toBe('Agent,Task,Write,Edit,MultiEdit,NotebookEdit');
     for (const mode of ['off', 'lean'] as const) {
-      for (const levers of [undefined, { worker: true, orchestrator: false }, { worker: false, orchestrator: true }]) {
+      for (const levers of [undefined, { worker: true, orchestrator: false }, { worker: false, orchestrator: false }, { worker: false, orchestrator: true }]) {
         const { args } = buildLaunch({ ...base, mode, levers, allowedTools: ['mcp__console'] }, globals);
         expect(args.filter((a) => a === '--disallowedTools'), mode).toHaveLength(1);
-        expect(args[args.indexOf('--disallowedTools') + 1], mode).toBe('Agent,Task');
+        const expected = levers?.orchestrator ? 'Agent,Task,Write,Edit,MultiEdit,NotebookEdit' : 'Agent,Task';
+        expect(args[args.indexOf('--disallowedTools') + 1], `${mode} ${JSON.stringify(levers)}`).toBe(expected);
       }
     }
   });

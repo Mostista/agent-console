@@ -1,11 +1,11 @@
 /** Pure helpers for the agent panel's Timeline tab and the team Activity feed: merging live events into the fetched list, filter chips, splitting a line around a name. */
 import type { TimelineEvent, TimelineKind } from '@console/shared';
 
-export type TimelineFilter = 'all' | 'milestones' | 'messages' | 'requests' | 'lifecycle' | 'errors';
+export type TimelineFilter = 'all' | 'board' | 'messages' | 'requests' | 'lifecycle' | 'errors';
 
 export const TIMELINE_FILTERS: ReadonlyArray<{ id: TimelineFilter; label: string }> = [
   { id: 'all', label: 'All' },
-  { id: 'milestones', label: 'Milestones' },
+  { id: 'board', label: 'Board' },
   { id: 'messages', label: 'Messages' },
   { id: 'requests', label: 'Requests' },
   { id: 'lifecycle', label: 'Lifecycle' },
@@ -13,7 +13,7 @@ export const TIMELINE_FILTERS: ReadonlyArray<{ id: TimelineFilter; label: string
 ];
 
 const GROUP: Record<TimelineKind, Exclude<TimelineFilter, 'all'>> = {
-  milestone: 'milestones',
+  milestone: 'board',
   message_sent: 'messages',
   message_received: 'messages',
   request: 'requests',

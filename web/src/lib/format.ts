@@ -95,15 +95,6 @@ export function toolArgSummary(name: string, input: Record<string, unknown>): st
       return `to ${str('to') ?? '?'}: ${firstLine(str('text') ?? '')}`;
     case 'mcp__console__request':
       return `${str('kind') ?? 'request'}: ${firstLine(str('title') ?? '')}`;
-    case 'mcp__console__milestones': {
-      if (Array.isArray(input.set)) return `set ${input.set.length} milestones`;
-      const parts: string[] = [];
-      if (typeof input.completed === 'number') parts.push(`${input.completed} done`);
-      if (Array.isArray(input.done)) parts.push(`done ${input.done.map((i) => `#${Number(i) + 1}`).join(', ')}`);
-      if (typeof input.done === 'number') parts.push(`done #${input.done + 1}`);
-      if (typeof input.current === 'number') parts.push(`now #${input.current + 1}`);
-      return parts.join(' · ');
-    }
     case 'mcp__console__board': {
       const parts: string[] = [];
       const count = (v: unknown) => (Array.isArray(v) ? v.length : v === undefined ? 0 : 1);

@@ -6,9 +6,8 @@ import type { Board } from './inbox.js';
 /**
  * - orchestrator / worker / reviewer: the three real roles (each has a default role prompt on the server)
  * - none: no role; `customRole` holds an optional display name (e.g. "Scribe")
- * - governor: reserved for a periodic team review; never offered in pickers
  */
-export type AgentRole = 'orchestrator' | 'worker' | 'reviewer' | 'none' | 'governor';
+export type AgentRole = 'orchestrator' | 'worker' | 'reviewer' | 'none';
 
 /** Values accepted by the CLI's `--effort` flag. */
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -151,4 +150,9 @@ export interface AgentSummary {
   reported?: boolean;
   /** Workers: how many results (`[result from <name>]`) it has delivered so far. Missing: 0. */
   reports?: number;
+  /**
+   * Workers: true while it owes its parent a result (it was given a task or a follow-up, or it asked its parent a question, and has
+   * not reported since). Only owing workers hold their parent's `finish` up. Missing: false.
+   */
+  owes?: boolean;
 }

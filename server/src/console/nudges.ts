@@ -53,6 +53,19 @@ export function noReportNudge(worker: { id: string; name: string; parentId: stri
   };
 }
 
+/** A worker asked its parent a question with `request` and nothing answered it: the parent is reminded (key `asking|<workerId>`). */
+export function askingNudge(worker: { id: string; name: string; parentId: string; title: string | null }): Nudge {
+  const question = worker.title === null ? 'its question' : `its question "${clip(oneLine(worker.title), 80)}"`;
+  return {
+    key: `asking|${worker.id}`,
+    to: worker.parentId,
+    text: `[console] ${oneLine(worker.name)} is waiting for your answer to ${question}: answer it with message.`,
+  };
+}
+
+/** A worker that has asked its parent this long ago, with the parent not mid-turn, gets its parent reminded from the tick. */
+export const ASKING_WAIT_MS = 10 * 60_000;
+
 /**
  * "decide it yourself and continue unless it is irreversible": one nudge per open question or approval (the `request` tool or a
  * chat-made card) that has waited STALE_REQUEST_MS for the user. `items` are the pending ones whose nudge has not gone out yet (the

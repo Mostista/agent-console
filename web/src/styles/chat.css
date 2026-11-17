@@ -454,7 +454,7 @@
   border: 1.5px solid var(--bg);
 }
 
-/* ---------- subagents ---------- */
+/* ---------- workers ---------- */
 
 /* a `spawn` tool call in the parent's chat: "Started <name>", the first line of the task, the model chip */
 .spawn {
@@ -537,7 +537,7 @@ button.spawn:hover .sp-go {
   overflow-wrap: anywhere;
 }
 
-/* a subagent's result in the parent's chat: a note card, the body is markdown clamped like a message from another agent */
+/* a worker's result in the parent's chat: a note card, the body is markdown clamped like a message from another agent */
 .note-head .res-name {
   flex: 0 1 auto;
   min-width: 0;
@@ -596,7 +596,7 @@ button.spawn:hover .sp-go {
   mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
 }
 
-/* the line above a subagent's composer */
+/* the line above a worker's composer */
 .sub-note {
   display: flex;
   align-items: baseline;

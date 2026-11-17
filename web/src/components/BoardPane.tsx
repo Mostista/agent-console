@@ -33,10 +33,10 @@ function Owner({ name }: { name: string }) {
 }
 
 /**
- * The agent panel's Board tab (mockup: .ms, the Milestones list): a check for each done item, a marker on the one in progress,
+ * The agent panel's Board tab (mockup: .ms): a check for each done item, a marker on the one in progress,
  * amber for a blocked item with its note under the title, the owner's sprite on items that have one, dropped items muted.
  */
-export function MilestonesPane({ agent }: { agent: AgentSummary }) {
+export function BoardPane({ agent }: { agent: AgentSummary }) {
   const board = agent.status.board;
   if (!board || board.items.length === 0) {
     return (

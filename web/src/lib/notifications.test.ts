@@ -264,20 +264,20 @@ describe('observeUsage', () => {
   });
 });
 
-describe('observeTimeline: milestones', () => {
+describe('observeTimeline: board items done', () => {
   const agents = map(agent('a'), agent('b'));
   let n = 0;
-  const ms = (agentId: string, over: Partial<TimelineEvent> = {}): TimelineEvent => ({ id: `m${++n}`, agentId, at: iso(1000), kind: 'milestone', text: `Reached milestone ${n}`, ...over });
+  const ms = (agentId: string, over: Partial<TimelineEvent> = {}): TimelineEvent => ({ id: `m${++n}`, agentId, at: iso(1000), kind: 'milestone', text: `Done ${n} of 9: item ${n}`, ...over });
   const team = (every: number): NotificationSettings => settings({ milestones: { enabled: true, sound: false, every, scope: 'team' } });
   const per = (every: number): NotificationSettings => settings({ milestones: { enabled: true, sound: false, every, scope: 'agent' } });
 
-  it('team-wide: fires every X milestones across all agents', () => {
+  it('team-wide: fires every X done items across all agents', () => {
     const e = createEngine(T0);
     const s = team(3);
     expect(observeTimeline(e, ms('a'), s, agents)).toEqual([]);
     expect(observeTimeline(e, ms('b'), s, agents)).toEqual([]);
     const out = observeTimeline(e, ms('a'), s, agents);
-    expect(out).toMatchObject([{ kind: 'milestones', title: '3 more milestones reached', target: { kind: 'agent', agentId: 'a' } }]);
+    expect(out).toMatchObject([{ kind: 'milestones', title: '3 more board items done', target: { kind: 'agent', agentId: 'a' } }]);
     expect(observeTimeline(e, ms('b'), s, agents)).toEqual([]);
     expect(observeTimeline(e, ms('b'), s, agents)).toEqual([]);
     expect(observeTimeline(e, ms('b'), s, agents)).toHaveLength(1);
@@ -289,14 +289,14 @@ describe('observeTimeline: milestones', () => {
     expect(observeTimeline(e, ms('a'), s, agents)).toEqual([]);
     expect(observeTimeline(e, ms('b'), s, agents)).toEqual([]);
     const out = observeTimeline(e, ms('a'), s, agents);
-    expect(out).toMatchObject([{ title: 'A reached 2 more milestones', target: { kind: 'agent', agentId: 'a' } }]);
+    expect(out).toMatchObject([{ title: 'A marked 2 more board items done', target: { kind: 'agent', agentId: 'a' } }]);
     expect(observeTimeline(e, ms('b'), s, agents)).toHaveLength(1);
   });
 
-  it('every = 1 notifies on each milestone', () => {
+  it('every = 1 notifies on each done item', () => {
     const e = createEngine(T0);
-    expect(observeTimeline(e, ms('a'), team(1), agents)).toMatchObject([{ title: 'Milestone reached' }]);
-    expect(observeTimeline(e, ms('a'), per(1), agents)).toMatchObject([{ title: 'A reached a milestone' }]);
+    expect(observeTimeline(e, ms('a'), team(1), agents)).toMatchObject([{ title: 'Board item done' }]);
+    expect(observeTimeline(e, ms('a'), per(1), agents)).toMatchObject([{ title: 'A marked a board item done' }]);
   });
 
   it('counts an event once, even if it arrives twice', () => {
@@ -315,7 +315,7 @@ describe('observeTimeline: milestones', () => {
     expect(observeTimeline(e, ms('a', { at: iso(-3_600_000) }), s, agents)).toEqual([]);
   });
 
-  it('keeps counting while milestone notifications are off (decide drops them), so turning them on is not a restart', () => {
+  it('keeps counting while these notifications are off (decide drops them), so turning them on is not a restart', () => {
     const e = createEngine(T0);
     const off = settings({ milestones: { enabled: false, sound: false, every: 2, scope: 'team' } });
     expect(observeTimeline(e, ms('a'), off, agents)).toEqual([]);

@@ -32,8 +32,8 @@ export interface Notice extends NotifyCandidate {
   sound: boolean;
 }
 
-export const MILESTONE_EVERY_MIN = 1;
-export const MILESTONE_EVERY_MAX = 100;
+export const BOARD_EVERY_MIN = 1;
+export const BOARD_EVERY_MAX = 100;
 /** Usage crossing this fraction of the 5-hour or weekly window notifies (once per window). */
 const USAGE_WARN = 0.9;
 /** Usage must drop below this before a window can warn again (so 89% to 91% jitter does not repeat). */
@@ -57,7 +57,7 @@ function rule(raw: unknown, fallback: NotificationRule): NotificationRule {
 export function clampEvery(value: unknown, fallback = DEFAULT_NOTIFICATIONS.milestones.every): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return fallback;
-  return Math.min(MILESTONE_EVERY_MAX, Math.max(MILESTONE_EVERY_MIN, Math.round(n)));
+  return Math.min(BOARD_EVERY_MAX, Math.max(BOARD_EVERY_MIN, Math.round(n)));
 }
 
 /** The saved notification settings (or nothing) completed with the defaults, so a missing or partial value never breaks a rule. */
@@ -121,8 +121,8 @@ export interface Engine {
   knownAgents: Set<string>;
   erroring: Set<string>;
   usage: { fiveHour: WindowState | null; sevenDay: WindowState | null };
-  /** Milestones since the last milestone notification: one team-wide counter and one per agent. */
-  milestoneSince: { team: number; agent: Record<string, number> };
+  /** Board items marked done since the last such notification: one team-wide counter and one per agent. */
+  boardSince: { team: number; agent: Record<string, number> };
 }
 
 export function createEngine(startedAt: number): Engine {
@@ -132,7 +132,7 @@ export function createEngine(startedAt: number): Engine {
     knownAgents: new Set(),
     erroring: new Set(),
     usage: { fiveHour: null, sevenDay: null },
-    milestoneSince: { team: 0, agent: {} },
+    boardSince: { team: 0, agent: {} },
   };
 }
 
@@ -251,8 +251,8 @@ export function observeUsage(engine: Engine, usage: UsageSummary | null): Notify
 }
 
 /**
- * Counts milestone events (each counted once, by id) and returns a candidate every `every` of them: team-wide, or per agent.
- * The counters keep running while milestone notifications are off, so switching them on does not start from zero.
+ * Counts board-item-done events (timeline kind `milestone`, each counted once, by id) and returns a candidate every `every` of them: team-wide, or per agent.
+ * The counters keep running while these notifications are off, so switching them on does not start from zero.
  */
 export function observeTimeline(engine: Engine, event: TimelineEvent, settings: NotificationSettings, agents: Record<string, AgentSummary>): NotifyCandidate[] {
   if (event.kind !== 'milestone') return [];
@@ -262,19 +262,19 @@ export function observeTimeline(engine: Engine, event: TimelineEvent, settings: 
   const at = Date.parse(event.at);
   if (Number.isFinite(at) && at < engine.startedAt - 5000) return []; // replayed history, not something that just happened
   const { every, scope } = settings.milestones;
-  const since = engine.milestoneSince;
+  const since = engine.boardSince;
   const id = event.agentId;
   const n = scope === 'team' ? (since.team += 1) : (since.agent[id] = (since.agent[id] ?? 0) + 1);
   if (n < every) return [];
   if (scope === 'team') since.team = 0;
   else since.agent[id] = 0;
   const name = nameOf(agents, id);
-  const count = every === 1 ? 'a milestone' : `${every} more milestones`;
+  const count = every === 1 ? 'a board item' : `${every} more board items`;
   return [
     {
       key: `milestones:${event.id}`,
       kind: 'milestones',
-      title: scope === 'team' ? (every === 1 ? 'Milestone reached' : `${count} reached`) : `${name} reached ${count}`,
+      title: scope === 'team' ? (every === 1 ? 'Board item done' : `${count} done`) : `${name} marked ${count} done`,
       body: scope === 'team' ? `${name}: ${clip(event.text)}` : clip(event.text),
       target: { kind: 'agent', agentId: id },
     },

@@ -42,7 +42,7 @@ import { useStore } from '../state/store';
 import { EdgePopover, type EdgePopoverTarget } from './EdgePopover';
 import { LinkEdgeView, useReducedMotion, type LinkEdge } from './GraphEdges';
 import { Icon } from './Icon';
-import { BoardBar } from './MilestonesPane';
+import { BoardBar } from './BoardPane';
 import { InlineName, StatusBubble } from './NodeExtras';
 import { Sprite, type SpriteMood } from './Sprite';
 

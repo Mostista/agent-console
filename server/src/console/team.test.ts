@@ -118,7 +118,9 @@ describe('the team tool (console service)', () => {
     // a worker that finished its turn is retired by the parent's finish (the slow one must be gone first)
     rt.manager.stop(byName(rt, 'slowpoke').config.id);
     await until(() => byName(rt, 'slowpoke').status.state === 'stopped');
-    svc.finish(boss, { outcome: 'Done' });
+    // the reports (quick's, and slowpoke's failure notice) are read first: finish is refused while they wait unread
+    await until(() => rt.manager.queuedFor(boss) === 0 && rt.manager.getAgent(boss).status.state === 'waiting');
+    expect(svc.finish(boss, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
     await until(() => byName(rt, 'quick').finished != null);
     expect(svc.team(boss).split('\n')[0]).toMatch(/^quick: retired, 1 report, [\d.]+k tokens$/);
   });
@@ -128,7 +130,7 @@ describe('the team tool (console service)', () => {
     svc.spawn(boss, { owns: [], name: 'scout', task: 'hello' });
     await until(() => isReported(rt, 'scout'));
     const scout = byName(rt, 'scout').config.id;
-    expect(svc.team(scout)).toBe('error: subagents have no console tools');
+    expect(svc.team(scout)).toBe('error: workers have no console tools');
 
     const app = await buildTestApp(rt);
     apps.push(app);
@@ -268,7 +270,7 @@ describe('team actions: retire, revive, roster', () => {
     expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (slow); finish again when they report\nteam: slow working <1m · quick reported, idle <1m Idle workers take more work by message.');
     svc.request(boss, { title: 'Which colour?', kind: 'question' });
     expect(svc.finish(boss, { outcome: 'done' })).toMatch(
-      /^error: you cannot finish yet: .*1 subagent is still running \(slow\): end your turn and wait for its result\.\nteam: slow working <1m · quick reported, idle <1m Idle workers/,
+      /^error: you cannot finish yet: .*1 worker is still working \(slow\): end your turn and wait for its result\.\nteam: slow working <1m · quick reported, idle <1m Idle workers/,
     );
     await settle(rt, 'slow');
   });

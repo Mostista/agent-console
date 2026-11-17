@@ -2,8 +2,9 @@
 //   node "<path>/console-check.mjs" <file.html> [--viewport <W>x<H>] [--script <steps.mjs>]
 // (arguments in any order; the html file is the first non-option argument).
 // Serves the folder of the given html file on a free 127.0.0.1 port and opens the page headless with Playwright (the package
-// `playwright`, `@playwright/test` or `playwright-core`, found from the work folder, from CONSOLE_CHECK_REPO or from the console repo this file is in),
-// collects console errors and page errors for 2 seconds and prints one JSON summary. Exit code 0 only when there are no errors.
+// `playwright`, `@playwright/test` or `playwright-core`, found from the work folder or from the console repo this file is in; when one
+// cannot start its browser, the next one found is tried), collects console errors and page errors for 2 seconds and prints one JSON
+// summary. Exit code 0 only when there are no errors.
 // --viewport 375x700 opens the page at that size (the output then has `viewport: { width, height }`).
 // --script steps.mjs (an ES module, path relative to the current folder): after the page has settled, its default export is called
 // as `await fn(page, { url, viewport })` with the Playwright page (30 s limit); the output has `script: { ok: true, result }` or
@@ -98,22 +99,43 @@ function serve(root) {
   });
 }
 
-/** The Playwright browser type from the first package that resolves, or null. */
-function findChromium(workDir) {
-  const roots = [workDir, process.env.CONSOLE_CHECK_REPO, path.dirname(fileURLToPath(import.meta.url))].filter(Boolean);
+/**
+ * Every Playwright browser type that resolves, in the order they are tried: by package name, each from the work folder first, then from
+ * the console's own folder (the user's project may have a `playwright` without browsers; the console's `playwright-core` has one after
+ * `npm run setup`). Each resolved file once.
+ */
+function findChromiums(workDir) {
+  const roots = [workDir, path.dirname(fileURLToPath(import.meta.url))];
+  const found = [];
+  const seen = new Set();
   for (const name of ['playwright', '@playwright/test', 'playwright-core']) {
     for (const root of roots) {
       try {
         const resolved = createRequire(path.join(root, 'noop.js')).resolve(name, { paths: [root] });
+        if (seen.has(resolved)) continue;
+        seen.add(resolved);
         const mod = createRequire(resolved)(resolved);
         const chromium = mod.chromium ?? mod.default?.chromium;
-        if (chromium) return { chromium, from: name };
+        if (chromium) found.push({ chromium, from: name });
       } catch {
         // not here
       }
     }
   }
-  return null;
+  return found;
+}
+
+/** Starts the browser of the first candidate that can: { browser, failures }, browser null when none started (failures says why, per package). */
+async function launchFirst(candidates) {
+  const failures = [];
+  for (const c of candidates) {
+    try {
+      return { browser: await c.chromium.launch({ headless: true }), failures };
+    } catch (err) {
+      failures.push(`${c.from}: ${String(err?.message ?? err).split('\n')[0].slice(0, 160)}`);
+    }
+  }
+  return { browser: null, failures };
 }
 
 /** A script's return value as JSON-safe data, or its String() when it does not serialise. */
@@ -146,11 +168,10 @@ async function runScript(scriptFile, page, url, viewport) {
   }
 }
 
-async function withPlaywright(found, url, viewport, scriptFile) {
+async function withPlaywright(browser, url, viewport, scriptFile) {
   const consoleErrors = [];
   const pageErrors = [];
   const failedRequests = [];
-  const browser = await found.chromium.launch({ headless: true });
   try {
     const page = await browser.newPage(viewport ? { viewport } : undefined);
     page.on('console', (m) => {
@@ -252,11 +273,12 @@ async function main() {
   const pageUrl = `${baseUrl}/${encodeURIComponent(path.basename(target))}`;
   const file = path.relative(process.cwd(), target).split(path.sep).join('/');
   try {
-    const found = findChromium(process.cwd());
-    let launchError = null;
-    if (found) {
+    const candidates = findChromiums(process.cwd());
+    const { browser, failures } = await launchFirst(candidates);
+    let pageError = null;
+    if (browser) {
       try {
-        const r = await withPlaywright(found, pageUrl, viewport, scriptFile);
+        const r = await withPlaywright(browser, pageUrl, viewport, scriptFile);
         const errors = r.consoleErrors.length + r.pageErrors.length;
         const ok = errors === 0 && (!r.script || r.script.ok);
         console.log(JSON.stringify({
@@ -272,11 +294,17 @@ async function main() {
         }));
         return ok ? 0 : 1;
       } catch (err) {
-        launchError = String(err?.message ?? err).split('\n')[0].slice(0, 200);
+        pageError = String(err?.message ?? err).split('\n')[0].slice(0, 200);
       }
     }
     const r = await withFetch(baseUrl, pageUrl);
     const ok = r.syntaxErrors.length === 0 && r.missing.length === 0 && !scriptFile;
+    const why = browser
+      ? `the browser failed (${pageError})`
+      : candidates.length === 0
+        ? 'Playwright was not found'
+        : `no browser started (${failures.join('; ')})`;
+    const setup = browser ? '' : ' Run "npm run setup" in the console\'s folder to install the headless browser.';
     console.log(JSON.stringify({
       ok,
       mode: 'syntax-only',
@@ -285,7 +313,7 @@ async function main() {
       scripts: r.scripts,
       syntaxErrors: r.syntaxErrors,
       missing: r.missing,
-      note: `no runtime check was possible: ${found ? `the browser did not start (${launchError})` : 'Playwright was not found'}; only script syntax and script files were checked`,
+      note: `no runtime check was possible: ${why}; only script syntax and script files were checked.${setup}`,
       ...(scriptFile ? { script: { ok: false, error: 'no browser: the script was not run' } } : {}),
     }));
     return ok ? 0 : 1;

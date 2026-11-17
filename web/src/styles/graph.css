@@ -401,7 +401,7 @@
   transform: translateY(calc(min(var(--iz), 2) * 11px)) scale(min(var(--iz), 2));
 }
 
-/* a subagent: a small muted "sub" tag after the name (same look as the generation tag) */
+/* a spawned worker: a small muted "spawned" tag after the name (same look as the generation tag) */
 .n-name.has-sub {
   display: flex;
   align-items: center;

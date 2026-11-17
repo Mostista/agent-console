@@ -171,7 +171,7 @@ describe('console-mcp tools', () => {
     const team = TOOLS.find((t) => t.name === 'team')!;
     expect(team.inputSchema).toEqual({ type: 'object', properties: { retire: { type: 'array', items: { type: 'string' } } } });
     expect(team.inputSchema).not.toHaveProperty('required');
-    expect(team.description).toBe('Your workers: state, tokens, time. retire: names whose piece is done (their last report becomes their outcome). Message a retired worker to revive it.');
+    expect(team.description).toBe('Your workers: state, tokens, time. retire: workers you no longer need now (finish retires the rest). Message a retired worker to revive it.');
     expect(JSON.stringify(team).length).toBeLessThan(400);
     const c = await fakeConsole(() => ({ json: { text: 'scout: working, 0 reports, 1.2k tokens, 9s' } }));
     closers.push(c.close);

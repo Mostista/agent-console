@@ -40,7 +40,7 @@ describe('routeRequest', () => {
     expect(routeRequest(w1, all)).toEqual({ to: 'orchestrator', orchestrator: orch });
   });
   it('everyone else goes to the user', () => {
-    for (const sender of [orch, loner, rev, none, a('g', 'governor', 'o1')]) expect(routeRequest(sender, all)).toEqual({ to: 'user' });
+    for (const sender of [orch, loner, rev, none]) expect(routeRequest(sender, all)).toEqual({ to: 'user' });
   });
   it('a worker whose orchestrator is gone or not an orchestrator goes to the user', () => {
     expect(routeRequest(a('w9', 'worker', 'ghost'), all)).toEqual({ to: 'user' });

@@ -236,7 +236,7 @@ export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from:
   );
 });
 
-/** A subagent's final answer, delivered to its parent. Collapsible like a message from another agent; the name opens the subagent's chat. */
+/** A worker's final answer, delivered to its parent. Collapsible like a message from another agent; the name opens the worker's chat. */
 export const ResultCard = memo(function ResultCard({ agentId, from, failed, body, ts }: { agentId: string; from: string; failed: boolean; body: string; ts: string | null }) {
   const sub = useStore((s) => findSubagent(s.agents, agentId, from));
   const show = useStore((s) => s.showAgent);
@@ -260,7 +260,7 @@ export const ResultCard = memo(function ResultCard({ agentId, from, failed, body
           {failed ? (
             <p className="note-text res-fail">{body === '' ? 'No reason was given.' : body}</p>
           ) : body === '' ? (
-            <p className="note-text res-empty">The subagent finished without a written result.</p>
+            <p className="note-text res-empty">The worker finished without a written result.</p>
           ) : (
             <ClampedBody body={body} markdown />
           )}
@@ -290,7 +290,7 @@ export const FinishedCard = memo(function FinishedCard({ agent }: { agent: Agent
 
 // ---- agent blocks ----
 
-/** `spawn` tool call: "Started <name>", the first line of its task and the model the worker runs on; the card opens the subagent's chat. */
+/** `spawn` tool call: "Started <name>", the first line of its task and the model the worker runs on; the card opens the worker's chat. */
 const SpawnCard = memo(function SpawnCard({ agentId, call, result }: { agentId: string; call: ToolCallItem; result: ToolResultItem | null }) {
   const info = spawnInfo(call.input, result);
   const sub = useStore((s) => (info ? findSubagent(s.agents, agentId, info.name) : undefined));
@@ -414,7 +414,7 @@ function renderBlock(b: Block, live: boolean, agentId: string) {
 }
 
 interface AgentMessageProps {
-  /** The agent whose chat this is: a `spawn` card looks up that agent's subagents. */
+  /** The agent whose chat this is: a `spawn` card looks up that agent's workers. */
   agentId: string;
   entry: Pick<AgentEntry, 'ts' | 'blocks'>;
   name: string;

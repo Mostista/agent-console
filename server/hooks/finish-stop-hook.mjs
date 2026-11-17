@@ -28,7 +28,7 @@ function responseText(response) {
 
 function main(input) {
   if (input.tool_name !== 'mcp__console__finish') return;
-  // An accepted finish replies "ok: you are finished. ..." (after "Marked N open milestones done. " when it closed some).
+  // An accepted finish replies "ok: you are finished. ..." (after "Marked N open board items done. " when it closed some).
   const text = responseText(input.tool_response).trim();
   if (!/(^|\. )ok: you are finished\./.test(text)) return;
   process.stdout.write(JSON.stringify({ continue: false, stopReason: 'finished: the completion report has the outcome' }));

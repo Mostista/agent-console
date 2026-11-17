@@ -1,4 +1,4 @@
-/* Inbox column, request cards, History, Requests and Milestones tabs, milestone bars, chips, message blocks. From the mockup's rules. */
+/* Inbox column, request cards, History, Requests and Board tabs, board bars, chips, message blocks. From the mockup's rules. */
 
 /* ---------- amber, only for things that need the user ---------- */
 .btn.primary {
@@ -115,7 +115,7 @@
   animation: blink 2s steps(1, end) infinite;
 }
 
-/* ---------- milestone bar on a node (mockup: .mbar) ---------- */
+/* ---------- board bar on a node (mockup: .mbar) ---------- */
 .mbar {
   display: flex;
   gap: 2px;
@@ -1078,7 +1078,7 @@
   opacity: 0.85;
 }
 
-/* ---------- Milestones tab ---------- */
+/* ---------- Board tab ---------- */
 .ms-wrap {
   padding: var(--sp-8) var(--sp-9);
 }

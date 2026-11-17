@@ -237,7 +237,7 @@ export type TimelineEntry =
   | AgentEntry
   /** A message the console put into the stream: from another agent (`from` is its name) or a console note such as the answer to a request (`from` is null). */
   | { type: 'note'; key: string; from: string | null; body: string; ts: string | null }
-  /** A subagent's result, delivered to its parent as `[result from <name>]`. `failed`: its turn ended in an error and `body` is the short reason. */
+  /** A worker's result, delivered to its parent as `[result from <name>]`. `failed`: its turn ended in an error and `body` is the short reason. */
   | { type: 'result'; key: string; from: string; failed: boolean; body: string; ts: string | null }
   | { type: 'divider'; key: string; label: string; tone: 'muted' | 'danger' };
 
@@ -292,7 +292,7 @@ function pushBlock(m: TimelineMemo, key: string, ts: string, block: Block): { en
 }
 
 function processItem(m: TimelineMemo, item: TranscriptItem): void {
-  if (item.parentToolUseId) return; // subagent output is not shown
+  if (item.parentToolUseId) return; // output of the CLI's own Task subagents is not shown
   const key = `i${item.seq}`;
   switch (item.kind) {
     case 'user_message':
@@ -480,13 +480,13 @@ export function overflowsLines(contentHeightPx: number, lineHeightPx: number, ma
   return contentHeightPx > lineHeightPx * maxLines + 1;
 }
 
-// ---- subagents ----
+// ---- workers ----
 
-/** The console tool a parent calls to start a subagent. */
+/** The console tool a parent calls to start a worker. */
 export const SPAWN_TOOL = 'mcp__console__spawn';
 
 export interface ResultMessage {
-  /** The subagent's name. */
+  /** The worker's name. */
   from: string;
   /** True for `[result from <name>] failed: <reason>`; `body` is then the reason. */
   failed: boolean;
@@ -494,7 +494,7 @@ export interface ResultMessage {
 }
 
 /**
- * Recognises the message that carries a subagent's result to its parent: `[result from <name>]\n<text>` or
+ * Recognises the message that carries a worker's result to its parent: `[result from <name>]\n<text>` or
  * `[result from <name>] failed: <reason>`. Anything else (for example a sentence that merely starts like it) is not a result.
  */
 export function parseResultMessage(text: string): ResultMessage | null {
@@ -511,7 +511,7 @@ export function parseResultMessage(text: string): ResultMessage | null {
 }
 
 export interface SpawnInfo {
-  /** The name the subagent really got: the server may add a suffix (-2), which its answer ("Started <name>.") reports. */
+  /** The name the worker really got: the server may add a suffix (-2), which its answer ("Started <name>.") reports. */
   name: string;
   /** First non-empty line of the task. */
   taskLine: string;
@@ -534,7 +534,7 @@ export function spawnInfo(input: Record<string, unknown>, result: ToolResultItem
   return { name: m?.[1] ?? m?.[2] ?? asked, taskLine, refused };
 }
 
-/** The agent a subagent name refers to in this parent's chat: one of the parent's own subagents. */
+/** The agent a worker name refers to in this parent's chat: one of the parent's own workers. */
 export function findSubagent<T extends { config: { id: string; name: string; spawnedBy?: string | null } }>(agents: Record<string, T>, parentId: string, name: string): T | undefined {
   return Object.values(agents).find((a) => a.config.spawnedBy === parentId && a.config.name === name);
 }

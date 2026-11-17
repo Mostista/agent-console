@@ -126,8 +126,3 @@ export function boardCounts(board: Board | null | undefined): { done: number; to
   const done = count('done');
   return { done, total: items.length, blocked: count('blocked'), doing: count('doing'), open: items.length - done };
 }
-
-/** Every request whose answer the user has not given yet and that the user can act on. */
-export function isPendingForUser(item: InboxItem): boolean {
-  return item.status === 'pending';
-}

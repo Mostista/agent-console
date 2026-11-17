@@ -27,13 +27,13 @@ describe('hooks/finish-stop-hook.mjs', () => {
     expect(JSON.parse(r.stdout)).toEqual({ continue: false, stopReason: expect.stringContaining('finished') });
   });
 
-  it('accepts every response shape and the "Marked N open milestones done." prefix', () => {
+  it('accepts every response shape and the "Marked N open board items done." prefix', () => {
     for (const response of [
       OK,
       [{ type: 'text', text: OK }],
       { content: [{ type: 'text', text: OK }] },
-      [{ type: 'text', text: `Marked the last milestone done. ${OK}` }],
-      [{ type: 'text', text: `Marked 3 open milestones done. ${OK}` }],
+      [{ type: 'text', text: `Marked 1 open board item done. ${OK}` }],
+      [{ type: 'text', text: `Marked 3 open board items done. ${OK}` }],
     ]) {
       expect(JSON.parse(runHook(finishCall(response)).stdout).continue, JSON.stringify(response)).toBe(false);
     }
@@ -139,7 +139,7 @@ describe('the manager and the finish-stop hook', () => {
     const rt = setup();
     const w = rt.manager.createAgent({ name: 'writer', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
     rt.manager.sendMessage(w, 'hookstop', { origin: 'user' });
-    await until(() => rt.manager.getAgent(w).status.state === 'working');
+    await until(() => rt.manager.getAgent(w).status.state === 'working' && rt.manager.queuedFor(w) === 0); // the turn took the message up
     const pid = rt.manager.inspect(w).pid;
     expect(pid).toBeDefined();
 

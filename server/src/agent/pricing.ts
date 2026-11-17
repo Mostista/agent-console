@@ -1,5 +1,5 @@
 /**
- * Prices the CLI gets wrong. The CLI's `costUSD` for claude-haiku-5-5 is priced like a bigger model (self-test, docs/evals/fable-self-test.md),
+ * Prices the CLI gets wrong. The CLI's `costUSD` for claude-haiku-5-5 is priced like a bigger model (measured in a self-test),
  * so for that model the cost is computed here from the token counts. Source: the `claude-api` skill reference (model table and Haiku 5.5
  * migration notes): $0.10 input / $0.50 output per million tokens for prompts up to 100K tokens ($0.50 / $2.50 above that); cache reads are
  * 0.1x the input rate, 5-minute cache writes 1.25x.

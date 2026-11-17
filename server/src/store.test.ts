@@ -104,8 +104,10 @@ describe('Store runtime tables', () => {
     store.setInterrupted('a1', 'stall', 'Bash: npm test');
     store.setOwns('a1', ['src/a.ts']);
     store.setUserRequests('a1', ['build it', 'and test it']);
-    store.setAskedParent('a1', true);
-    expect(store.getAgent('a1')).toMatchObject({ paused: true, interrupted: 'stall', interruptedDoing: 'Bash: npm test', owns: ['src/a.ts'], userRequests: ['build it', 'and test it'], askedParent: true });
+    store.setAskedParent('a1', 'Blue or green?');
+    expect(store.getAgent('a1')).toMatchObject({ paused: true, interrupted: 'stall', interruptedDoing: 'Bash: npm test', owns: ['src/a.ts'], userRequests: ['build it', 'and test it'], askedParent: true, askedTitle: 'Blue or green?' });
+    store.setAskedParent('a1', null);
+    expect(store.getAgent('a1')).toMatchObject({ askedParent: false, askedTitle: null });
     store.setInterrupted('a1', null, 'ignored');
     expect(store.getAgent('a1')).toMatchObject({ interrupted: null, interruptedDoing: null });
     // an agent already marked keeps its own cause at crash recovery
@@ -124,6 +126,17 @@ describe('Store runtime tables', () => {
     store.setSetting('teamPaused', 'true');
     store.deleteSetting('teamPaused');
     expect(store.getSetting('teamPaused')).toBeUndefined();
+    store.close();
+  });
+
+  it('migration 17: the stop flag is stored and read back', () => {
+    const store = new Store(':memory:');
+    store.insertAgent(config, 't');
+    expect(store.getAgent('a1')).toMatchObject({ stoppedByUser: false, askedTitle: null });
+    store.setStoppedByUser('a1', true);
+    expect(store.getAgent('a1')!.stoppedByUser).toBe(true);
+    store.setStoppedByUser('a1', false);
+    expect(store.getAgent('a1')!.stoppedByUser).toBe(false);
     store.close();
   });
 
@@ -166,7 +179,7 @@ describe('migration 3 (roles, fallback model, fast mode)', () => {
       const byId = Object.fromEntries(store.listAgents().map((a) => [a.config.id, a.config]));
       expect(byId.o1).toMatchObject({ role: 'orchestrator', customRole: null, fallbackModel: null, fastMode: false, systemPrompt: '' });
       expect(byId.w1?.systemPrompt).toBe('My own prompt');
-      expect(byId.g1?.role).toBe('governor'); // kept, though no longer offered in pickers
+      expect(byId.g1?.role).toBe('none'); // the removed governor role loads as none
       expect(byId.o1?.reportsTo).toBeNull(); // migration 4 starts every existing agent without an orchestrator
       store.updateAgentConfig({ ...byId.w1!, role: 'worker', fallbackModel: 'claude-haiku-5-5', fastMode: true, customRole: null });
       expect(store.getAgent('w1')?.config).toMatchObject({ fallbackModel: 'claude-haiku-5-5', fastMode: true });

@@ -343,7 +343,7 @@ describe('images in messages and tool results', () => {
   });
 });
 
-describe('subagent results', () => {
+describe('worker results', () => {
   it('parses a result, keeping the markdown body', () => {
     expect(parseResultMessage('[result from scout]\n## Found\n- a\n- b')).toEqual({ from: 'scout', failed: false, body: '## Found\n- a\n- b' });
     expect(parseResultMessage('[result from scout-2]\r\nDone.')).toEqual({ from: 'scout-2', failed: false, body: 'Done.' });
@@ -389,7 +389,7 @@ describe('spawnInfo', () => {
   });
 
   it('reports a refusal and survives missing input', () => {
-    expect(spawnInfo({ name: 'scout', task: 't' }, res('Too many running subagents (6).\nMore text', false))?.refused).toBe('Too many running subagents (6).');
+    expect(spawnInfo({ name: 'scout', task: 't' }, res('Too many running workers (6).\nMore text', false))?.refused).toBe('Too many running workers (6).');
     // a refusal the console answers as ordinary text is not "Started"
     expect(spawnInfo({ name: 'scribe', task: 't' }, res('not started: your team already has scribe with no task yet. Give this work to it with message, or call spawn again to start a new worker as well.', true))?.refused).toMatch(/^not started: your team already has scribe/);
     expect(spawnInfo({ name: 'x', task: 't' }, res('error: app.js is owned by logic: message logic instead', true))?.refused).toBe('error: app.js is owned by logic: message logic instead');
@@ -402,7 +402,7 @@ describe('spawnInfo', () => {
 describe('findSubagent', () => {
   const a = (id: string, name: string, spawnedBy: string | null) => ({ config: { id, name, spawnedBy } });
   const agents = { p: a('p', 'boss', null), s1: a('s1', 'scout', 'p'), s2: a('s2', 'scout', 'other'), s3: a('s3', 'writer', 'p') };
-  it('only finds subagents of that parent', () => {
+  it('only finds workers of that parent', () => {
     expect(findSubagent(agents, 'p', 'scout')?.config.id).toBe('s1');
     expect(findSubagent(agents, 'p', 'boss')).toBeUndefined();
     expect(findSubagent(agents, 'zzz', 'scout')).toBeUndefined();

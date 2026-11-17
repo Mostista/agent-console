@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { MessagePolicy, NotificationSettings, PermissionMode } from '@console/shared';
-import { clampEvery, MILESTONE_EVERY_MAX, MILESTONE_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
+import { clampEvery, BOARD_EVERY_MAX, BOARD_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
 import { playChime, sendTest, useNotificationPermission, type PermissionState } from '../lib/notificationsRuntime';
 import { allPermissionOptions, CURRENT_MODELS, findModel, OLDER_MODELS } from '../lib/models';
 import { saveNotifications } from '../lib/settingsApi';
@@ -22,7 +22,7 @@ const EVENTS: ReadonlyArray<{ kind: NotifyKind; label: string; hint: string }> =
   { kind: 'finished', label: 'An agent finished', hint: 'Shows what it did.' },
   { kind: 'anyRequest', label: 'Any new request', hint: 'Questions and suggestions that do not hold an agent up.' },
   { kind: 'errors', label: 'Errors and limits', hint: 'An agent crashes, or you near the 5-hour or weekly Max limit.' },
-  { kind: 'milestones', label: 'Milestones', hint: 'A notification after every few milestones.' },
+  { kind: 'milestones', label: 'Board items done', hint: 'A notification after every few items an agent marks done.' },
 ];
 
 function Toggle({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
@@ -150,7 +150,7 @@ function NotificationsSection() {
     if (every !== n.milestones.every) commit({ ...n, milestones: { ...n.milestones, every } });
   };
 
-  const milestonesOn = n.milestones.enabled;
+  const boardOn = n.milestones.enabled;
 
   return (
     <Section
@@ -178,18 +178,18 @@ function NotificationsSection() {
             <Toggle checked={n[e.kind].enabled} label={`${e.label}: notify`} onChange={(enabled) => setRule(e.kind, { enabled })} />
             <Toggle checked={n[e.kind].sound} label={`${e.label}: sound`} disabled={!n[e.kind].enabled} onChange={(sound) => setRule(e.kind, { sound })} />
             {e.kind === 'milestones' && (
-              <div className={`gs-sub${milestonesOn ? '' : ' off'}`}>
+              <div className={`gs-sub${boardOn ? '' : ' off'}`}>
                 <label className="gs-every">
                   <span>Every</span>
                   <input
                     className="txt num"
                     type="number"
                     inputMode="numeric"
-                    min={MILESTONE_EVERY_MIN}
-                    max={MILESTONE_EVERY_MAX}
+                    min={BOARD_EVERY_MIN}
+                    max={BOARD_EVERY_MAX}
                     value={everyText}
-                    disabled={!milestonesOn}
-                    aria-label="Notify after every this many milestones"
+                    disabled={!boardOn}
+                    aria-label="Notify after every this many done items"
                     onFocus={() => {
                       editingEvery.current = true;
                     }}
@@ -197,10 +197,10 @@ function NotificationsSection() {
                     onBlur={commitEvery}
                     onKeyDown={(ev) => ev.key === 'Enter' && ev.currentTarget.blur()}
                   />
-                  <span>{n.milestones.every === 1 ? 'milestone' : 'milestones'}</span>
+                  <span>{n.milestones.every === 1 ? 'item' : 'items'}</span>
                 </label>
                 <Segmented
-                  label="Count milestones"
+                  label="Count items"
                   value={n.milestones.scope}
                   options={[
                     { value: 'team', label: 'Team-wide' },

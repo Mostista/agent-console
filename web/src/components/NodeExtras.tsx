@@ -76,16 +76,20 @@ export function InlineName({ id, className }: { id: string; className?: string }
     const c = s.agents[id]?.config;
     return c ? isSpawned(c) : false;
   });
+  const parentName = useStore((s) => {
+    const p = s.agents[id]?.config.spawnedBy;
+    return p ? s.agents[p]?.config.name : undefined;
+  });
   if (renaming) return <RenameField id={id} name={name} />;
-  // A subagent's card (className given: the graph node, not the tab) carries a small "sub" tag after the name.
+  // A spawned worker's card (className given: the graph node, not the tab) carries a small "spawned" tag after the name.
   if (sub && className) {
     return (
       <span className={`${className} has-sub`}>
         <span className="n-nm" title={name}>
           {name}
         </span>
-        <span className="n-sub" title="Subagent: started by another agent for one task">
-          sub
+        <span className="n-sub" title={`Spawned by ${parentName ?? 'its orchestrator'}`}>
+          spawned
         </span>
       </span>
     );

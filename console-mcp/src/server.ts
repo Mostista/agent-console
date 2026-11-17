@@ -54,7 +54,7 @@ export const TOOLS: Tool[] = [
   BOARD_TOOL,
   {
     name: 'request',
-    description: 'Ask the user (or your orchestrator); never blocks. One decision each; options (kind question only) for real choices.',
+    description: 'Ask the user; never blocks. One decision each; options (kind question only) for real choices.',
     inputSchema: {
       type: 'object',
       properties: { title: str, detail: str, kind: { type: 'string', enum: ['approval', 'question', 'suggestion'] }, options: { type: 'array', items: str } },
@@ -86,7 +86,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'team',
-    description: 'Your workers: state, tokens, time. retire: names whose piece is done (their last report becomes their outcome). Message a retired worker to revive it.',
+    description: 'Your workers: state, tokens, time. retire: workers you no longer need now (finish retires the rest). Message a retired worker to revive it.',
     inputSchema: { type: 'object', properties: { retire: { type: 'array', items: str } } },
   },
   {
@@ -128,7 +128,7 @@ const text = (t: string, isError = false): TextResult => ({ content: [{ type: 't
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * The tools an agent sees: the worker's `request` and `board` (subagents); every console tool (a top-level orchestrator); the console
+ * The tools an agent sees: the worker's `request` and `board` (workers); every console tool (a top-level orchestrator); the console
  * tools without `spawn` and `team` (any other top-level agent). Plus `approve` when a person answers permission prompts.
  */
 export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent' | 'orchestrator'>): Tool[] {

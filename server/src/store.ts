@@ -328,6 +328,16 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
       CREATE INDEX timeline_events_at ON timeline_events (at);
     `,
   },
+  {
+    id: 17,
+    name: 'asked-title-stopped-by-user',
+    // asked_title: the title of the question a worker asked its parent (with asked_parent; null for an older mark). stopped_by_user:
+    // the user's Stop holds: only the user's own message starts the agent again.
+    sql: `
+      ALTER TABLE agents ADD COLUMN asked_title TEXT;
+      ALTER TABLE agents ADD COLUMN stopped_by_user INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 /** Who a queued message is from: the user, the agent's parent, another agent, or the console itself. */
@@ -400,6 +410,10 @@ export interface AgentRow {
   userRequests: string[];
   /** A worker waiting for its parent's answer to its question. */
   askedParent: boolean;
+  /** The title of that question (null without one, or for a mark made before titles were kept). */
+  askedTitle: string | null;
+  /** The user's Stop holds: messages from the console and from agents wait until the user writes to it. */
+  stoppedByUser: boolean;
 }
 
 export interface SessionRow {
@@ -596,8 +610,13 @@ export class Store {
     this.run('UPDATE agents SET user_requests = ? WHERE id = ?', requests.length === 0 ? null : JSON.stringify(requests), id);
   }
 
-  setAskedParent(id: string, asked: boolean): void {
-    this.run('UPDATE agents SET asked_parent = ? WHERE id = ?', asked ? 1 : 0, id);
+  /** Marks a worker as waiting for its parent's answer to the question `title`, or clears the mark with null. */
+  setAskedParent(id: string, title: string | null): void {
+    this.run('UPDATE agents SET asked_parent = ?, asked_title = ? WHERE id = ?', title === null ? 0 : 1, title, id);
+  }
+
+  setStoppedByUser(id: string, stopped: boolean): void {
+    this.run('UPDATE agents SET stopped_by_user = ? WHERE id = ?', stopped ? 1 : 0, id);
   }
 
   /** Hides the agent (deleting archives it: all its rows stay, except the messages still queued for it). */
@@ -1039,7 +1058,8 @@ function toAgentRow(r: Row): AgentRow {
     config: {
       id: String(r.id),
       name: String(r.name),
-      role: String(r.role) as AgentRole,
+      // A role that no longer exists (the removed internal 'governor') loads as none.
+      role: AGENT_ROLES.find((x) => x === r.role) ?? 'none',
       customRole: r.custom_role === null || r.custom_role === undefined ? null : String(r.custom_role),
       model: String(r.model),
       effort: r.effort === null || r.effort === undefined || String(r.effort) === '' ? null : (String(r.effort) as EffortLevel),
@@ -1069,8 +1089,12 @@ function toAgentRow(r: Row): AgentRow {
     owns: parseStringList(r.owns),
     userRequests: parseStringList(r.user_requests) ?? [],
     askedParent: Number(r.asked_parent ?? 0) === 1,
+    askedTitle: typeof r.asked_title === 'string' ? r.asked_title : null,
+    stoppedByUser: Number(r.stopped_by_user ?? 0) === 1,
   };
 }
+
+const AGENT_ROLES: readonly AgentRole[] = ['orchestrator', 'worker', 'reviewer', 'none'];
 
 function parseStringList(raw: unknown): string[] | null {
   if (typeof raw !== 'string' || raw === '') return null;

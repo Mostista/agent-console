@@ -45,17 +45,15 @@ describe('orchestrator playbook', () => {
 });
 
 describe('role prompts and defaults', () => {
-  it('worker and reviewer keep their own prompts; none and governor have none', () => {
+  it('worker and reviewer keep their own prompts; none has none', () => {
     expect(effectiveRolePrompt({ role: 'worker', systemPrompt: '' }, HELPER)).toBe(ROLE_PROMPTS.worker);
     expect(effectiveRolePrompt({ role: 'reviewer', systemPrompt: '' }, HELPER)).toBe(ROLE_PROMPTS.reviewer);
     expect(ROLE_PROMPTS.worker).not.toContain('lead a team');
     expect(effectiveRolePrompt({ role: 'none', systemPrompt: '' }, HELPER)).toBe('');
-    expect(effectiveRolePrompt({ role: 'governor', systemPrompt: '' }, HELPER)).toBe('');
   });
 
-  it('a new orchestrator is Opus, every other role Sonnet, the governor Haiku', () => {
+  it('a new orchestrator is Opus, every other role Sonnet', () => {
     expect(ROLE_DEFAULTS.orchestrator.model).toBe('claude-opus-5-5');
     for (const role of ['worker', 'reviewer', 'none'] as const) expect(ROLE_DEFAULTS[role].model).toBe('claude-sonnet-5-5');
-    expect(ROLE_DEFAULTS.governor.model).toBe('claude-haiku-5-5');
   });
 });

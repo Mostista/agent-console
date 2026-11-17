@@ -45,7 +45,7 @@ know Haiku 5.5 and priced it as an older model.
 
 | claim | where it came from | what later measurement showed |
 |---|---|---|
-| Lean mode saves 76% | 21 small tasks on one machine | The fixed prompt shrinks from 26,300 to 6,000 tokens per request. That is real. On longer tasks the saving was about 20% of input tokens, because the task's own content dominates |
+| Lean mode saves 76% | 21 small tasks on one machine | The fixed prompt shrinks from about 27,000 to about 6,000 tokens per request (26,300 measured on Sonnet in these runs). That is real. On longer tasks the saving was about 20% of input tokens, because the task's own content dominates |
 | A "stop when done" prompt snippet saves 33% | a vendor page | The snippet tested was a different one, and it raised cost at low and medium effort |
 | Hand off to a fresh session at 200,000 tokens | reasoning, no runs | Sessions peaked at 27,000 to 49,000; the product uses 100,000 |
 | A 5-minute prompt cache for workers saves 4% | cycle 1 | Tokens were unchanged; the saving is the price of a cache write, and it only exists while no pause is longer than 5 minutes. v1 uses the default 1-hour cache for every agent |
@@ -65,7 +65,7 @@ These are built into v1 as fixed behaviour. Each one moved the thing it was aime
 | Append the user's request to each brief instead of having the orchestrator restate it | cycle 5, two rounds | Brief length -38 to -41% |
 | Short reports (done, verified, open) | cycle 5, two rounds | Report length -37 to -39% |
 | Give agents a ready page-check command | cycle 5, two rounds | Calls spent looking for a browser: 1.1 to 1.5 down to 0 |
-| Lean launch flags (a tool allowlist, no auto-memory, no CLAUDE.md, no git instructions) | per-flag attribution, deterministic | Fixed prompt 27,400 to about 6,000 tokens per request |
+| Lean launch flags (a tool allowlist, no auto-memory, no CLAUDE.md, no git instructions) | per-flag attribution, deterministic | Fixed prompt about 27,000 to about 6,000 tokens per request (27,400 measured on Haiku 4.5, 26,300 on Sonnet) |
 | Coordinator tool list for orchestrators | cycle 1, deterministic | 1,659 fewer prompt tokens per orchestrator request |
 | Read guard: a whole-file Read of a large file is capped and the agent is told to read a range | 5 runs per arm, p about 0.008 | -24% uncached tokens on work in an existing codebase. No effect when agents write new files |
 | The console itself costs nothing extra | cycle 4 control arms | One agent with the console costs the same as plain `claude -p` |
@@ -82,7 +82,7 @@ trade that the checks could not see, so in v1 it is a setting (medium by default
 ## Not known
 
 - How the Max plan weights models, cache writes and effort levels. A protocol to measure it exists in the archive
-  (`docs/next-steps/cycle5/plan-usage.md`); it needs a quiet account for about four hours and was never run.
+  (`docs/next-steps/cycle5/plan-usage.md` at the git tag `research-archive`); it needs a quiet account for about four hours and was never run.
 - Whether the levers above keep quality on tasks harder than small web apps. All tuning happened on three scenarios.
 - Whether a team ever beats one agent on quality. On every task measured, one agent passed the same checks at 20 to 45% of
   the team's cost. A team is for work too large for one context, for parallel wall time, and for keeping each piece

@@ -18,10 +18,10 @@ const BRACKETS = /[[\]]/g;
 /** Zero-width and bidi control characters. */
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
 
-/** A name that is safe inside the console's own brackets: one line, no brackets, not too long. Empty input becomes "subagent". */
+/** A name that is safe inside the console's own brackets: one line, no brackets, not too long. Empty input becomes "worker". */
 export function cleanSubagentName(raw: string): string {
   const name = clip(oneLine(raw).replace(BRACKETS, '').replace(INVISIBLE, '').trim(), MAX_SUBAGENT_NAME).trim();
-  return name === '' ? 'subagent' : name;
+  return name === '' ? 'worker' : name;
 }
 
 /** The first of "name", "name-2", "name-3", ... that `taken` does not report as used. */

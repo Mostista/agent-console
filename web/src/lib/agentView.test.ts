@@ -25,7 +25,7 @@ describe('present: one status line from status.work', () => {
 
   it('every work state has its label and detail', () => {
     expect(line(present(w('idle'), undefined))).toBe('Idle · not started');
-    expect(line(present(w('queued'), undefined))).toBe('Queued · waiting for a worker slot');
+    expect(line(present(w('queued'), undefined))).toBe('Queued · waiting for its turn');
     expect(line(present(w('starting'), undefined))).toBe('Starting · launching claude');
     expect(line(present(w('working'), 'running Bash'))).toBe('Working · running Bash');
     expect(line(present(w('working'), undefined))).toBe('Working');
@@ -74,7 +74,7 @@ describe('present: one status line from status.work', () => {
     expect(line(present(w('working', { queued: 2 }), 'thinking'))).toBe('Working · thinking · 2 queued');
     expect(line(present(w('ready', { queued: 1 }), undefined))).toBe('Idle · ready · 1 queued');
     expect(line(present(w('reported', { queued: 1 }), undefined))).toBe('Reported');
-    expect(line(present(w('queued', { queued: 1 }), undefined))).toBe('Queued · waiting for a worker slot');
+    expect(line(present(w('queued', { queued: 1 }), undefined))).toBe('Queued · waiting for its turn');
   });
 
   it('a pending blocking approval reads "Waiting for you" and drops the detail, keeping the queued count', () => {
@@ -87,13 +87,31 @@ describe('present: one status line from status.work', () => {
     expect(line(present(w('ready'), undefined, false, { waitingFor: 2 }))).toBe('Waiting · for 2 workers');
     expect(line(present(w('ready'), undefined, false, { waitingFor: 1 }))).toBe('Waiting · for 1 worker');
     expect(line(present(w('ready'), undefined, false, { waitingFor: 0 }))).toBe('Idle · ready');
+  });
+
+  it('a queued worker waits for a worker slot, a queued top-level agent for its turn', () => {
+    const worker = { ...w('queued'), config: { ...w('queued').config, spawnedBy: 'boss' } };
+    expect(line(present(worker, undefined))).toBe('Queued · waiting for a worker slot');
+    expect(line(present(w('queued'), undefined))).toBe('Queued · waiting for its turn');
+  });
+
+  it('owingWorkers counts the unfinished workers that owe the parent a result and are not asking it', () => {
+    const mk = (id: string, work: WorkState, owes: boolean | undefined, spawnedBy = 'boss', finished = false): AgentSummary => {
+      const a = w(work);
+      return { ...a, owes, finished: finished ? ({ at: '2026-10-30T11:00:00.000Z' } as unknown as AgentSummary['finished']) : null, config: { ...a.config, id, spawnedBy } };
+    };
     const team = [
-      { ...w('working'), config: { ...w('working').config, id: 'a', spawnedBy: 'boss' } },
-      { ...w('reported'), config: { ...w('reported').config, id: 'b', spawnedBy: 'boss' } },
-      { ...w('paused'), config: { ...w('paused').config, id: 'c', spawnedBy: 'boss' } },
-      { ...w('working'), config: { ...w('working').config, id: 'd', spawnedBy: 'other' } },
+      mk('a', 'working', true),
+      mk('b', 'paused', true),
+      mk('c', 'ready', true), // between turns but still owes its result
+      mk('d', 'reported', false),
+      mk('e', 'working', undefined), // missing means false
+      mk('f', 'asking', true), // waits for the parent, not the other way round
+      mk('g', 'working', true, 'other'),
+      mk('h', 'working', true, 'boss', true),
     ];
-    expect(owingWorkers(team, 'boss')).toBe(2);
+    expect(owingWorkers(team, 'boss')).toBe(3);
+    expect(owingWorkers([], 'boss')).toBe(0);
   });
 
   it('a working agent shows its queued count only once its turn shows activity', () => {
@@ -164,7 +182,7 @@ describe('activity phrases', () => {
   it('any other tool runs under its name without the mcp__server__ prefix', () => {
     expect(toolPhrase('TodoWrite', {})).toBe('running TodoWrite');
     expect(toolPhrase('mcp__claude-in-chrome__navigate', {})).toBe('running navigate');
-    expect(toolPhrase('mcp__console__milestones', {})).toBe('running milestones');
+    expect(toolPhrase('mcp__console__unknown_tool', {})).toBe('running unknown_tool');
   });
 
   it('cuts at 40 characters with an ellipsis', () => {

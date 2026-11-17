@@ -25,9 +25,13 @@ const base: WorkInput = {
 const cases: Array<[string, Partial<WorkInput>, WorkState, TeamEntry['state']]> = [
   ['never started', {}, 'idle', 'idle'],
   ['a spawned worker whose task waits for a slot', { worker: true, owes: true, waiting: 1 }, 'queued', 'queued'],
-  ['starting', { state: 'starting', talked: true }, 'starting', 'working'],
-  ['working', { state: 'working', talked: true }, 'working', 'working'],
-  ['working with a message waiting for the config restart', { state: 'working', talked: true, waiting: 1 }, 'working', 'working'],
+  ['starting', { state: 'starting', talked: true, owes: true }, 'starting', 'working'],
+  ['working', { state: 'working', talked: true, owes: true }, 'working', 'working'],
+  ['working with a message waiting for the config restart', { state: 'working', talked: true, waiting: 1, owes: true }, 'working', 'working'],
+  ['a worker that reported, now answering the user', { worker: true, state: 'working', talked: true, reports: 1 }, 'working', 'reported'],
+  ['a member never given a task, talking to the user', { worker: true, state: 'working', talked: true }, 'working', 'idle'],
+  ['a worker that reported, then paused', { worker: true, state: 'stopped', talked: true, reports: 1, paused: true }, 'paused', 'reported'],
+  ['a worker that reported, interrupted while answering the user', { worker: true, state: 'stopped', talked: true, reports: 1, interrupted: 'restart' }, 'interrupted', 'reported'],
   ['between turns, talked before', { state: 'waiting', talked: true }, 'ready', 'idle'],
   ['stopped quietly, talked before', { state: 'stopped', talked: true }, 'ready', 'idle'],
   ['a worker that reported and owes nothing', { worker: true, state: 'waiting', talked: true, reports: 2 }, 'reported', 'reported'],
@@ -35,18 +39,19 @@ const cases: Array<[string, Partial<WorkInput>, WorkState, TeamEntry['state']]> 
   ['a worker between turns whose report is on its way', { worker: true, state: 'waiting', talked: true, owes: true, reports: 1 }, 'ready', 'working'],
   ['a worker waiting for its parent', { worker: true, state: 'waiting', talked: true, owes: true, askedParent: true }, 'asking', 'asking'],
   ['asking, but working on the answer already', { worker: true, state: 'working', talked: true, owes: true, askedParent: true }, 'working', 'working'],
-  ['paused on its own, mid-turn being stopped', { state: 'working', talked: true, paused: true }, 'paused', 'paused'],
-  ['paused with the team', { state: 'stopped', talked: true, teamPaused: true, interrupted: 'pause' }, 'paused', 'paused'],
-  ['paused and idle', { paused: true }, 'paused', 'paused'],
-  ['interrupted by a restart', { state: 'stopped', talked: true, interrupted: 'restart' }, 'interrupted', 'interrupted'],
+  ['paused on its own, mid-turn being stopped', { state: 'working', talked: true, paused: true, owes: true }, 'paused', 'paused'],
+  ['paused with the team', { state: 'stopped', talked: true, teamPaused: true, interrupted: 'pause', owes: true }, 'paused', 'paused'],
+  ['paused and idle', { paused: true, owes: true }, 'paused', 'paused'],
+  ['interrupted by a restart', { state: 'stopped', talked: true, interrupted: 'restart', owes: true }, 'interrupted', 'interrupted'],
   ['interrupted by a stall', { state: 'stopped', talked: true, interrupted: 'stall', worker: true, owes: true }, 'interrupted', 'interrupted'],
-  ['interrupted by an API error, retry pending', { state: 'waiting', talked: true, interrupted: 'error' }, 'interrupted', 'interrupted'],
-  ['interrupted by the usage limit', { state: 'stopped', talked: true, interrupted: 'limit', limited: true }, 'limit', 'interrupted'],
+  ['interrupted by an API error, retry pending', { state: 'waiting', talked: true, interrupted: 'error', owes: true }, 'interrupted', 'interrupted'],
+  ['interrupted by the usage limit', { state: 'stopped', talked: true, interrupted: 'limit', limited: true, owes: true }, 'limit', 'interrupted'],
   ['a message waiting for the usage limit', { limited: true, waiting: 1, worker: true, owes: true }, 'limit', 'queued'],
   ['a limit in force, nothing to do', { limited: true, state: 'waiting', talked: true }, 'ready', 'idle'],
-  ['a limit mark whose limit has lifted (continuing)', { interrupted: 'limit', state: 'stopped', talked: true }, 'interrupted', 'interrupted'],
-  ['stopped by the user', { state: 'stopped', talked: true, stoppedByUser: true }, 'stopped', 'failed'],
-  ['a worker stopped by the user after a report, owing nothing', { worker: true, state: 'stopped', talked: true, stoppedByUser: true, reports: 1 }, 'reported', 'reported'],
+  ['a limit mark whose limit has lifted (continuing)', { interrupted: 'limit', state: 'stopped', talked: true, owes: true }, 'interrupted', 'interrupted'],
+  ['stopped by the user', { state: 'stopped', talked: true, stoppedByUser: true, owes: true }, 'stopped', 'failed'],
+  ['a worker stopped by the user after a report, owing nothing', { worker: true, state: 'stopped', talked: true, stoppedByUser: true, reports: 1 }, 'stopped', 'reported'],
+  ['stopped by the user, with messages held for it', { state: 'stopped', talked: true, stoppedByUser: true, waiting: 2 }, 'stopped', 'idle'],
   ['a worker stopped by the user while owing', { worker: true, state: 'stopped', talked: true, stoppedByUser: true, reports: 1, owes: true }, 'stopped', 'failed'],
   ['error', { state: 'error', talked: true, paused: true }, 'error', 'failed'],
   ['finished wins over everything', { finished: true, state: 'error', paused: true, interrupted: 'pause' }, 'finished', 'retired'],
@@ -67,7 +72,7 @@ describe('workState', () => {
     }
   });
 
-  it('the states that keep a parent from finishing', () => {
+  it('the states of a member that owes a result', () => {
     expect([...RUNNING_TEAM_STATES].sort()).toEqual(['asking', 'interrupted', 'paused', 'queued', 'working']);
   });
 });

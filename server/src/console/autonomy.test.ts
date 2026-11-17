@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { MAX_RUNNING_SUBAGENTS } from '@console/shared';
 import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { GUARD_WINDOW_MS, LOOP_BLOCK_MS } from './guard.js';
 import { IDLE_TEAM_TEXT, NUDGE_EVERY_MS, STALE_REQUEST_MS, formatClock } from './nudges.js';
@@ -45,7 +44,7 @@ const pause = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 describe('team-scoped guards', () => {
   it('a parent briefs 6 workers and exchanges 10 messages with each inside a minute, nothing refused', async () => {
     const { rt, svc, orch, advance } = team();
-    const names = Array.from({ length: MAX_RUNNING_SUBAGENTS }, (_, i) => `w${i}`);
+    const names = Array.from({ length: 6 }, (_, i) => `w${i}`);
     for (const n of names) expect(svc.spawn(orch, { owns: [], name: n, task: 'hello' })).toMatch(/^Started /);
     await until(() => names.every((n) => byName(rt, n).reported === true));
     for (let i = 0; i < 10; i++) {
@@ -62,7 +61,7 @@ describe('team-scoped guards', () => {
   it("a worker's requests to its orchestrator are never refused either", async () => {
     const { rt, svc, orch, w1 } = team();
     for (let i = 0; i < 20; i++) expect(svc.request(w1, { title: `q${i}`, kind: 'question' })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
-    await until(() => userTexts(rt, orch).length === 20);
+    await until(() => userTexts(rt, orch).filter((t) => t.startsWith('[request from scraper]')).length === 20);
   });
 
   it('a peer pair blocked as a loop lifts by itself after 10 minutes', () => {

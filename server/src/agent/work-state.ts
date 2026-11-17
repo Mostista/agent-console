@@ -25,7 +25,7 @@ export interface WorkInput {
   reports: number;
   /** A worker waiting for its parent's answer to its question. */
   askedParent: boolean;
-  /** The user's own Stop ended its work (and nothing has started it since). */
+  /** The user's own Stop ended its work and holds (until the user writes to it, resumes or revives it). */
   stoppedByUser: boolean;
   /** It has had at least one process (it talked before). */
   talked: boolean;
@@ -40,21 +40,24 @@ export function workState(i: WorkInput): WorkState {
   // A turn that is running stays "working" while a message waits for it to end (a config-change restart, a handoff).
   if (i.state === 'starting') return 'starting';
   if (i.state === 'working') return 'working';
+  // The user's Stop holds: what waits for it (status.queued) is delivered only once the user writes to it.
+  if (i.stoppedByUser) return 'stopped';
   if (i.waiting > 0) return 'queued';
   if (i.worker && i.askedParent && i.owes) return 'asking';
   if (i.worker && i.reports > 0 && !i.owes) return 'reported';
-  if (i.stoppedByUser) return 'stopped';
   if (i.talked && (i.state === 'waiting' || i.state === 'stopped')) return 'ready';
   return 'idle';
 }
 
-/** The `team` tool's state of a member, from its work state. */
+/**
+ * The `team` tool's state of a member, from its work state. A member that owes its parent nothing is `reported` (it reported at least
+ * once) or `idle`, whatever its process is doing (it may be answering the user): only a member that owes a result is shown at work.
+ */
 export function teamState(work: WorkState, i: Pick<WorkInput, 'owes' | 'reports' | 'interrupted'>): TeamEntry['state'] {
+  if (work === 'finished') return 'retired';
+  if (work === 'error') return 'failed';
+  if (!i.owes) return i.reports > 0 ? 'reported' : 'idle';
   switch (work) {
-    case 'finished':
-      return 'retired';
-    case 'error':
-      return 'failed';
     case 'paused':
       return 'paused';
     case 'limit':
@@ -71,14 +74,14 @@ export function teamState(work: WorkState, i: Pick<WorkInput, 'owes' | 'reports'
     case 'reported':
       return 'reported';
     case 'stopped':
-      return i.reports > 0 && !i.owes ? 'reported' : 'failed';
+      return 'failed';
     case 'ready':
-      // Between turns: still owing means its result is on the way (a held or bounced report), else it is free for more work.
-      return i.owes ? 'working' : i.reports > 0 ? 'reported' : 'idle';
+      // Between turns while owing: its result is on the way (a held or bounced report).
+      return 'working';
     case 'idle':
-      return i.owes ? 'queued' : 'idle';
+      return 'queued';
   }
 }
 
-/** The member states that keep a parent from finishing (runningSubagents). */
+/** The member states of a worker that owes its parent a result (what the roster calls at work). */
 export const RUNNING_TEAM_STATES: ReadonlySet<TeamEntry['state']> = new Set(['working', 'queued', 'paused', 'interrupted', 'asking']);

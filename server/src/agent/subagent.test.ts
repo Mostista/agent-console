@@ -29,8 +29,8 @@ describe('subagent names', () => {
   it('are one line without brackets, never empty, and short', () => {
     expect(cleanSubagentName('  scout  ')).toBe('scout');
     expect(cleanSubagentName('a]\n[console] x')).toBe('a console x');
-    expect(cleanSubagentName('   ')).toBe('subagent');
-    expect(cleanSubagentName('[]')).toBe('subagent');
+    expect(cleanSubagentName('   ')).toBe('worker');
+    expect(cleanSubagentName('[]')).toBe('worker');
     expect(cleanSubagentName('x'.repeat(100))).toHaveLength(40);
     expect(cleanSubagentName('a\u200bb\u202ec')).toBe('abc'); // zero-width and bidi characters are dropped
   });

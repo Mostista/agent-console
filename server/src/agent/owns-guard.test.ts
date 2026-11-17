@@ -22,18 +22,16 @@ const block = { CONSOLE_OWNS: OWNS };
 
 describe('hooks/owns-guard-hook.mjs', () => {
   it('passes owned files, files under an owned directory, and calls without a path, silently', () => {
-    for (const env of [block, { ...block, CONSOLE_OWNS_MODE: 'warn' }]) { // a leftover mode variable changes nothing
-      for (const [tool, input] of [
-        ['Write', { file_path: path.join(WORK, 'src', 'a.ts') }],
-        ['Edit', { file_path: 'src/a.ts' }],
-        ['Write', { file_path: path.join(WORK, 'tests', 'deep', 'x.test.ts') }],
-        ['NotebookEdit', { notebook_path: 'tests/n.ipynb' }],
-        ['Write', {}],
-        ['Read', { file_path: 'elsewhere.txt' }],
-      ] as const) {
-        const r = run(tool, input, env);
-        expect(r, `${tool} ${JSON.stringify(input)}`).toEqual({ status: 0, stdout: '', stderr: '' });
-      }
+    for (const [tool, input] of [
+      ['Write', { file_path: path.join(WORK, 'src', 'a.ts') }],
+      ['Edit', { file_path: 'src/a.ts' }],
+      ['Write', { file_path: path.join(WORK, 'tests', 'deep', 'x.test.ts') }],
+      ['NotebookEdit', { notebook_path: 'tests/n.ipynb' }],
+      ['Write', {}],
+      ['Read', { file_path: 'elsewhere.txt' }],
+    ] as const) {
+      const r = run(tool, input, block);
+      expect(r, `${tool} ${JSON.stringify(input)}`).toEqual({ status: 0, stdout: '', stderr: '' });
     }
   });
 
@@ -41,12 +39,6 @@ describe('hooks/owns-guard-hook.mjs', () => {
     const r = run('Write', { file_path: path.join(WORK, 'src', 'b.ts') }, block);
     expect(r.status).toBe(2);
     expect(r.stderr).toBe(`[console] src/b.ts is owned by another worker or your parent (your files: src/a.ts, tests/): ask your parent instead of writing it. A scratch file such as a check script goes in ${os.tmpdir().split('\\').join('/')}\n`);
-    expect(r.stdout).toBe('');
-  });
-
-  it('there is no warn mode any more: a leftover CONSOLE_OWNS_MODE=warn still blocks', () => {
-    const r = run('MultiEdit', { file_path: 'src/b.ts' }, { ...block, CONSOLE_OWNS_MODE: 'warn' });
-    expect(r.status).toBe(2);
     expect(r.stdout).toBe('');
   });
 

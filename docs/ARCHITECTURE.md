@@ -35,12 +35,14 @@ No agent has Claude Code's built-in subagent tool, so every agent that exists is
 
 ## What the console guarantees
 
-Each line is enforced by the server and has a test named after it. A prompt explains these rules to the agents; it is
+Each line is enforced by the server and tested (`server/src/agent/reliability.test.ts` and the test files next to the
+code; `npm run check:live` checks them on real agents). A prompt explains these rules to the agents; it is
 never what makes them hold.
 
 1. **Every message is stored before it is acted on.** Messages for an agent wait in one queue in the database until its
    process has read them. A server restart loses nothing.
-2. **Pause means one thing.** Pausing an agent, or the team, stops it now and keeps everything; resuming continues the
+2. **Pause and Stop each mean one thing.** Stop ends an agent's work and holds it until you write to it again; what
+   its workers report meanwhile waits for it. Pausing an agent, or the team, stops it now and keeps everything; resuming continues the
    turn that was cut.
 3. **An interrupted turn is continued, not thrown away.** A pause, a usage limit, a server stop, a stall and a first API
    error all mark the agent as interrupted. When the cause is gone the console restarts it on the same session and tells
@@ -54,15 +56,20 @@ never what makes them hold.
    follow-up is answered with a result to the parent.
 7. **Every task ends in a report or a failure notice.** A crash, a second error or a second stall delivers
    `failed: <reason>`. An empty report earns the parent one line saying so.
-8. **An orchestrator cannot finish early.** `finish` waits while a worker is working, queued, paused, interrupted or
-   waiting for the orchestrator's answer. A turn that ends with nothing running, nothing asked and no `finish` gets one
-   line asking for it. `finish` retires the workers the orchestrator spawned; a worker you created stays on the graph.
+8. **An orchestrator cannot finish early, and cannot be left waiting for nothing.** `finish` waits for every worker
+   that still owes it a result (one it gave work to, or one that asked it a question), and is refused while messages
+   it has not read are waiting. Only owing workers count: a worker that already reported and is now answering you
+   holds nothing up. A worker waiting for the orchestrator's answer makes the console tell the orchestrator so. A turn
+   that ends with nothing owed, nothing asked and no `finish` gets one line asking for it. `finish` retires the
+   workers the orchestrator spawned; a worker you created stays on the graph.
 9. **A question reaches the inbox**, through `request` or because the console found it in the agent's chat message. After
    ten minutes without an answer the agent is told once to decide for itself.
-10. **Files are changed with Write and Edit.** Shell commands that write project files (redirects, `tee`, `sed -i`) are
-    refused, so each worker's `owns` list is checked on every edit, two workers cannot own the same file, and an
-    orchestrator cannot edit. Check scripts and other scratch files go in the system temp folder, which is always
-    writable. Limit: a script the agent runs (python, node) can still write a file; the console does not see that.
+10. **Files are changed with Write and Edit.** An orchestrator has no file-editing tool in any mode. Shell commands
+    that edit project files (redirects, `tee`, `sed -i`, `perl -i`, `patch`) are refused for every agent, so each
+    spawned worker's `owns` list is checked on every edit and two spawned workers cannot own the same file. Check
+    scripts and other scratch files go in the system temp folder, which is always writable. This steers agents; it is
+    not a sandbox. What still gets through: a script the agent runs (`node -e`, `python -c`, `bash -c "..."`), and
+    file management (`cp`, `mv`, `rm`, a download). A worker you created yourself has no `owns` list.
 11. **A worker you create is used.** An agent you put under an orchestrator joins its team. The first time the
     orchestrator tries to spawn after that, the console names the members that have no task yet instead of starting
     anyone, so the work goes to them first.

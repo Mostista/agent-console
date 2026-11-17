@@ -23,7 +23,7 @@ describe('joinReports and ReportBatcher', () => {
     expect(joinReports([report('a'), report('b')], 'team: a reported')).toBe('[result from a]\nok\n\n[result from b]\nok\nteam: a reported');
     expect(joinReports([report('a')], '')).toBe('[result from a]\nok');
   });
-  it('keeps arrival order per parent; take and drop clear', () => {
+  it('keeps arrival order per parent; take clears', () => {
     const b = new ReportBatcher();
     expect(b.oldest('p')).toBeNull();
     b.hold('p', report('a', 5));
@@ -34,7 +34,7 @@ describe('joinReports and ReportBatcher', () => {
     expect(b.held('p').map((r) => r.childName)).toEqual(['a', 'b']);
     expect(b.take('p').map((r) => r.childName)).toEqual(['a', 'b']);
     expect(b.held('p')).toEqual([]);
-    expect(b.drop('q')).toHaveLength(1);
+    expect(b.take('q')).toHaveLength(1);
     expect(b.parents()).toEqual([]);
   });
 });

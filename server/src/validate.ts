@@ -18,7 +18,7 @@ import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, MODELS, PICKER_ROLES, WEEKLY_CUTOFF_
 import { parseImages } from './agent/input.js';
 import { badRequest } from './errors.js';
 
-/** Roles a request may set. 'governor' is internal and not accepted from the API. */
+/** Roles a request may set. */
 const ROLES: readonly AgentRole[] = PICKER_ROLES;
 const EFFORTS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 const MODES: readonly AgentMode[] = ['off', 'lean'];

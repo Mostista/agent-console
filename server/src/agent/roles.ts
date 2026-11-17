@@ -49,10 +49,9 @@ export const ROLE_DEFAULTS: Record<AgentRole, { model: string; sprite: string }>
   worker: { model: 'claude-sonnet-5-5', sprite: 'knight' },
   reviewer: { model: 'claude-sonnet-5-5', sprite: 'sage' },
   none: { model: 'claude-sonnet-5-5', sprite: 'knight' },
-  governor: { model: 'claude-haiku-5-5', sprite: 'sage' },
 };
 
-/** The prompt an agent actually launches with: its own if it has one, else the role's default ('' for none/governor). */
+/** The prompt an agent actually launches with: its own if it has one, else the role's default ('' for none). */
 export function effectiveRolePrompt(config: Pick<AgentConfig, 'role' | 'systemPrompt'>, helperPath: string): string {
   const own = config.systemPrompt.trim();
   if (own !== '') return config.systemPrompt;

@@ -38,11 +38,6 @@ export class ReportBatcher {
     return list;
   }
 
-  /** Same as take: the caller does not deliver them. */
-  drop(parentId: string): HeldReport[] {
-    return this.take(parentId);
-  }
-
   /** When the first held report arrived, or null when nothing is held. */
   oldest(parentId: string): number | null {
     return this.byParent.get(parentId)?.[0]?.heldAt ?? null;

@@ -1,6 +1,6 @@
 import type { AgentConfig, AgentRole, EffortLevel } from './agent.js';
 
-/** Roles offered in pickers, in order. 'governor' exists in the type only and is never offered. */
+/** Roles offered in pickers, in order. */
 export const PICKER_ROLES = ['orchestrator', 'worker', 'reviewer', 'none'] as const satisfies readonly AgentRole[];
 export type PickerRole = (typeof PICKER_ROLES)[number];
 
@@ -9,7 +9,6 @@ export const ROLE_INFO: Record<AgentRole, { label: string; description: string }
   worker: { label: 'Worker', description: 'Reports to an orchestrator' },
   reviewer: { label: 'Reviewer', description: "Reviews everyone's work" },
   none: { label: 'None', description: 'No role' },
-  governor: { label: 'Governor', description: 'Reviews the team periodically (internal)' },
 };
 
 export const MAX_CUSTOM_ROLE = 40;

@@ -26,7 +26,7 @@ export type RequestRoute = { to: 'user' } | { to: 'orchestrator'; orchestrator: 
  * Where a `request` goes. Workers talk to whoever is above them and the orchestrator talks to the user:
  * - a worker (spawnedBy set) whose parent still exists: delivered to that parent as a message, whatever the parent's role
  * - a worker that reports to an existing orchestrator: delivered to that orchestrator as a message
- * - everyone else (orchestrator, reviewer, "none", governor, a worker without an orchestrator, a spawned worker whose parent is gone): the user's inbox
+ * - everyone else (orchestrator, reviewer, "none", a worker without an orchestrator, a spawned worker whose parent is gone): the user's inbox
  * `agents` holds the agents that can still take a message (the caller leaves finished ones out).
  */
 export function routeRequest(sender: RoutingAgent, agents: readonly RoutingAgent[]): RequestRoute {

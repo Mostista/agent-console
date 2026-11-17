@@ -30,7 +30,7 @@ const argOf = (rt: TestRuntime, id: string, flag: string) => {
 const settle = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
 describe('threshold handoff with the fake CLI', () => {
-  it('a console agent past a low threshold is asked for its note, the note it saves starts gen 2 on a new session with milestones kept', async () => {
+  it('a console agent past a low threshold is asked for its note, the note it saves starts gen 2 on a new session with the board kept', async () => {
     const rt = setup();
     const id = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', model: 'claude-haiku-5-5', handoffThreshold: 1000 }).config.id;
     rt.manager.sendMessage(id, 'hello', { origin: 'user' });

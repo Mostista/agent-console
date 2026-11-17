@@ -33,7 +33,7 @@ describe('buildSummaryReport', () => {
     expect(r.source).toBe('summary');
     expect(r.decisions).toEqual([]);
     expect(r.workedWith).toEqual(partners);
-    expect(r.outcome).toBe('Milestones: 2 of 4 done (Plan, Build); not done: Test, Ship. Messaged: alpha, beta. Last message: All set, the parser works.');
+    expect(r.outcome).toBe('Board: 2 of 4 done (Plan, Build); not done: Test, Ship. Messaged: alpha, beta. Last message: All set, the parser works.');
   });
 
   it('trims the last message to about 400 characters', () => {
@@ -44,10 +44,10 @@ describe('buildSummaryReport', () => {
   });
 
   it('says so when there is nothing to report, and omits sections that are empty', () => {
-    expect(buildSummaryReport({ board: null, workedWith: [], lastText: null }).outcome).toMatch(/^Marked as finished\. No milestones/);
+    expect(buildSummaryReport({ board: null, workedWith: [], lastText: null }).outcome).toMatch(/^Marked as finished\. No board items/);
     expect(buildSummaryReport({ board: null, workedWith: partners, lastText: '  ' }).outcome).toBe('Messaged: alpha, beta.');
-    expect(buildSummaryReport({ board: board(['a', 'b', 'c'], { doing: 0 }), workedWith: [], lastText: null }).outcome).toBe('Milestones: 0 of 3 done; not done: a, b, c.');
-    expect(buildSummaryReport({ board: board(['a', 'b', 'c'], { done: [0, 1, 2] }), workedWith: [], lastText: null }).outcome).toBe('Milestones: 3 of 3 done (a, b, c).');
+    expect(buildSummaryReport({ board: board(['a', 'b', 'c'], { doing: 0 }), workedWith: [], lastText: null }).outcome).toBe('Board: 0 of 3 done; not done: a, b, c.');
+    expect(buildSummaryReport({ board: board(['a', 'b', 'c'], { done: [0, 1, 2] }), workedWith: [], lastText: null }).outcome).toBe('Board: 3 of 3 done (a, b, c).');
   });
 
   it('names blocked items with their note and leaves dropped items out', () => {
@@ -55,6 +55,6 @@ describe('buildSummaryReport', () => {
     b.items[1]!.status = 'blocked';
     b.items[1]!.note = 'no fixture';
     b.items[3]!.status = 'dropped';
-    expect(buildSummaryReport({ board: b, workedWith: [], lastText: null }).outcome).toBe('Milestones: 1 of 3 done (a); not done: b (blocked: no fixture), c.');
+    expect(buildSummaryReport({ board: b, workedWith: [], lastText: null }).outcome).toBe('Board: 1 of 3 done (a); not done: b (blocked: no fixture), c.');
   });
 });

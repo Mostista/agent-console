@@ -63,7 +63,7 @@ export function shouldAskHandoff(c: HandoffCheck): boolean {
  */
 export function handoffAskText(o: { hasConsoleTools: boolean; contextTokens: number; threshold: number }): string {
   const why = `Your context is ${formatContext(o.contextTokens)} tokens, past the handoff point (${formatContext(o.threshold)}).`;
-  const after = 'Then end your turn: the console starts you again on a fresh session with that note as your first message, your milestones kept.';
+  const after = 'Then end your turn: the console starts you again on a fresh session with that note as your first message, your board kept.';
   if (o.hasConsoleTools) {
     return `[console] ${why} Call handoff_note now with one note covering: ${HANDOFF_NOTE_SECTIONS}. Do nothing else this turn. ${after}`;
   }
