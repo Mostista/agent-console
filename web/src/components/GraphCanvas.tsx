@@ -260,6 +260,9 @@ interface Area {
  * The part of the canvas nothing floats over, in canvas pixels: the slide-over panel and a floating inbox cover the
  * right or left side. A docked inbox is its own column and does not take canvas space.
  */
+/** The CSS properties the panel and the inbox animate when they slide, dock or resize: the end of any of them changes the free area. */
+const SLIDE_PROPERTIES: ReadonlySet<string> = new Set(['transform', 'right', 'left', 'top', 'width', 'height']);
+
 function freeArea(wrap: HTMLElement): Box {
   const r = wrap.getBoundingClientRect();
   let left = 0;
@@ -749,6 +752,31 @@ function Flow({ ids }: { ids: string[] }) {
       window.removeEventListener('resize', onResize);
       clearTimeout(t);
     };
+  }, [fitToFree]);
+
+  // The first agents arrive after the page has mounted (the snapshot comes over the websocket): the first-load fit above had nothing
+  // to fit, so fit once they have their places, and once more when a panel restored from the address bar has finished sliding in.
+  const hadNodes = useRef(active.length > 0);
+  useEffect(() => {
+    if (hadNodes.current || active.length === 0) return;
+    hadNodes.current = true;
+    const t1 = setTimeout(() => fitToFree(0), 60);
+    const t2 = setTimeout(() => fitToFree(180), 400);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [active, fitToFree]);
+
+  // The panel and the inbox slide: the delays above guess when they have settled, and guess wrong on a slow or busy page. When either
+  // one finishes a slide, the free area is final: fit to it.
+  useEffect(() => {
+    const onEnd = (e: TransitionEvent) => {
+      const el = e.target as Element | null;
+      if (el?.matches?.('.panel, .inbox') && SLIDE_PROPERTIES.has(e.propertyName)) fitToFree(180);
+    };
+    document.addEventListener('transitionend', onEnd, true);
+    return () => document.removeEventListener('transitionend', onEnd, true);
   }, [fitToFree]);
 
   // A new agent that lands out of view brings everyone back into view.

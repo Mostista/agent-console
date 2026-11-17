@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { renameAgent } from '../lib/agentActions';
-import { isSpawned } from '../lib/agentView';
 import { useMenu } from '../state/menuStore';
 import { GRAPH_TAB, useStore } from '../state/store';
 import { Icon } from './Icon';
@@ -72,28 +71,7 @@ function RenameField({ id, name }: { id: string; name: string }) {
 export function InlineName({ id, className }: { id: string; className?: string }) {
   const name = useStore((s) => s.agents[id]?.config.name ?? '');
   const renaming = useMenu((s) => s.renaming === id);
-  const sub = useStore((s) => {
-    const c = s.agents[id]?.config;
-    return c ? isSpawned(c) : false;
-  });
-  const parentName = useStore((s) => {
-    const p = s.agents[id]?.config.spawnedBy;
-    return p ? s.agents[p]?.config.name : undefined;
-  });
   if (renaming) return <RenameField id={id} name={name} />;
-  // A spawned worker's card (className given: the graph node, not the tab) carries a small "spawned" tag after the name.
-  if (sub && className) {
-    return (
-      <span className={`${className} has-sub`}>
-        <span className="n-nm" title={name}>
-          {name}
-        </span>
-        <span className="n-sub" title={`Spawned by ${parentName ?? 'its orchestrator'}`}>
-          spawned
-        </span>
-      </span>
-    );
-  }
   // The full name is the tooltip: a long one is cut with an ellipsis inside the card.
   return (
     <span className={className} title={name}>
