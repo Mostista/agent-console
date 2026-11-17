@@ -56,14 +56,17 @@ never what makes them hold.
    `failed: <reason>`. An empty report earns the parent one line saying so.
 8. **An orchestrator cannot finish early.** `finish` waits while a worker is working, queued, paused, interrupted or
    waiting for the orchestrator's answer. A turn that ends with nothing running, nothing asked and no `finish` gets one
-   line asking for it. `finish` retires the team.
+   line asking for it. `finish` retires the workers the orchestrator spawned; a worker you created stays on the graph.
 9. **A question reaches the inbox**, through `request` or because the console found it in the agent's chat message. After
    ten minutes without an answer the agent is told once to decide for itself.
 10. **Files are changed with Write and Edit.** Shell commands that write project files (redirects, `tee`, `sed -i`) are
     refused, so each worker's `owns` list is checked on every edit, two workers cannot own the same file, and an
-    orchestrator cannot edit. Limit: a script the agent runs (python, node) can still write a file; the console does not
-    see that.
-11. **The state shown is the real one.** Queued, paused, interrupted, waiting for a limit and waiting for an answer are
+    orchestrator cannot edit. Check scripts and other scratch files go in the system temp folder, which is always
+    writable. Limit: a script the agent runs (python, node) can still write a file; the console does not see that.
+11. **A worker you create is used.** An agent you put under an orchestrator joins its team. The first time the
+    orchestrator tries to spawn after that, the console names the members that have no task yet instead of starting
+    anyone, so the work goes to them first.
+12. **The state shown is the real one.** Queued, paused, interrupted, waiting for a limit and waiting for an answer are
     states of their own in `team` and on the graph. Nothing is called "working" unless a process is producing output.
 
 ## Token use
@@ -84,8 +87,8 @@ Which model and effort the workers run on is your choice in Settings. No default
 
 ## Settings
 
-Permissions (the mode every agent runs in), Team (worker model, worker effort, workers at once, who agents may message,
-workspace folder), Usage (the weekly cutoff), Notifications. Each agent has its own model, effort, mode, role prompt and
+Permissions (the mode every agent runs in), Team (worker model, worker effort, how many workers may work at once, who
+agents may message, workspace folder), Usage (the weekly cutoff), Notifications. Each agent has its own model, effort, mode, role prompt and
 handoff point in its Settings tab. There are no switches for behaviour.
 
 ## Data
