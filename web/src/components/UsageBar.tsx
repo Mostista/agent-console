@@ -154,7 +154,7 @@ export function UsageBar() {
           className="btn"
           disabled={busy}
           aria-busy={pausing}
-          title={status.button === 'keep' ? 'Keep every agent paused instead of continuing the interrupted ones' : 'Stop every working or queued agent'}
+          title={status.button === 'keep' ? 'Keep every agent paused instead of continuing the interrupted ones' : 'Pause the team: every agent stops now and continues on Resume all'}
           onClick={() => void onPause()}
         >
           {pausing ? <i className="spin" aria-hidden="true" /> : <Icon name="pause" />}

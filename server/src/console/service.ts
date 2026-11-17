@@ -123,6 +123,10 @@ interface WorkerRecord {
 /** What the console decides about a worker's report before the parent sees it: send the worker back once, or deliver this text. */
 export type ReportReview = { bounce: string } | { text: string };
 
+/** What `spawn` answers, once, when the caller's team has members that were never given a task. Nobody is started. */
+export const idleMembersReply = (names: readonly string[]): string =>
+  `not started: your team already has ${names.join(', ')} with no task yet. Give this work to ${names.length === 1 ? 'it' : 'one of them'} with message, or call spawn again to start a new worker as well.`;
+
 export const VERIFIED_BOUNCE = '[console] your report has no Verified section: run your check and report again';
 /** The refusal of `spawn` and `team` for a top-level agent whose role is not orchestrator. */
 export const NOT_ORCHESTRATOR = 'error: only an orchestrator can spawn workers';
@@ -258,6 +262,8 @@ export class ConsoleService {
   private readonly nudges: NudgeLog;
   private readonly workers = new Map<string, WorkerRecord>();
   /** Tool calls of the turn in progress, per top-level agent (the finish nudge). */
+  /** Idle team members (made by the user, never given a task) an orchestrator was already pointed at, by orchestrator id. In memory: after a restart it is told once more. */
+  private readonly idleTold = new Map<string, Set<string>>();
   private readonly turnCalls = new Map<string, number>();
   /** Top-level agents whose turn in progress started a background command: its end is not "unfinished", the command reports later. */
   private readonly turnBackground = new Set<string>();
@@ -567,6 +573,8 @@ export class ConsoleService {
     if (!parsed.ok) return parsed.error;
     const { fields } = parsed;
     if (!this.agents.spawnSubagent) return 'error: subagents are not available';
+    const idle = this.untoldIdleMembers(agentId);
+    if (idle.length > 0) return idleMembersReply(idle);
     try {
       // The user's request goes after the brief, so the orchestrator writes only what is specific to the worker.
       const request = this.agents.lastUserRequest?.(agentId);
@@ -583,6 +591,19 @@ export class ConsoleService {
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  /**
+   * Team members that have never been given a task and that this orchestrator has not been pointed at yet. They are marked as told:
+   * the first `spawn` after a member joins answers with their names instead of starting anyone, the next one goes through.
+   * Without this an orchestrator spawns new workers next to a member the user made for it, and the member sits unused.
+   */
+  private untoldIdleMembers(agentId: string): string[] {
+    const told = this.idleTold.get(agentId) ?? new Set<string>();
+    const fresh = (this.agents.teamOf?.(agentId) ?? []).filter((e) => e.state === 'idle' && !told.has(e.name)).map((e) => e.name);
+    for (const name of fresh) told.add(name);
+    if (fresh.length > 0) this.idleTold.set(agentId, told);
+    return fresh;
   }
 
   /** The `items` of a spawn get the worker as owner and status doing, server-side. Returns the line for the spawn reply, or '' when nothing was asked. */

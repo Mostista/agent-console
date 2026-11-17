@@ -9,7 +9,7 @@ interface Props {
   onChange: (orchestratorId: string | null) => void;
 }
 
-/** "Reports to": none, or one of the orchestrators. Decides where the agent's requests and messages go. */
+/** "Reports to": none, or one of the orchestrators. An agent that is not itself an orchestrator joins that orchestrator's team as a worker. */
 export function ReportsToSelect({ id, value, selfId, onChange }: Props) {
   // Ids first (strings compare by value, so useShallow is stable); names are read from the agents map below.
   const ids = useStore(useShallow((s) => s.order.filter((aid) => s.agents[aid]?.config.role === 'orchestrator' && !s.agents[aid]?.finished && aid !== selfId)));

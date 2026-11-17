@@ -163,7 +163,7 @@ export function SettingsPane({ agent }: { agent: AgentSummary }) {
       <div className="set-sec">
         <div className="set-l">
           <label htmlFor={`reports-${c.id}`}>Reports to</label>
-          <span className="h">its requests and messages go to this orchestrator</span>
+          <span className="h">it joins that orchestrator's team as a worker</span>
         </div>
         <ReportsToSelect id={`reports-${c.id}`} value={c.reportsTo} selfId={c.id} onChange={(reportsTo) => void commit({ reportsTo })} />
       </div>

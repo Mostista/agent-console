@@ -98,7 +98,7 @@ function Form() {
           <div className="set-sec">
             <div className="set-l">
               <label htmlFor="na-reports">Reports to</label>
-              <span className="h">its requests and messages go to this orchestrator</span>
+              <span className="h">it joins that orchestrator's team as a worker</span>
             </div>
             <ReportsToSelect id="na-reports" value={reportsTo} selfId={null} onChange={setReportsTo} />
           </div>

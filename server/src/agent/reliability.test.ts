@@ -131,6 +131,42 @@ describe('C7: an agent the user creates under an orchestrator is its worker in e
     expect(rt.manager.teamOf(boss).map((e) => e.state)).toEqual(['reported']);
     expect(rt.console.request(designer.config.id, { title: 'x', kind: 'suggestion' })).toMatch(/^error: kind must be one of question, approval/); // the worker's request
   });
+
+  it("the orchestrator's finish retires the workers it spawned, never a member the user made", async () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    const mine = rt.manager.createAgent({ name: 'designer', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' }).config.id;
+    rt.console.spawn(boss, { owns: [], name: 'x', task: 'x' }); // told about designer
+    expect(rt.console.spawn(boss, { owns: [], name: 'helper', task: 'hello' })).toMatch(/^Started helper\./);
+    await until(() => rt.manager.getAgent(byName(rt, 'helper')).reported === true);
+    expect(rt.console.finish(boss, { outcome: 'done' })).toMatch(/ok: you are finished/);
+    await until(() => rt.manager.getAgent(byName(rt, 'helper')).finished != null);
+    expect(rt.manager.getAgent(mine).finished ?? null).toBeNull();
+    expect(rt.manager.getAgent(mine).status.work).toBe('idle');
+  });
+
+  it('the first spawn after a member joins points the orchestrator at it instead of starting a new worker; the next spawn goes through', () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    rt.manager.createAgent({ name: 'designer', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' });
+    rt.manager.createAgent({ name: 'writer', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' });
+    expect(rt.console.spawn(boss, { owns: [], name: 'extra', task: 'hello' })).toBe(
+      'not started: your team already has designer, writer with no task yet. Give this work to one of them with message, or call spawn again to start a new worker as well.',
+    );
+    expect(rt.manager.listAgents().map((a) => a.config.name)).not.toContain('extra');
+    // told once: the orchestrator may still decide it needs another worker
+    expect(rt.console.spawn(boss, { owns: [], name: 'extra', task: 'hello' })).toMatch(/^Started extra\./);
+    // a member that joins later is announced the same way, once
+    rt.manager.createAgent({ name: 'tester', role: 'worker', reportsTo: boss, model: 'claude-haiku-5-5' });
+    expect(rt.console.spawn(boss, { owns: [], name: 'more', task: 'hello' })).toBe(
+      'not started: your team already has tester with no task yet. Give this work to it with message, or call spawn again to start a new worker as well.',
+    );
+    expect(rt.console.spawn(boss, { owns: [], name: 'more', task: 'hello' })).toMatch(/^Started more\./);
+  });
 });
 
 describe('C8: a worker that asked its parent a question still owes its result', () => {

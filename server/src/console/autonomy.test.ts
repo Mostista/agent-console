@@ -29,6 +29,8 @@ function team() {
   const w2 = m.createAgent({ name: 'tester', role: 'worker', reportsTo: orch }).config.id;
   const free = m.createAgent({ name: 'loner', role: 'worker' }).config.id;
   const rev = m.createAgent({ name: 'judge', role: 'reviewer' }).config.id;
+  // The first spawn after members join only points the orchestrator at them (console.spawn): taken here, so the tests' spawns start workers.
+  expect(rt.console.spawn(orch, { owns: [], name: 'x', task: 'x' })).toMatch(/^not started: your team already has scraper, tester with no task yet\./);
   return { rt, svc: rt.console, orch, w1, w2, free, rev, advance: (ms: number) => (t += ms), now: () => t };
 }
 

@@ -36,7 +36,7 @@ export interface AgentConfig {
   mode: AgentMode;
   /** Context size (tokens) at which the server starts a handoff to a new generation. */
   handoffThreshold: number;
-  /** The orchestrator this agent reports to (agent id), or null. Decides where its requests and messages go. */
+  /** The orchestrator this agent reports to (agent id), or null. An agent that is not itself an orchestrator is then that orchestrator's worker. */
   reportsTo: string | null;
   /** Sprite id from assets/sprites.json. */
   sprite: string;

@@ -856,6 +856,8 @@ export class AgentManager {
     const jobs: Promise<void>[] = [];
     for (const rt of [...this.runtimes.values()]) {
       if (rt.config.spawnedBy !== parentId || rt.finished !== null || RUNNING_TEAM_STATES.has(this.memberState(rt))) continue;
+      // A member the user made is the user's to finish: only the workers this parent spawned leave with it.
+      if (rt.config.spawned !== true) continue;
       retired.push(rt.config.name);
       jobs.push(this.retireWorker(parentId, rt.config.id).catch((err) => this.log(`[${rt.config.name}] retire failed: ${errText(err)}`)));
     }
