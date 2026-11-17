@@ -33,7 +33,7 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 
 ## How it was checked
 
-- Unit and integration tests against the fake CLI: shared 23, server 1,194, console-mcp 15, web 453. All pass
+- Unit and integration tests against the fake CLI: shared 23, server 1,211, console-mcp 15, web 455. All pass
   (`npm test`; run the server suite alone, a few tests time out under load).
 - `npm run check:live -- --all` on real agents (Sonnet orchestrator, Sonnet workers), 2026-11-18: 54 of 54 checks over
   four scenarios (a team build, Pause all and Resume all mid-run, a worker the user made, a server restart mid-run).
@@ -41,7 +41,9 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 - By hand in the browser, with an Opus orchestrator: a build, a follow-up to a finished orchestrator, pause and resume, a
   killed server, a user-made worker, an approval in non-bypass mode, the Settings page.
 - An independent critic reviewed the design before the build (18 findings, most accepted: it found that the user's
-  six-day stall was a half-on Pause all, not a restart) and the finished build afterwards.
+  six-day stall was a half-on Pause all, not a restart) and the finished build afterwards (15 findings, 4 of them
+  blockers that the live check had not caught: three ways a team could stop with nothing left to wake it, and `finish`
+  deleting unread reports). All 15 were fixed and are covered by tests in `server/src/agent/reliability.test.ts`.
 
 ## Not verified, and known limits
 
@@ -57,6 +59,10 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
   teams of more than three workers are covered by unit tests only.
 - The model table (`shared/src/models.ts`) was verified on CLI 2.1.285; newer model ids need a live probe before they
   are added.
+- Code identifiers still say `subagent` in many places (`spawnSubagent`, `subagent.ts`) where every text the user
+  and the agents read says worker. Renaming them is mechanical and was left out to keep the last change small.
+- When the time a worker has been waiting for its parent's answer matters (the ten-minute reminder), it is counted
+  from the last server start.
 
 ## Things left on the machine for the user to decide
 
