@@ -4,6 +4,7 @@ import { PROTOCOL_NOTE, composePrompt } from '../console/protocol.js';
 import {
   BRIEF_REPORT_ASK,
   CHECK_HINT,
+  SCRATCH_DIR,
   WRITE_HINT,
   parseReport,
   verifiedIsEmpty,
@@ -65,14 +66,14 @@ describe('worker note', () => {
     'Do the task below completely: build it, test it yourself, fix what fails.',
     'Create and change files with the Write and Edit tools, one file per call, never through a Bash heredoc, echo or cat.',
     'To check a web page, run `node "<helper>" <file.html>`: it loads the page in a headless browser and prints console and page errors.',
-    'For clicks and typing add `--script steps.mjs`, where steps.mjs is `export default async (page) => { ... }` using the Playwright page and returning what you saw; add `--viewport 375x700` for a phone-sized screen.',
+    'For clicks and typing add `--script <file>`, a file you write in <scratch> (not in the project) as `export default async (page) => { ... }` using the Playwright page and returning what you saw; add `--viewport 375x700` for a phone-sized screen.',
     'Do not install anything, look for a browser or write your own browser launcher.',
     'Then end with a short report under exactly these headings, one to three lines each: Done; Verified (each command, then its result); Open (what is left, or none).',
     'That reply goes to <boss>, who may send follow-ups; treat each as more work on the same task.',
     'You cannot message other workers: put what another worker must know in your report under Open.',
     'Ask your parent with `request` only when you cannot proceed.',
   ];
-  const expected = (boss: string): string => SENTENCES.join(' ').split('<boss>').join(boss).replace('<helper>', FWD);
+  const expected = (boss: string): string => SENTENCES.join(' ').split('<boss>').join(boss).replace('<helper>', FWD).replace('<scratch>', SCRATCH_DIR);
 
   it('is exactly the final wording, with the parent and the forward-slash helper path substituted', () => {
     const p = subagentPrompt('', 'boss', HELPER);

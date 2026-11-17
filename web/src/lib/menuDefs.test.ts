@@ -16,7 +16,7 @@ function agent(id: string, over: Partial<AgentSummary['config']> = {}, status: P
 function fakeActions(): MenuActions & Record<keyof MenuActions, ReturnType<typeof vi.fn>> {
   const names: Array<keyof MenuActions> = [
     'openChat', 'openInTab', 'talk', 'teamMessage', 'askStatus', 'setReportsTo', 'changeFolder', 'setModel', 'setEffort', 'setMode', 'editPrompt', 'rename', 'changeSprite',
-    'pause', 'resume', 'freshSession', 'finish', 'revive', 'removeFinished', 'duplicate', 'stop', 'remove', 'messageAll', 'newAgent', 'selectAll', 'changeFolderForAll', 'fitView',
+    'pause', 'resume', 'pauseTeam', 'resumeTeam', 'freshSession', 'finish', 'revive', 'removeFinished', 'duplicate', 'stop', 'remove', 'messageAll', 'newAgent', 'selectAll', 'changeFolderForAll', 'fitView',
   ];
   return Object.fromEntries(names.map((n) => [n, vi.fn()])) as never;
 }
@@ -187,7 +187,7 @@ describe('batch menu', () => {
     const c = agent('c');
     const actions = fakeActions();
     const menu = buildBatchMenu({ ids: ['a', 'b'], agents: [a, b, c], actions });
-    expect(menu.filter(isItem).map((i) => i.label)).toEqual(['Pause all', 'Resume all', 'Stop all', 'Model', 'Effort', 'Mode', 'Reports to', 'Change working folder…', 'Message all…', 'Mark as finished', 'Delete…']);
+    expect(menu.filter(isItem).map((i) => i.label)).toEqual(['Pause these', 'Resume these', 'Stop all', 'Model', 'Effort', 'Mode', 'Reports to', 'Change working folder…', 'Message all…', 'Mark as finished', 'Delete…']);
     expect(menu[0]).toMatchObject({ type: 'heading', label: '2 agents selected' });
     expect(find(menu, 'batch-model').submenu).toEqual({ panel: 'model', ids: ['a', 'b'] });
     for (const id of ['batch-pause', 'batch-resume', 'batch-stop', 'batch-folder', 'batch-message', 'batch-delete']) find(menu, id).onSelect!();
@@ -195,7 +195,7 @@ describe('batch menu', () => {
     expect(find(menu, 'batch-delete').danger).toBe(true);
   });
 
-  it('disables Resume all when nothing is paused', () => {
+  it('disables Resume these when nothing is paused', () => {
     const a = agent('a');
     const b = agent('b');
     const menu = buildBatchMenu({ ids: ['a', 'b'], agents: [a, b], actions: fakeActions() });
@@ -225,13 +225,19 @@ describe('canvas menu', () => {
     expect(actions.newAgent).toHaveBeenCalled();
     expect(actions.selectAll).toHaveBeenCalled();
     expect(actions.changeFolderForAll).toHaveBeenCalled();
-    expect(actions.pause).toHaveBeenCalledWith(['a']);
+    expect(actions.pauseTeam).toHaveBeenCalled(); // the team switch, the same one as the usage bar's button
+    expect(actions.pause).not.toHaveBeenCalled();
     expect(actions.fitView).toHaveBeenCalled();
   });
 
-  it('shows Resume all once something is paused, and disables list actions with no agents', () => {
-    const paused = agent('a', {}, { paused: true });
-    expect(buildCanvasMenu({ agents: [paused], actions: fakeActions() }).filter(isItem).map((i) => i.label)).toContain('Resume all');
+  it('shows Resume all instead of Pause all while the team is paused, and disables list actions with no agents', () => {
+    const actions = fakeActions();
+    const paused = buildCanvasMenu({ agents: [agent('a')], actions, teamPaused: true });
+    expect(paused.filter(isItem).map((i) => i.label)).toEqual(['New agent', 'Select all', 'Change working folder for all agents…', 'Resume all', 'Fit view']);
+    find(paused, 'canvas-resume').onSelect!();
+    expect(actions.resumeTeam).toHaveBeenCalled();
+    // one agent's own pause is not the team's: the graph menu still offers Pause all
+    expect(buildCanvasMenu({ agents: [agent('a', {}, { paused: true })], actions: fakeActions() }).filter(isItem).map((i) => i.label)).toContain('Pause all');
     const empty = buildCanvasMenu({ agents: [], actions: fakeActions() });
     expect(find(empty, 'canvas-select').disabled).toBeTruthy();
     expect(find(empty, 'canvas-pause').disabled).toBeTruthy();

@@ -15,13 +15,17 @@
 // - `claude` only counts as the command word (after prefixes such as `env`, `npx`, `xargs`): `echo claude -p` is text.
 // - A redirect target held in a variable (`> "$out"`) cannot be resolved and is refused, except the temp-folder variables and
 //   `$(mktemp ...)`.
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/** The system temp folder with forward slashes: what a refusal tells the agent to use instead. */
+export const SCRATCH_DIR = os.tmpdir().split(String.fromCharCode(92)).join('/');
+
 export const ORCHESTRATOR_REASON =
-  '[console] You do not change project files: hand this change to a worker (spawn, or message the worker that owns the file). Scratch files for your own checks go in the system temp folder.';
+  '[console] You do not change project files: hand this change to a worker (spawn, or message the worker that owns the file). Scratch files for your own checks go in the system temp folder:';
 export const WORKER_REASON =
-  '[console] Change files with the Write and Edit tools (the console tracks who owns which file through them). Output you only need to look at can go to the system temp folder.';
+  '[console] Change files with the Write and Edit tools (the console tracks who owns which file through them). Output you only need to look at can go to the system temp folder:';
 
 // ---------------------------------------------------------------- lexer
 
@@ -389,7 +393,7 @@ export function describeWrite(found) {
 
 /** The full stderr text for a violation, by role. */
 export function reasonFor(found, role) {
-  return `${role === 'orchestrator' ? ORCHESTRATOR_REASON : WORKER_REASON}\n${describeWrite(found)}\n`;
+  return `${role === 'orchestrator' ? ORCHESTRATOR_REASON : WORKER_REASON} ${SCRATCH_DIR}\n${describeWrite(found)}\n`;
 }
 
 function main() {

@@ -19,6 +19,8 @@ export interface PresentContext {
   parentName?: string;
   /** The usage limit in force (UsageSummary.limit), for "resumes HH:MM". */
   limit?: UsageLimit | null;
+  /** How many of its own workers still owe it a result: an agent between turns is then waiting for them, not idle. */
+  waitingFor?: number;
   /** The line has room for "N reports" after "Reported" (the panel header, not the graph node). */
   reports?: boolean;
   now?: number;
@@ -66,10 +68,12 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
       label = 'Working';
       detail = activity ?? '';
       break;
-    case 'ready':
-      label = 'Idle';
-      detail = 'ready';
+    case 'ready': {
+      const n = ctx.waitingFor ?? 0;
+      label = n > 0 ? 'Waiting' : 'Idle';
+      detail = n > 0 ? `for ${n} ${n === 1 ? 'worker' : 'workers'}` : 'ready';
       break;
+    }
     case 'reported':
       label = 'Reported';
       detail = ctx.reports ? reportsLabel(agent) : '';
@@ -107,8 +111,19 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
     label = 'Waiting for you';
     detail = '';
   }
-  if (queued > 0 && (work === 'working' || work === 'ready')) detail = detail ? `${detail} · ${queued} queued` : `${queued} queued`;
+  // A working agent's count only once its turn shows activity: before that the "queued" message is the one it is starting on.
+  if (queued > 0 && (work === 'ready' || (work === 'working' && (waiting || detail !== '')))) detail = detail ? `${detail} · ${queued} queued` : `${queued} queued`;
   return { tone: toneOf(work), label, detail, waiting };
+}
+
+/** Work states of a worker that still owes its parent a result (the server's list of what blocks `finish`, plus a usage limit). */
+const OWING: ReadonlySet<WorkState> = new Set(['starting', 'working', 'queued', 'paused', 'interrupted', 'limit', 'asking']);
+
+/** How many workers of `parentId` still owe it a result. */
+export function owingWorkers(agents: Iterable<AgentSummary | undefined>, parentId: string): number {
+  let n = 0;
+  for (const a of agents) if (a && !a.finished && a.config.spawnedBy === parentId && OWING.has(a.status.work)) n++;
+  return n;
 }
 
 /** The graph header's counts. working + waiting + idle + failed + done = total. */

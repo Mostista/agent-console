@@ -67,6 +67,9 @@ export interface MenuActions {
   changeSprite(id: string): void;
   pause(ids: string[]): void;
   resume(ids: string[]): void;
+  /** Pause all and Resume all for the whole team (the same switch as the usage bar's button). */
+  pauseTeam(): void;
+  resumeTeam(): void;
   freshSession(id: string): void;
   /** Mark as finished: asks first when any of them is working. */
   finish(ids: string[]): void;
@@ -228,8 +231,8 @@ export function buildBatchMenu({ ids, agents, actions }: { ids: readonly string[
   const list = [...ids];
   return [
     { type: 'heading', id: 'batch-title', label: `${picked.length} agents selected` },
-    { type: 'item', id: 'batch-pause', label: 'Pause all', disabled: picked.every((a) => a.status.paused) ? 'All are paused' : undefined, onSelect: () => actions.pause(list) },
-    { type: 'item', id: 'batch-resume', label: 'Resume all', disabled: anyPaused ? undefined : 'None are paused', onSelect: () => actions.resume(list) },
+    { type: 'item', id: 'batch-pause', label: 'Pause these', disabled: picked.every((a) => a.status.paused) ? 'All are paused' : undefined, onSelect: () => actions.pause(list) },
+    { type: 'item', id: 'batch-resume', label: 'Resume these', disabled: anyPaused ? undefined : 'None are paused', onSelect: () => actions.resume(list) },
     { type: 'item', id: 'batch-stop', label: 'Stop all', disabled: anyRunning ? undefined : 'None are running', onSelect: () => actions.stop(list) },
     sep('batch-sep-1'),
     { type: 'item', id: 'batch-model', label: 'Model', submenu: { panel: 'model', ids: list } },
@@ -245,19 +248,19 @@ export function buildBatchMenu({ ids, agents, actions }: { ids: readonly string[
 }
 
 /** The menu for a right-click on empty canvas. */
-export function buildCanvasMenu({ agents: everyone, actions }: { agents: readonly AgentSummary[]; actions: MenuActions }): Entry[] {
+export function buildCanvasMenu({ agents: everyone, actions, teamPaused = false }: { agents: readonly AgentSummary[]; actions: MenuActions; teamPaused?: boolean }): Entry[] {
   const agents = everyone.filter((a) => !isFinished(a));
   const all = agents.map((a) => a.config.id);
-  const anyPaused = agents.some((a) => a.status.paused);
   const none = agents.length === 0;
   const items: Entry[] = [
     { type: 'item', id: 'canvas-new', label: 'New agent', onSelect: () => actions.newAgent() },
     { type: 'item', id: 'canvas-select', label: 'Select all', hint: 'or Shift-drag', disabled: none ? 'No agents' : undefined, onSelect: () => actions.selectAll() },
     sep('canvas-sep-1'),
     { type: 'item', id: 'canvas-folder', label: 'Change working folder for all agents…', onSelect: () => actions.changeFolderForAll() },
-    { type: 'item', id: 'canvas-pause', label: 'Pause all', disabled: none ? 'No agents' : agents.every((a) => a.status.paused) ? 'All are paused' : undefined, onSelect: () => actions.pause(all) },
+    teamPaused
+      ? { type: 'item', id: 'canvas-resume', label: 'Resume all', onSelect: () => actions.resumeTeam() }
+      : { type: 'item', id: 'canvas-pause', label: 'Pause all', disabled: none ? 'No agents' : undefined, onSelect: () => actions.pauseTeam() },
   ];
-  if (anyPaused) items.push({ type: 'item', id: 'canvas-resume', label: 'Resume all', onSelect: () => actions.resume(all) });
   items.push(sep('canvas-sep-2'), { type: 'item', id: 'canvas-fit', label: 'Fit view', onSelect: () => actions.fitView() });
   return items;
 }

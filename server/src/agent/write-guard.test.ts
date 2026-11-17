@@ -11,9 +11,10 @@ interface HookModule {
   findWrite(command: unknown): Found;
   ORCHESTRATOR_REASON: string;
   WORKER_REASON: string;
+  SCRATCH_DIR: string;
 }
 const HOOK = config.writeGuardHook;
-const { findWrite: detect, ORCHESTRATOR_REASON, WORKER_REASON } = (await import(pathToFileURL(HOOK).href)) as HookModule;
+const { findWrite: detect, ORCHESTRATOR_REASON, WORKER_REASON, SCRATCH_DIR } = (await import(pathToFileURL(HOOK).href)) as HookModule;
 
 const redirect = (target: string): Found => ({ kind: 'redirect', target });
 const tee = (target: string): Found => ({ kind: 'tee', target });
@@ -165,10 +166,10 @@ describe('hooks/write-guard-hook.mjs as a process', () => {
 
   it('denies with exit 2 and the role-specific text plus what was found', () => {
     const worker = run(bash('echo hi > app.js'));
-    expect(worker).toEqual({ status: 2, stdout: '', stderr: `${WORKER_REASON}\n(refused: redirect into app.js)\n` });
+    expect(worker).toEqual({ status: 2, stdout: '', stderr: `${WORKER_REASON} ${SCRATCH_DIR}\n(refused: redirect into app.js)\n` });
     const orch = run(bash('echo hi > app.js'), 'orchestrator');
-    expect(orch).toEqual({ status: 2, stdout: '', stderr: `${ORCHESTRATOR_REASON}\n(refused: redirect into app.js)\n` });
-    expect(run(bash("sed -i 's/a/b/' f"), 'worker').stderr).toBe(`${WORKER_REASON}\n(refused: in-place edit with sed -i)\n`);
+    expect(orch).toEqual({ status: 2, stdout: '', stderr: `${ORCHESTRATOR_REASON} ${SCRATCH_DIR}\n(refused: redirect into app.js)\n` });
+    expect(run(bash("sed -i 's/a/b/' f"), 'worker').stderr).toBe(`${WORKER_REASON} ${SCRATCH_DIR}\n(refused: in-place edit with sed -i)\n`);
     expect(ORCHESTRATOR_REASON).toMatch(/^\[console\] You do not change project files/);
     expect(WORKER_REASON).toMatch(/^\[console\] Change files with the Write and Edit tools/);
   });

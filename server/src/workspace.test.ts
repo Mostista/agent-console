@@ -38,4 +38,15 @@ describe('ensureWorkspaceDir', () => {
     const { execFileSync } = await import('node:child_process');
     expect(execFileSync(process.execPath, ['x.js'], { cwd: dir }).toString().trim()).toBe('function');
   });
+
+  it('writes it only inside the given checkout: a folder of the user outside it gets no file', () => {
+    const repo = tmp();
+    const inside = path.join(repo, 'data', 'workspace');
+    const outside = path.join(tmp(), 'my-project');
+    ensureWorkspaceDir(inside, repo);
+    ensureWorkspaceDir(outside, repo);
+    expect(fs.existsSync(path.join(inside, 'package.json'))).toBe(true);
+    expect(fs.existsSync(outside)).toBe(true);
+    expect(fs.existsSync(path.join(outside, 'package.json'))).toBe(false);
+  });
 });

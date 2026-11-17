@@ -122,7 +122,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
             <div className="rp-meta">{reportMeta(agent.finished)}</div>
             {isSpawned(agent.config) && (
               <div className="rp-meta" title={parent ? undefined : 'The agent that started it is gone'}>
-                Subagent of {parent ? parent.config.name : 'a removed agent'}
+                Worker of {parent ? parent.config.name : 'a removed agent'}
               </div>
             )}
           </div>

@@ -40,7 +40,7 @@ describe('hooks/owns-guard-hook.mjs', () => {
   it('a write outside the list: exit 2 with the message on stderr', () => {
     const r = run('Write', { file_path: path.join(WORK, 'src', 'b.ts') }, block);
     expect(r.status).toBe(2);
-    expect(r.stderr).toBe('[console] src/b.ts is owned by another worker or your parent: message your parent instead of writing it\n');
+    expect(r.stderr).toBe(`[console] src/b.ts is owned by another worker or your parent (your files: src/a.ts, tests/): ask your parent instead of writing it. A scratch file such as a check script goes in ${os.tmpdir().split('\\').join('/')}\n`);
     expect(r.stdout).toBe('');
   });
 
@@ -53,7 +53,14 @@ describe('hooks/owns-guard-hook.mjs', () => {
   it('a prefix of an owned name is not owned; a file outside the work folder is not owned', () => {
     expect(run('Write', { file_path: 'src/a.tsx' }, block).status).toBe(2);
     expect(run('Write', { file_path: 'testsuite/x' }, block).status).toBe(2);
-    expect(run('Write', { file_path: '../tests/x' }, block).status).toBe(2);
+    expect(run('Write', { file_path: path.join(os.homedir(), 'not-the-project', 'x') }, block).status).toBe(2);
+  });
+
+  it('the system temp folder outside the work folder is always writable (check scripts, scratch notes)', () => {
+    expect(run('Write', { file_path: path.join(os.tmpdir(), 'steps.mjs') }, block).status).toBe(0);
+    expect(run('Write', { file_path: path.join(os.tmpdir(), 'checks', 'a.mjs') }, { CONSOLE_OWNS: '[]', CONSOLE_OWNS_SET: '1' }).status).toBe(0);
+    // the work folder of these tests is itself under the temp folder: inside it, only owned files pass
+    expect(run('Write', { file_path: path.join(WORK, 'src', 'b.ts') }, block).status).toBe(2);
   });
 
   it('handles backslashes and case (Windows paths)', () => {
@@ -81,9 +88,9 @@ describe('hooks/owns-guard-hook.mjs', () => {
     ] as const) {
       const r = run(tool, input, none);
       expect(r.status, `${tool} ${JSON.stringify(input)}`).toBe(2);
-      expect(r.stderr).toMatch(/^\[console\] .+ is owned by another worker or your parent \(your task owns no files\): message your parent instead of writing it\n$/);
+      expect(r.stderr).toMatch(/^\[console\] .+ is owned by another worker or your parent \(your task owns no files\): ask your parent instead of writing it\. A scratch file such as a check script goes in .+\n$/);
     }
-    expect(run('Write', { file_path: 'index.html' }, none).stderr).toBe('[console] index.html is owned by another worker or your parent (your task owns no files): message your parent instead of writing it\n');
+    expect(run('Write', { file_path: 'index.html' }, none).stderr).toContain('[console] index.html is owned by another worker or your parent (your task owns no files): ask your parent instead of writing it.');
     expect(run('Read', { file_path: 'index.html' }, none).status).toBe(0);
     expect(run('Write', {}, none).status).toBe(0);
   });

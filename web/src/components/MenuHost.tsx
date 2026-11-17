@@ -57,6 +57,7 @@ export function MenuHost() {
   // Only follow the agents while a menu is open (it lists them); otherwise agent updates do not touch this component.
   const agents = useStore((s) => (menu ? s.agents : NO_AGENTS));
   const order = useStore((s) => (menu ? s.order : NO_ORDER));
+  const teamPaused = useStore((s) => s.usage?.teamPaused ?? false);
 
   let body: { entries: Entry[]; label: string } | null = null;
   if (menu) {
@@ -67,7 +68,7 @@ export function MenuHost() {
     } else if (menu.kind === 'batch') {
       body = { label: 'Selected agents actions', entries: buildBatchMenu({ ids: menu.ids, agents: list, actions: menuActions }) };
     } else {
-      body = { label: 'Graph actions', entries: buildCanvasMenu({ agents: list, actions: menuActions }) };
+      body = { label: 'Graph actions', entries: buildCanvasMenu({ agents: list, actions: menuActions, teamPaused }) };
     }
   }
 

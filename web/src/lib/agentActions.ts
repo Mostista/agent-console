@@ -99,6 +99,8 @@ export const menuActions: MenuActions = {
   changeSprite: (id) => menu().openDialog({ kind: 'sprite', agentId: id }),
   pause: (ids) => void runBatch(ids, { action: 'pause' }, 'Pausing'),
   resume: (ids) => resumeAgents(ids),
+  pauseTeam: () => void teamSwitch('pause'),
+  resumeTeam: () => void teamSwitch('resume'),
   freshSession: (id) => menu().openDialog({ kind: 'confirmFresh', agentId: id }),
   finish: (ids) => requestFinish(ids),
   revive: (id) => void reviveAgent(id),
@@ -144,6 +146,21 @@ export async function renameAgent(id: string, name: string): Promise<string | nu
     return null;
   } catch (e) {
     return errText(e);
+  }
+}
+
+/** Pause all / Resume all from the graph's menu: the team switch, with the result as a toast. */
+async function teamSwitch(what: 'pause' | 'resume'): Promise<void> {
+  try {
+    if (what === 'pause') {
+      const res = await store().pauseAll();
+      store().showToast(res.stopped === 0 ? 'Team paused' : `Team paused: ${res.stopped} ${res.stopped === 1 ? 'agent' : 'agents'} stopped mid-turn and will continue on resume`);
+    } else {
+      await api.resume();
+      store().showToast('Team resumed');
+    }
+  } catch (e) {
+    store().showToast(`Could not ${what} the team: ${errText(e)}`);
   }
 }
 

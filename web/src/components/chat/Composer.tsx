@@ -29,7 +29,7 @@ const MIN_H = 46;
 const MAX_H = 180;
 const ERROR_MS = 7000;
 
-/** One muted line above the box of a subagent's chat: who it works for, and that its final reply goes back to that agent. */
+/** One muted line above the box of a spawned worker's chat: who it works for. */
 function SubagentNote({ agent }: { agent: AgentSummary }) {
   const parentId = isSpawned(agent.config) ? (agent.config.spawnedBy ?? null) : null;
   const parent = useStore((s) => (parentId ? s.agents[parentId] : undefined));
@@ -38,7 +38,7 @@ function SubagentNote({ agent }: { agent: AgentSummary }) {
   const name = parent?.config.name;
   return (
     <div className="sub-note">
-      <span className="sn-lead">Subagent of</span>
+      <span className="sn-lead">Worker of</span>
       {name ? (
         <button type="button" className="sn-name" title={`Open ${name}'s chat`} onClick={() => show(parentId)}>
           {name}
@@ -46,7 +46,7 @@ function SubagentNote({ agent }: { agent: AgentSummary }) {
       ) : (
         <span className="sn-name gone">its parent</span>
       )}
-      <span className="sn-rest">· its reply goes back to {name ?? 'its parent'}</span>
+      <span className="sn-rest">· your messages are answered here</span>
     </div>
   );
 }

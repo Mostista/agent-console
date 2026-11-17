@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSummary, InterruptCause, WorkState } from '@console/shared';
-import { ACTIVITY_MAX, activityFor, clipActivity, countWork, firstRunPanel, isSpawned, present, reportsLabel, toolPhrase } from './agentView';
+import { ACTIVITY_MAX, activityFor, clipActivity, countWork, firstRunPanel, isSpawned, owingWorkers, present, reportsLabel, toolPhrase } from './agentView';
 
 function agent(state: AgentSummary['status']['state'], queued = 0, work: WorkState = 'ready', interrupted: InterruptCause | null = null): AgentSummary {
   return {
@@ -81,6 +81,24 @@ describe('present: one status line from status.work', () => {
     expect(present(w('working'), 'running Bash', true)).toEqual({ tone: 'work', label: 'Waiting for you', detail: '', waiting: true });
     expect(present(w('working', { queued: 2 }), undefined, true)).toMatchObject({ label: 'Waiting for you', detail: '2 queued' });
     expect(present(w('reported'), undefined, true).label).toBe('Waiting for you');
+  });
+
+  it('an agent between turns whose workers still owe it a result is waiting for them, not idle', () => {
+    expect(line(present(w('ready'), undefined, false, { waitingFor: 2 }))).toBe('Waiting · for 2 workers');
+    expect(line(present(w('ready'), undefined, false, { waitingFor: 1 }))).toBe('Waiting · for 1 worker');
+    expect(line(present(w('ready'), undefined, false, { waitingFor: 0 }))).toBe('Idle · ready');
+    const team = [
+      { ...w('working'), config: { ...w('working').config, id: 'a', spawnedBy: 'boss' } },
+      { ...w('reported'), config: { ...w('reported').config, id: 'b', spawnedBy: 'boss' } },
+      { ...w('paused'), config: { ...w('paused').config, id: 'c', spawnedBy: 'boss' } },
+      { ...w('working'), config: { ...w('working').config, id: 'd', spawnedBy: 'other' } },
+    ];
+    expect(owingWorkers(team, 'boss')).toBe(2);
+  });
+
+  it('a working agent shows its queued count only once its turn shows activity', () => {
+    expect(line(present(w('working', { queued: 1 }), undefined))).toBe('Working');
+    expect(line(present(w('working', { queued: 1 }), 'editing app.js'))).toBe('Working · editing app.js · 1 queued');
   });
 
   it('reportsLabel counts results', () => {

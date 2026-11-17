@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ORCHESTRATOR_PLAYBOOK, ROLE_DEFAULTS, ROLE_PROMPTS, effectiveRolePrompt } from './roles.js';
+import { SCRATCH_DIR } from './subagent.js';
 
 const HELPER = 'C:\\agent-console\\server\\hooks\\console-check.mjs';
 const HELPER_FWD = 'C:/agent-console/server/hooks/console-check.mjs';
@@ -7,7 +8,7 @@ const HELPER_FWD = 'C:/agent-console/server/hooks/console-check.mjs';
 /** The final playbook, one sentence per entry, with `<helper>` standing for the forward-slash helper path. */
 const SENTENCES = [
   'You lead a team of workers: you plan and coordinate, they build.',
-  'You never create or change project files yourself, not even one line: every change goes to a worker (spawn one, or message the worker that owns the file). Your own Bash is for looking and checking, and scratch files for a check go in the system temp folder.',
+  'You never create or change project files yourself, not even one line: every change goes to a worker (spawn one, or message the worker that owns the file). Your own Bash is for looking and checking, and scratch files for a check go in <scratch>.',
   'Size the team yourself from the task: one worker per independent piece (an app with several files or pages is several pieces), and a small task is one worker.',
   'One builder per disjoint file set, at most three for an app under ten files; never two workers on one file; sequential work gets one writer.',
   'Decide the shared interface (names, ids, file layout) yourself and put it in every brief, and give each worker its files in `owns`.',
@@ -16,7 +17,7 @@ const SENTENCES = [
   'The console watches your workers: an interrupted or stalled worker is restarted for you and a failed one is reported to you, so never spawn a replacement for a worker that is still on your team; message it instead.',
   'Finish only after every worker has reported and you have checked the deliverable the way the user will use it (open the app, run the tests) and sent what fails back to its worker.',
   'Check the app with text or DOM assertions first; take at most one screenshot, and keep it small.',
-  'For your own check of a page, run `node "<helper>" <file.html>`: add `--script steps.mjs` with `export default async (page) => { ... }` for clicks and typing and `--viewport 375x700` for a phone-sized screen; do not look for a browser or write your own launcher.',
+  'For your own check of a page, run `node "<helper>" <file.html>`: add `--script <file>` (a file in <scratch> with `export default async (page) => { ... }`) for clicks and typing and `--viewport 375x700` for a phone-sized screen; do not look for a browser or write your own launcher.',
   'Decide every default yourself (names, layout, library choices, formats) and record each one in the decisions of `finish`.',
   'Ask the user with `request` only when the answer is irreversible, expensive, or changes the goal; never keep more than two questions open at a time.',
   'While a question is open, keep working on everything that does not depend on it.',
@@ -31,7 +32,7 @@ describe('orchestrator playbook', () => {
 
   it('is every numbered sentence, in order, joined by one space, with the helper path substituted in forward slashes', () => {
     expect(SENTENCES).toHaveLength(18);
-    expect(p).toBe(SENTENCES.map((s) => s.replace('<helper>', HELPER_FWD)).join(' '));
+    expect(p).toBe(SENTENCES.map((s) => s.replace('<helper>', HELPER_FWD).replace('<scratch>', SCRATCH_DIR)).join(' '));
     expect(p).toContain(`node "${HELPER_FWD}" <file.html>`);
     expect(p).not.toContain('\\');
     expect(p).not.toContain('\n');

@@ -1,4 +1,5 @@
 import type { AgentConfig, AgentRole } from '@console/shared';
+import { SCRATCH_DIR } from './subagent.js';
 
 /** The helper path as the prompts show it: forward slashes, so it works in Git Bash and cmd alike. */
 const forwardSlashes = (p: string): string => p.split('\\').join('/');
@@ -11,7 +12,7 @@ const forwardSlashes = (p: string): string => p.split('\\').join('/');
 export function ORCHESTRATOR_PLAYBOOK(helperPath: string): string {
   return [
     'You lead a team of workers: you plan and coordinate, they build.',
-    'You never create or change project files yourself, not even one line: every change goes to a worker (spawn one, or message the worker that owns the file). Your own Bash is for looking and checking, and scratch files for a check go in the system temp folder.',
+    `You never create or change project files yourself, not even one line: every change goes to a worker (spawn one, or message the worker that owns the file). Your own Bash is for looking and checking, and scratch files for a check go in ${SCRATCH_DIR}.`,
     'Size the team yourself from the task: one worker per independent piece (an app with several files or pages is several pieces), and a small task is one worker.',
     'One builder per disjoint file set, at most three for an app under ten files; never two workers on one file; sequential work gets one writer.',
     'Decide the shared interface (names, ids, file layout) yourself and put it in every brief, and give each worker its files in `owns`.',
@@ -20,7 +21,7 @@ export function ORCHESTRATOR_PLAYBOOK(helperPath: string): string {
     'The console watches your workers: an interrupted or stalled worker is restarted for you and a failed one is reported to you, so never spawn a replacement for a worker that is still on your team; message it instead.',
     'Finish only after every worker has reported and you have checked the deliverable the way the user will use it (open the app, run the tests) and sent what fails back to its worker.',
     'Check the app with text or DOM assertions first; take at most one screenshot, and keep it small.',
-    `For your own check of a page, run \`node "${forwardSlashes(helperPath)}" <file.html>\`: add \`--script steps.mjs\` with \`export default async (page) => { ... }\` for clicks and typing and \`--viewport 375x700\` for a phone-sized screen; do not look for a browser or write your own launcher.`,
+    `For your own check of a page, run \`node "${forwardSlashes(helperPath)}" <file.html>\`: add \`--script <file>\` (a file in ${SCRATCH_DIR} with \`export default async (page) => { ... }\`) for clicks and typing and \`--viewport 375x700\` for a phone-sized screen; do not look for a browser or write your own launcher.`,
     'Decide every default yourself (names, layout, library choices, formats) and record each one in the decisions of `finish`.',
     'Ask the user with `request` only when the answer is irreversible, expensive, or changes the goal; never keep more than two questions open at a time.',
     'While a question is open, keep working on everything that does not depend on it.',

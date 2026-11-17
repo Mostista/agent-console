@@ -51,6 +51,7 @@ import type {
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
 import { ensureWorkspaceDir } from '../workspace.js';
+import { repoRoot } from '../config.js';
 import type { MessageOrigin, QueueRow, SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
@@ -104,6 +105,15 @@ export const LIMIT_CONTINUE_GAP_MS = 2000;
 /** The `<why>` of the line an interrupted agent is continued with. */
 const INTERRUPT_WHY: Record<InterruptCause, string> = {
   pause: 'the user paused you',
+  limit: 'the usage limit was reached',
+  restart: 'the console restarted',
+  stall: 'no output for 10 minutes',
+  error: 'the API returned an error',
+};
+
+/** The same causes as the timeline says them. */
+const INTERRUPT_NOTE: Record<InterruptCause, string> = {
+  pause: 'it was paused',
   limit: 'the usage limit was reached',
   restart: 'the console restarted',
   stall: 'no output for 10 minutes',
@@ -427,7 +437,7 @@ export class AgentManager {
       this.schedule('restart', at, () => this.continueAfterRestart());
       this.log(`${resumeAfter.length} agent(s) were mid-turn when the server stopped: they continue in ${RESTART_GRACE_MS / 1000}s`);
     }
-    ensureWorkspaceDir(this.getSettings().workspaceDir);
+    ensureWorkspaceDir(this.getSettings().workspaceDir, repoRoot);
   }
 
   private blankRuntime(config: AgentConfig): Runtime {
@@ -542,7 +552,7 @@ export class AgentManager {
    * process raises later is approved by the console service as it arrives (the service reads the mode).
    */
   updateSettings(patch: UpdateSettingsRequest): Settings {
-    if (patch.workspaceDir !== undefined) ensureWorkspaceDir(patch.workspaceDir);
+    if (patch.workspaceDir !== undefined) ensureWorkspaceDir(patch.workspaceDir, repoRoot);
     for (const [key, value] of Object.entries(patch)) this.store.setSetting(key, key === 'notifications' ? JSON.stringify(value) : String(value));
     if (patch.permissionMode !== undefined && isBypass(patch.permissionMode)) this.consoleHooks?.onBypassEnabled();
     // A moved cutoff is measured against the last window on record at once: lowered under it, everything stops; raised above it, the cutoff lifts.
@@ -1212,7 +1222,7 @@ export class AgentManager {
         return;
       }
     }
-    this.journal.event(rt.config.id, 'started', cause === 'stall' ? 'Restarted by the console: no output for 10 minutes' : `Continued after an interruption (${INTERRUPT_WHY[cause]})`);
+    this.journal.event(rt.config.id, 'started', cause === 'stall' ? 'Restarted by the console: no output for 10 minutes' : `Continued after an interruption (${INTERRUPT_NOTE[cause]})`);
     this.pump(rt);
     this.emitAgent(rt);
   }
@@ -1927,7 +1937,7 @@ export class AgentManager {
 
     const settings = this.getSettings();
     if (rt.config.cwd) fs.mkdirSync(rt.config.cwd, { recursive: true });
-    else ensureWorkspaceDir(settings.workspaceDir);
+    else ensureWorkspaceDir(settings.workspaceDir, repoRoot);
     const agentId = rt.config.id;
 
     // A session that never reached system/init has no conversation file to resume: start it fresh.

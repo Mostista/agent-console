@@ -3,7 +3,7 @@ import { CUTOFF_PCT_DEFAULT, CUTOFF_PCT_MAX, CUTOFF_PCT_MIN, cutoffLabel, cutoff
 import { useStore } from '../state/store';
 
 /**
- * The `weeklyCutoff` setting as a slider: "Stop everything at N% of the week". Follows the server
+ * The `weeklyCutoff` setting as a slider: "Pause the team at N% of the week". Follows the server
  * value except while the user drags, and saves on release (the handoff slider's pattern). Used in the usage bar's popover and
  * on the Settings page, which set the same thing.
  */

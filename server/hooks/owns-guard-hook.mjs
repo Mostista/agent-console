@@ -5,6 +5,7 @@
 // CONSOLE_WORKDIR (default: cwd).
 // A write outside the list is refused: exit 2, stderr goes to the model.
 // Without CONSOLE_OWNS_SET an empty or missing list passes everything, and so does any error: never block a worker by accident.
+import os from 'node:os';
 import path from 'node:path';
 
 let raw = '';
@@ -37,8 +38,13 @@ function main(input) {
   // A different drive gives an absolute "relative" path; both it and ../ mean outside the work folder.
   const inside = rel !== '' && !rel.startsWith('../') && rel !== '..' && !path.isAbsolute(rel) && !/^[a-z]:/.test(rel);
   if (inside && owns.some((o) => { const e = norm(o); return e !== '' && (rel === e || rel.startsWith(e + '/')); })) return;
+  // Outside the work folder, the system temp folder is always writable: a check script or a scratch note is not a project file.
+  const fwd = (p) => p.split(String.fromCharCode(92)).join('/');
+  const tmp = norm(path.resolve(os.tmpdir()));
+  const absNorm = norm(abs);
+  if (!inside && (absNorm === tmp || absNorm.startsWith(tmp + '/'))) return;
   const shown = inside ? rel : target;
-  const why = owns.length === 0 ? ' (your task owns no files)' : '';
-  process.stderr.write(`[console] ${shown} is owned by another worker or your parent${why}: message your parent instead of writing it\n`);
+  const yours = owns.length === 0 ? 'your task owns no files' : `your files: ${owns.join(', ')}`;
+  process.stderr.write(`[console] ${shown} is owned by another worker or your parent (${yours}): ask your parent instead of writing it. A scratch file such as a check script goes in ${fwd(os.tmpdir())}\n`);
   process.exit(2);
 }

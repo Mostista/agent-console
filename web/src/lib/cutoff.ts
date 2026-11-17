@@ -112,7 +112,7 @@ export function percentToCutoff(pct: number): number {
   return Math.min(CUTOFF_PCT_MAX, Math.max(CUTOFF_PCT_MIN, p)) / 100;
 }
 
-/** The slider's label: "Stop everything at 96% of the week". */
+/** The slider's label: "Pause the team at 96% of the week". */
 export function cutoffLabel(pct: number): string {
-  return `Stop everything at ${pct}% of the week`;
+  return `Pause the team at ${pct}% of the week`;
 }

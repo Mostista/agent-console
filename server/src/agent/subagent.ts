@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { MAX_RESULT_CHARS, RESULT_PREFIX, neutralizeAgentText } from '@console/shared';
 import { clip, oneLine } from '../text.js';
 
@@ -47,13 +48,16 @@ export function pickSubagentSprite(all: readonly string[], parentSprite: string,
   return free ?? usable[siblingSprites.length % usable.length] ?? 'knight';
 }
 
+/** Where agents put files that are not part of the project (a check script, captured output): the system temp folder, with forward slashes. The write guard and the ownership guard both let it through. */
+export const SCRATCH_DIR = os.tmpdir().split('\\').join('/');
+
 /** Files go through Write/Edit, never a Bash heredoc: a long heredoc fails and the file has to be written again. */
 export const WRITE_HINT = 'Create and change files with the Write and Edit tools, one file per call, never through a Bash heredoc, echo or cat. ';
 
 /** The page check helper, so a worker does not hunt for a browser or write test scripts. `helperPath` is shown with forward slashes. */
 export const CHECK_HINT = (helperPath: string): string =>
   `To check a web page, run \`node "${helperPath.split('\\').join('/')}" <file.html>\`: it loads the page in a headless browser and prints console and page errors. ` +
-  'For clicks and typing add `--script steps.mjs`, where steps.mjs is `export default async (page) => { ... }` using the Playwright page and returning what you saw; ' +
+  `For clicks and typing add \`--script <file>\`, a file you write in ${SCRATCH_DIR} (not in the project) as \`export default async (page) => { ... }\` using the Playwright page and returning what you saw; ` +
   'add `--viewport 375x700` for a phone-sized screen. ' +
   'Do not install anything, look for a browser or write your own browser launcher. ';
 
