@@ -515,11 +515,12 @@ export interface SpawnInfo {
   name: string;
   /** First non-empty line of the task. */
   taskLine: string;
-  /** The spawn was refused (for example a 7th running subagent): the tool's one-line answer. */
+  /** The spawn started nobody (a refusal, an error, the pointer at idle team members): the tool's first line. */
   refused: string | null;
 }
 
-const SPAWN_ANSWER = /^Started (.+?)\. Its result will arrive/;
+/** The two answers of a spawn that created a worker: started now, or stored until a slot or the usage limit frees. */
+const SPAWN_ANSWER = /^(?:Started (.+?)\.|Queued (.+?):)/;
 
 /** What a `spawn` tool call says, for its compact card. Null when the input has no usable name. */
 export function spawnInfo(input: Record<string, unknown>, result: ToolResultItem | null): SpawnInfo | null {
@@ -527,9 +528,10 @@ export function spawnInfo(input: Record<string, unknown>, result: ToolResultItem
   if (asked === '') return null;
   const task = typeof input.task === 'string' ? input.task : '';
   const taskLine = task.split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '') ?? '';
-  const refused = result && !result.ok ? (result.preview.split(/\r?\n/).find((l) => l.trim() !== '') ?? 'not started').trim() : null;
-  const answered = result?.ok ? SPAWN_ANSWER.exec(result.preview.trim())?.[1] : undefined;
-  return { name: answered ?? asked, taskLine, refused };
+  // The console answers a spawn it did not carry out in plain text ("error: ...", "not started: ..."): anything but the two answers above.
+  const m = result?.ok ? SPAWN_ANSWER.exec(result.preview.trim()) : null;
+  const refused = result && !m ? (result.preview.split(/\r?\n/).find((l) => l.trim() !== '') ?? 'not started').trim() : null;
+  return { name: m?.[1] ?? m?.[2] ?? asked, taskLine, refused };
 }
 
 /** The agent a subagent name refers to in this parent's chat: one of the parent's own subagents. */

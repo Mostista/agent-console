@@ -390,6 +390,10 @@ describe('spawnInfo', () => {
 
   it('reports a refusal and survives missing input', () => {
     expect(spawnInfo({ name: 'scout', task: 't' }, res('Too many running subagents (6).\nMore text', false))?.refused).toBe('Too many running subagents (6).');
+    // a refusal the console answers as ordinary text is not "Started"
+    expect(spawnInfo({ name: 'scribe', task: 't' }, res('not started: your team already has scribe with no task yet. Give this work to it with message, or call spawn again to start a new worker as well.', true))?.refused).toMatch(/^not started: your team already has scribe/);
+    expect(spawnInfo({ name: 'x', task: 't' }, res('error: app.js is owned by logic: message logic instead', true))?.refused).toBe('error: app.js is owned by logic: message logic instead');
+    expect(spawnInfo({ name: 'late', task: 't' }, res('Queued late-2: it starts when a worker slot is free (8 working, cap 8). Its result will arrive as a message "[result from late-2]".', true))).toMatchObject({ name: 'late-2', refused: null });
     expect(spawnInfo({ task: 't' }, null)).toBeNull();
     expect(spawnInfo({ name: 'a' }, null)?.taskLine).toBe('');
   });
