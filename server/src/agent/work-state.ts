@@ -29,6 +29,8 @@ export interface WorkInput {
   stoppedByUser: boolean;
   /** It has had at least one process (it talked before). */
   talked: boolean;
+  /** A top-level agent that has delivered and has taken up no message since (its next round has not started). */
+  delivered: boolean;
 }
 
 export function workState(i: WorkInput): WorkState {
@@ -45,7 +47,7 @@ export function workState(i: WorkInput): WorkState {
   if (i.waiting > 0) return 'queued';
   if (i.worker && i.askedParent && i.owes) return 'asking';
   if (i.worker && i.reports > 0 && !i.owes) return 'reported';
-  if (i.talked && (i.state === 'waiting' || i.state === 'stopped')) return 'ready';
+  if (i.talked && (i.state === 'waiting' || i.state === 'stopped')) return !i.worker && i.delivered ? 'delivered' : 'ready';
   return 'idle';
 }
 
@@ -76,6 +78,7 @@ export function teamState(work: WorkState, i: Pick<WorkInput, 'owes' | 'reports'
     case 'stopped':
       return 'failed';
     case 'ready':
+    case 'delivered': // a top-level agent's state: never a member's, answered like ready
       // Between turns while owing: its result is on the way (a held or bounced report).
       return 'working';
     case 'idle':

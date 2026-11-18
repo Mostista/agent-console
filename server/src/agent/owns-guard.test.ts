@@ -8,7 +8,7 @@ import { config } from '../config.js';
 
 /** hooks/owns-guard-hook.mjs and its server-side counter (spawn.owns). */
 
-const HOOK = path.join(path.dirname(config.finishStopHook), 'owns-guard-hook.mjs');
+const HOOK = path.join(path.dirname(config.deliverStopHook), 'owns-guard-hook.mjs');
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'owns-'));
 
 function run(tool: string, input: Record<string, unknown>, env: Record<string, string | undefined>): { status: number | null; stdout: string; stderr: string } {

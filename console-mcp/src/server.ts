@@ -64,7 +64,11 @@ export const TOOLS: Tool[] = [
   {
     name: 'message',
     description: 'Message another agent by name or id. Who you may message is set by the user; a refusal says why.',
-    inputSchema: { type: 'object', properties: { to: str, text: str }, required: ['to', 'text'] },
+    inputSchema: {
+      type: 'object',
+      properties: { to: str, text: str, owns: { type: 'array', items: str, description: 'more files your worker may write from now on' } },
+      required: ['to', 'text'],
+    },
   },
   {
     name: 'spawn',
@@ -86,7 +90,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'team',
-    description: 'Your workers: state, tokens, time. retire: workers you no longer need now (finish retires the rest). Message a retired worker to revive it.',
+    description: 'Your workers: state, tokens, time. retire: workers you no longer need now (deliver retires the rest). Message a retired worker to revive it.',
     inputSchema: { type: 'object', properties: { retire: { type: 'array', items: str } } },
   },
   {
@@ -95,9 +99,17 @@ export const TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { text: str }, required: ['text'] },
   },
   {
-    name: 'finish',
-    description: 'Call when your task is fully done.',
-    inputSchema: { type: 'object', properties: { outcome: { type: 'string', description: '1-2 short sentences' }, decisions: { type: 'array', items: str } }, required: ['outcome'] },
+    name: 'deliver',
+    description: 'Hand in the result of this round, checked the way the user will use it. You stay on.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        outcome: { type: 'string', description: '1-2 short sentences' },
+        decisions: { type: 'array', items: str },
+        next: { type: 'array', items: str, description: 'what you would do next, most valuable first; [] when nothing is worth doing' },
+      },
+      required: ['outcome', 'next'],
+    },
   },
 ];
 
@@ -188,7 +200,7 @@ export function createServer(options: ConsoleMcpOptions): Server {
           if (!options.orchestrator) return text(NOT_ORCHESTRATOR, true);
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
         case 'message':
-        case 'finish':
+        case 'deliver':
           if (options.worker) return text(`error: unknown tool ${name}`, true);
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
         case 'handoff_note':

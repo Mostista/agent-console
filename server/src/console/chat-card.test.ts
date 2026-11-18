@@ -66,8 +66,8 @@ describe('onAgentIdle: the card', () => {
     expect(svc.onAgentIdle('ghost', QUESTION)).toBeNull();
     rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
-    expect(await svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
-    await until(() => rt.manager.getAgent(w).finished != null);
+    await rt.manager.finishByUser(w, true);
+    expect(rt.manager.getAgent(w).finished).not.toBeNull();
     expect(svc.onAgentIdle(w, QUESTION)).toBeNull();
     expect(items(rt, sub)).toEqual([]);
   });
@@ -169,13 +169,13 @@ describe('the user writes in the agent\'s chat instead', () => {
   });
 });
 
-describe('the finish guard and chat cards', () => {
-  it('a chat card does not hold up finish and is expired by it; a tool question does hold it up', async () => {
+describe('the deliver guard and chat cards', () => {
+  it('a chat card does not hold up deliver and is expired by it; a tool question does hold it up', async () => {
     const { rt, svc, w } = setup();
     const card = svc.onAgentIdle(w, QUESTION)!;
-    expect(await svc.finish(w, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    expect(await svc.deliver(w, { outcome: 'done' })).toMatch(/^ok: delivered/);
     expect(rt.store.getInboxItem(card.id)!.status).toBe('expired');
-    await until(() => rt.manager.getAgent(w).finished != null);
+    expect(rt.manager.getAgent(w).delivered).not.toBeNull();
   });
 });
 
@@ -211,12 +211,12 @@ describe('end to end with the fake CLI: the turn ends asking', () => {
     expect(items(rt, boss)).toEqual([]);
   });
 
-  it('an agent that finished with its last message asking makes no card', async () => {
+  it('an agent that delivered after a plain reply makes no card', async () => {
     const { rt, svc, w } = setup();
     rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
-    expect(await svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
-    await until(() => rt.manager.getAgent(w).finished != null);
+    expect(await svc.deliver(w, { outcome: 'done' })).toMatch(/^ok/);
+    await until(() => rt.manager.getAgent(w).delivered != null);
     expect(items(rt, w)).toEqual([]);
   });
 });

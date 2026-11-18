@@ -46,7 +46,7 @@ export interface AgentConfig {
   /** Where the user dragged it on the graph; null or missing: auto layout. */
   position?: AgentPosition | null;
   /**
-   * Set for a worker: its parent, the orchestrator it works for. It stays alive after each report until the parent finishes. Set by
+   * Set for a worker: its parent, the orchestrator it works for. It stays alive after each report until the parent delivers. Set by
    * `spawn`, and for an agent the user made that is not an orchestrator and reports to one. Null or missing: a top-level agent.
    */
   spawnedBy?: string | null;
@@ -77,6 +77,7 @@ export type InterruptCause = 'pause' | 'limit' | 'restart' | 'stall' | 'error';
  * - starting / working: a turn is running
  * - ready: between turns, has talked before
  * - reported: a worker that delivered its result and owes none
+ * - delivered: a top-level agent that handed in its report (`deliver`) and has taken up nothing since: it waits for the user
  * - asking: a worker waiting for its parent's answer to its question
  * - paused: paused by the user (on its own or the whole team)
  * - interrupted: a turn was cut short and waits to be continued (see `interrupted`)
@@ -92,6 +93,7 @@ export type WorkState =
   | 'working'
   | 'ready'
   | 'reported'
+  | 'delivered'
   | 'asking'
   | 'paused'
   | 'interrupted'
@@ -141,18 +143,28 @@ export interface AgentSummary {
   /** Over /ws, `agent.updated` leaves out `config.systemPrompt` unless the config changed; REST lists and snapshots always carry it. Merge, do not replace. */
   config: AgentConfig;
   status: AgentStatus;
-  /** Set when the agent finished: it sits on the Completed shelf instead of the graph. Null or missing: active. */
+  /**
+   * Set when the agent finished: it sits on the Completed shelf instead of the graph. Null or missing: active. No agent finishes
+   * itself: the user marks a top-level agent finished, a parent retires its workers.
+   */
   finished?: FinishedInfo | null;
+  /** Top-level agents: its latest delivery (the report of its last round). Null or missing: it has not delivered yet. */
+  delivered?: FinishedInfo | null;
+  /**
+   * Orchestrators: how many rounds in a row it has started on its own (the console sent it on with its own next step) since the
+   * user last wrote to it. 0 or missing: it is on the user's request. Never above Settings.autoRounds.
+   */
+  selfRound?: number;
   /**
    * Workers: true once the worker has delivered at least one result to its parent and is idle again
-   * (not working on a follow-up). Missing: false. A worker stays alive after reporting until its parent finishes.
+   * (not working on a follow-up). Missing: false. A worker stays alive after reporting until its parent delivers.
    */
   reported?: boolean;
   /** Workers: how many results (`[result from <name>]`) it has delivered so far. Missing: 0. */
   reports?: number;
   /**
    * Workers: true while it owes its parent a result (it was given a task or a follow-up, or it asked its parent a question, and has
-   * not reported since). Only owing workers hold their parent's `finish` up. Missing: false.
+   * not reported since). Only owing workers hold their parent's `deliver` up. Missing: false.
    */
   owes?: boolean;
 }

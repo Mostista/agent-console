@@ -25,7 +25,7 @@ export interface RuntimeOptions {
   log?: (message: string) => void;
   /** The clock the manager and the console service share (tests: a fake one). Default Date.now. */
   now?: () => number;
-  /** How the console opens a changed page at `finish` (tests: a fake). Default: the check helper (server/hooks/console-check.mjs). */
+  /** How the console opens a changed page at `deliver` (tests: a fake). Default: the check helper (server/hooks/console-check.mjs). */
   checkPage?: (file: string) => Promise<PageCheckResult>;
 }
 
@@ -70,7 +70,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     claudeExe: options.claudeExe ?? resolveClaudeExe(),
     exePrefixArgs: options.exePrefixArgs,
     readGuardHook: config.readGuardHook,
-    finishStopHook: config.finishStopHook,
+    deliverStopHook: config.deliverStopHook,
     checkHelper: config.checkHelper,
     sprites,
     broadcast: (m) => hub.broadcast(m),

@@ -78,15 +78,15 @@ describe("the user's request in every brief", () => {
     expect(attached).toBe(`${'a'.repeat(4000)}\n\n${'b'.repeat(1500)}\n\n${'d'.repeat(300)}`);
   });
 
-  it('cleared when the agent finishes: a revived agent collects the next requests', async () => {
+  it('cleared when the agent delivers (or is finished): the next round collects the next requests', async () => {
     const { rt, svc, boss } = setup();
     await userSays(rt, boss, 'Old request.');
     await until(() => rt.manager.getAgent(boss).status.state === 'waiting');
-    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
-    await until(() => rt.manager.getAgent(boss).finished != null);
+    expect(await svc.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^ok/);
+    await until(() => rt.manager.getAgent(boss).delivered != null);
     expect(rt.manager.lastUserRequest(boss)).toBeNull();
     expect(rt.store.getAgent(boss)!.userRequests).toEqual([]);
-    await userSays(rt, boss, 'New request.'); // the user's message revives it
+    await userSays(rt, boss, 'New request.'); // the next round
     expect(rt.manager.lastUserRequest(boss)).toBe('New request.');
   });
 });

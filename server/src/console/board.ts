@@ -167,7 +167,7 @@ export function applyBoard(prev: Board | null, input: BoardInput, options: Board
   return { ok: true, board, changed: { done: newly('done'), blocked: newly('blocked'), added } };
 }
 
-/** `finish` closes every open item (todo, doing, blocked) as done and marks them `closedAtFinish`. Returns the items it closed, in board order. */
+/** An accepted `deliver` closes every open item (todo, doing, blocked) as done and marks them `closedAtFinish`. Returns the items it closed, in board order. */
 export function closeOpenItems(prev: Board | null): { board: Board; closed: BoardItem[] } {
   const board = clone(prev);
   const closed: BoardItem[] = [];

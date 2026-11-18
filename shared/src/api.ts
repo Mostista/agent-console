@@ -67,9 +67,19 @@ export interface Settings {
   workerModel: string;
   /** `--effort` of every spawned worker. */
   workerEffort: EffortLevel;
+  /**
+   * How many rounds in a row an orchestrator starts on its own: after it delivers, the console sends it on with its own next step
+   * this many times, then it waits for the user. Every message from the user starts the count again. 0: it always waits.
+   * AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX.
+   */
+  autoRounds: number;
   /** Desktop notification preferences. Missing: DEFAULT_NOTIFICATIONS. */
   notifications?: NotificationSettings;
 }
+
+export const AUTO_ROUNDS_MIN = 0;
+export const AUTO_ROUNDS_MAX = 10;
+export const DEFAULT_AUTO_ROUNDS = 3;
 
 export type UpdateSettingsRequest = Partial<Settings>;
 

@@ -145,10 +145,10 @@ function AgentNode({ data }: NodeProps<AgentNodeType>) {
           used {formatTokens(agent.status.tokensUsedTotal)} tok
         </div>
       </div>
-      <div className="n-status" title={(p.label === 'Working' && activity) || reportsLabel(agent) || undefined}>
+      <div className="n-status" title={[(p.label === 'Working' && activity) || reportsLabel(agent), p.own, p.title].filter(Boolean).join('\n') || undefined}>
         {paused ? <Icon name="pause" className="pause-glyph" /> : <span className={`sdot ${p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />}
         <span className={`st${p.tone === 'error' ? ' bad' : ''}`}>{p.label}</span>
-        {p.detail && <span className="n-detail">· {p.detail}</span>}
+        {(p.detail || p.own) && <span className="n-detail">· {[p.detail, p.own].filter(Boolean).join(' · ')}</span>}
       </div>
       {/* Below ~75% zoom the card above is too small to read: this compact form (sprite, name, status dot) replaces it (see graph.css). */}
       <div className="n-compact" aria-hidden="true">

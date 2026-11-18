@@ -1,4 +1,5 @@
 import os from 'node:os';
+import path from 'node:path';
 import { MAX_RESULT_CHARS, RESULT_PREFIX, neutralizeAgentText } from '@console/shared';
 import { clip, oneLine } from '../text.js';
 
@@ -161,7 +162,7 @@ function rosterPart(e: TeamEntry): string {
 }
 
 /**
- * The one-line roster an orchestrator sees after each worker report, spawn reply and finish refusal:
+ * The one-line roster an orchestrator sees after each worker report, spawn reply and deliver refusal:
  * "team: logic reported, idle 2m · ui working 3m · readme retired". At most ROSTER_MAX workers
  * (live ones first), then "(+N)". The idle hint follows only when a worker is reported and idle. Empty string for no workers.
  */
@@ -288,17 +289,68 @@ export interface SpawnFields {
 
 const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const cleanList = (v: string[], max: number): string[] => v.map((x) => oneLine(x).slice(0, max)).filter((x) => x !== '');
-const unsafePath = (p: string): boolean => /^([a-z]:|[\\/])/i.test(p) || p.split(/[\\/]/).includes('..');
+/** The refusal of an `owns` list that is not a list of strings (`spawn`, `message`). */
+export const OWNS_NOT_A_LIST = 'error: owns must be a list of paths';
 
-/** The structured fields of a `spawn` call. A malformed field is an error with a short text the parent sees. `owns` is required. */
-export function parseSpawnFields(input: Record<string, unknown>): { ok: true; fields: SpawnFields } | { ok: false; error: string } {
+/** `owns` entries as given (one line, at most 30 of 200 characters each), or null when the value is not a list of strings. */
+export const cleanOwns = (v: unknown): string[] | null => (isStringList(v) ? cleanList(v, 200).slice(0, 30) : null);
+
+/**
+ * `owns` entries (each already one line, trimmed) as paths relative to `workDir`. An absolute path inside the folder (`C:/w/a.js`,
+ * `C:\w\a.js`, on win32 also Git Bash `/c/w/a.js`; compared case-insensitively on win32) becomes the relative path with forward
+ * slashes; a relative path is kept as it is. A path outside the folder, the folder itself, or any path with a `..` segment is an
+ * error naming it. Duplicates (as the owns guard compares them) are dropped.
+ */
+export function normalizeOwns(
+  paths: readonly string[],
+  workDir: string,
+  platform: NodeJS.Platform = process.platform,
+): { ok: true; owns: string[] } | { ok: false; error: string } {
+  const win = platform === 'win32';
+  const p = win ? path.win32 : path.posix;
+  const owns: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of paths) {
+    const bad = { ok: false as const, error: `error: owns must be paths inside the work folder (${raw})` };
+    if (raw.split(/[\\/]/).includes('..')) return bad;
+    let entry = raw;
+    if (/^([a-z]:|[\\/])/i.test(raw)) {
+      let abs = raw;
+      if (win) {
+        const bash = /^[\\/]([a-z])(?=[\\/]|$)/i.exec(raw);
+        if (bash) abs = `${bash[1]}:${raw.slice(2) === '' ? '/' : raw.slice(2)}`;
+        // A rooted path without a drive (`/etc/x`) is not inside a work folder on Windows.
+        else if (!/^[a-z]:[\\/]/i.test(raw)) return bad;
+      } else if (!raw.startsWith('/')) return bad;
+      const rel = p.relative(p.resolve(workDir), p.resolve(abs));
+      if (rel === '' || rel === '..' || rel.startsWith(`..${p.sep}`) || p.isAbsolute(rel)) return bad;
+      // A trailing slash says "this folder": kept.
+      entry = rel.split(p.sep).join('/') + (/[\\/]$/.test(raw) ? '/' : '');
+    }
+    const key = ownsKey(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    owns.push(entry);
+  }
+  return { ok: true, owns };
+}
+
+/**
+ * The structured fields of a `spawn` call. A malformed field is an error with a short text the parent sees. `owns` is required;
+ * `workDir` is the folder the worker will run in (absolute `owns` inside it become relative: normalizeOwns).
+ */
+export function parseSpawnFields(
+  input: Record<string, unknown>,
+  workDir: string,
+  platform: NodeJS.Platform = process.platform,
+): { ok: true; fields: SpawnFields } | { ok: false; error: string } {
   const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
   if (input.owns === undefined || input.owns === null) return fail('error: owns is required: the files the worker writes ([] when it writes none)');
-  if (!isStringList(input.owns)) return fail('error: owns must be a list of relative paths');
-  const owns = cleanList(input.owns, 200).slice(0, 30);
-  const bad = owns.find(unsafePath);
-  if (bad) return fail(`error: owns must be relative paths inside the work folder (${bad})`);
-  const brief: BriefFields = { owns };
+  const cleaned = cleanOwns(input.owns);
+  if (cleaned === null) return fail(OWNS_NOT_A_LIST);
+  const normalized = normalizeOwns(cleaned, workDir, platform);
+  if (!normalized.ok) return fail(normalized.error);
+  const brief: BriefFields = { owns: normalized.owns };
   let items: string[] = [];
   if (input.items !== undefined && input.items !== null) {
     if (!isStringList(input.items)) return fail('error: items must be a list of board item ids');
@@ -308,7 +360,7 @@ export function parseSpawnFields(input: Record<string, unknown>): { ok: true; fi
 }
 
 /** An `owns` entry as the owns guard compares it: lower-case, forward slashes, no leading ./ or trailing /. */
-const ownsKey = (p: string): string => p.split('\\').join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '').toLowerCase();
+export const ownsKey = (p: string): string => p.split('\\').join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '').toLowerCase();
 
 /** True when two `owns` entries cover a common file: the same path, or one is a folder the other is inside. */
 export function ownsOverlap(a: string, b: string): boolean {

@@ -232,7 +232,7 @@ export async function registerAgentActions(app: FastifyInstance, deps: AgentActi
     if (agent.status.paused || manager.isTeamPaused) throw new ApiError(409, 'paused', 'This agent is paused. Resume it first.');
     const timeoutMs = deps.statusTimeoutMs ?? 90_000;
     const after = manager.transcript(agent.config.id, 0, 1).lastSeq;
-    manager.sendMessage(agent.config.id, STATUS_REQUEST_PROMPT, { origin: 'user' });
+    manager.sendMessage(agent.config.id, STATUS_REQUEST_PROMPT, { origin: 'user', aside: true });
     const text = await waitForReply(manager, agent.config.id, STATUS_REQUEST_PROMPT, after, timeoutMs, deps.statusPollMs ?? 200);
     if (text === null) throw new ApiError(504, 'timeout', `No reply within ${Math.round(timeoutMs / 1000)} seconds.`);
     return { text };

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { MessagePolicy, NotificationSettings, PermissionMode } from '@console/shared';
+import { AUTO_ROUNDS_MAX, AUTO_ROUNDS_MIN, type MessagePolicy, type NotificationSettings, type PermissionMode } from '@console/shared';
 import { clampEvery, BOARD_EVERY_MAX, BOARD_EVERY_MIN, normalizeNotifications, type NotifyKind } from '../lib/notifications';
 import { playChime, sendTest, useNotificationPermission, type PermissionState } from '../lib/notificationsRuntime';
 import { allPermissionOptions, CURRENT_MODELS, findModel, OLDER_MODELS } from '../lib/models';
@@ -19,7 +19,7 @@ const MESSAGE_POLICY_OPTIONS: ReadonlyArray<{ value: MessagePolicy; label: strin
 
 const EVENTS: ReadonlyArray<{ kind: NotifyKind; label: string; hint: string }> = [
   { kind: 'waiting', label: 'An agent is waiting on you', hint: 'It needs your approval to carry on.' },
-  { kind: 'finished', label: 'An agent finished', hint: 'Shows what it did.' },
+  { kind: 'finished', label: 'An agent delivered or finished', hint: 'Shows what it did.' },
   { kind: 'anyRequest', label: 'Any new request', hint: 'Questions and suggestions that do not hold an agent up.' },
   { kind: 'errors', label: 'Errors and limits', hint: 'An agent crashes, or you near the 5-hour or weekly Max limit.' },
   { kind: 'milestones', label: 'Board items done', hint: 'A notification after every few items an agent marks done.' },
@@ -282,6 +282,23 @@ function TeamSection() {
     if (n !== maxConcurrent) void updateSettings({ maxConcurrentAgents: n });
   };
 
+  const autoRounds = settings?.autoRounds;
+  const [roundsText, setRoundsText] = useState(autoRounds === undefined ? '' : String(autoRounds));
+  const editingRounds = useRef(false);
+  useEffect(() => {
+    if (!editingRounds.current) setRoundsText(autoRounds === undefined ? '' : String(autoRounds));
+  }, [autoRounds]);
+  const commitRounds = () => {
+    editingRounds.current = false;
+    const n = Math.min(AUTO_ROUNDS_MAX, Math.max(AUTO_ROUNDS_MIN, Math.round(Number(roundsText))));
+    if (!Number.isFinite(n) || roundsText.trim() === '') {
+      setRoundsText(autoRounds === undefined ? '' : String(autoRounds));
+      return;
+    }
+    setRoundsText(String(n));
+    if (n !== autoRounds) void updateSettings({ autoRounds: n });
+  };
+
   return (
     <Section title="Team">
       <Row label="Worker model" htmlFor="gs-worker-model" hint="The model every worker an orchestrator spawns runs on.">
@@ -305,6 +322,28 @@ function TeamSection() {
           }}
           onChange={(e) => setMaxText(e.target.value)}
           onBlur={commitMax}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        />
+      </Row>
+      <Row
+        label="Rounds on its own"
+        htmlFor="gs-rounds"
+        hint="After an orchestrator delivers, it goes on with its own next step this many times, then waits for you. Every message from you starts the count again. 0: it always waits."
+      >
+        <input
+          id="gs-rounds"
+          className="txt num"
+          type="number"
+          inputMode="numeric"
+          min={AUTO_ROUNDS_MIN}
+          max={AUTO_ROUNDS_MAX}
+          value={roundsText}
+          disabled={autoRounds === undefined}
+          onFocus={() => {
+            editingRounds.current = true;
+          }}
+          onChange={(e) => setRoundsText(e.target.value)}
+          onBlur={commitRounds}
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         />
       </Row>

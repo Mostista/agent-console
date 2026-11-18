@@ -37,9 +37,12 @@ need it once. `npm start` builds the app and serves it on one port.
 4. **Activity** (next to Inbox) is one feed of everything the team did.
 5. The **Files** tab of an agent lists every file it changed, and for an orchestrator its workers' files too. Click a
    file to see each change as a diff.
-6. When the orchestrator is done, its report is the last card in its chat: what was done, who did what, the decisions it
-   made, the files that changed, and what the console saw when it opened the changed pages itself. Write to it again to
-   continue.
+6. When the orchestrator has done what you asked, it delivers: a report card in its chat with what was done, who did
+   what, the decisions it made, the files that changed, what the console saw when it opened the changed pages itself,
+   and what it would do next. It does not finish. It goes on with its own next step for a few rounds (3 unless you
+   change "Rounds on its own" in Settings), then waits for you with its next steps as buttons. Write to it any time to
+   redirect it.
+7. An agent leaves the graph only when you choose **Mark as finished** in its menu.
 
 What you can rely on:
 
@@ -54,7 +57,7 @@ The full list of guarantees and how they are enforced is in [docs/ARCHITECTURE.m
 ## Settings
 
 The gear icon at the top right: the permission mode agents run in, the model and effort of workers, how many workers may
-work at once, the working folder, the weekly usage cutoff, and notifications. Each agent has its own model, effort and
+work at once, how many rounds an orchestrator goes on by itself, the working folder, the weekly usage cutoff, and notifications. Each agent has its own model, effort and
 role prompt in its Settings tab.
 
 Agents run with full permissions by default (the Permissions switch at the top says "Bypass"). They can run any command

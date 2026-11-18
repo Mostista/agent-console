@@ -9,7 +9,7 @@ export function isBypass(mode: PermissionMode | string): boolean {
 }
 
 /**
- * True for the console's own tools (`mcp__console__request`, `finish`, ...). They never need a person's approval: they are how
+ * True for the console's own tools (`mcp__console__request`, `deliver`, ...). They never need a person's approval: they are how
  * the agent talks to the user. `--allowedTools mcp__console` covers them in every mode except Plan, where the CLI still asks
  * for every non-read-only MCP tool, so the permission prompt handler answers "allow" for them itself.
  */

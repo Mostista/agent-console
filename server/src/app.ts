@@ -180,7 +180,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     tools.post('/api/console/spawn', async (req) => ({ text: consoleSvc.spawn(who(req), body(req)) }));
     // team answers with a promise when it retires workers: without the await the reply would be `{ text: {} }`.
     tools.post('/api/console/team', async (req) => ({ text: await consoleSvc.team(who(req), body(req)) }));
-    tools.post('/api/console/finish', async (req) => ({ text: await consoleSvc.finish(who(req), body(req)) }));
+    tools.post('/api/console/deliver', async (req) => ({ text: await consoleSvc.deliver(who(req), body(req)) }));
     tools.post('/api/console/handoff-note', async (req) => ({ text: consoleSvc.handoffNote(who(req), body(req).text) }));
     tools.post('/api/console/approve', async (req) => consoleSvc.approveStart(who(req), body(req)));
     tools.get<{ Params: { id: string }; Querystring: { waitMs?: string } }>('/api/console/approve/:id', async (req) => {

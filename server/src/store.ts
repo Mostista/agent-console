@@ -338,6 +338,18 @@ export const MIGRATIONS: ReadonlyArray<{ id: number; name: string; sql: string; 
       ALTER TABLE agents ADD COLUMN stopped_by_user INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    id: 18,
+    name: 'delivery-rounds',
+    // Agents deliver instead of finishing. delivered: the latest delivery (FinishedInfo as JSON). round_started_at: when the round in
+    // progress began (ms; null between a delivery and the next message it takes up). self_rounds: rounds in a row an orchestrator
+    // started on its own since the user last wrote to it.
+    sql: `
+      ALTER TABLE agents ADD COLUMN delivered TEXT;
+      ALTER TABLE agents ADD COLUMN round_started_at INTEGER;
+      ALTER TABLE agents ADD COLUMN self_rounds INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 /** Who a queued message is from: the user, the agent's parent, another agent, or the console itself. */
@@ -406,7 +418,7 @@ export interface AgentRow {
   interruptedDoing: string | null;
   /** Workers: the files it owns (null: no list). */
   owns: string[] | null;
-  /** The user's messages since the agent last finished. */
+  /** The user's messages since the agent's last report. */
   userRequests: string[];
   /** A worker waiting for its parent's answer to its question. */
   askedParent: boolean;
@@ -414,6 +426,12 @@ export interface AgentRow {
   askedTitle: string | null;
   /** The user's Stop holds: messages from the console and from agents wait until the user writes to it. */
   stoppedByUser: boolean;
+  /** Top-level agents: the latest delivery (the report of its last round), or null. */
+  delivered: FinishedInfo | null;
+  /** When the round in progress began (ms), or null: it has taken up nothing since its last report (or ever). */
+  roundStartedAt: number | null;
+  /** Orchestrators: rounds in a row it started on its own since the user last wrote to it. */
+  selfRounds: number;
 }
 
 export interface SessionRow {
@@ -624,6 +642,21 @@ export class Store {
     this.run('UPDATE agents SET stopped_by_user = ? WHERE id = ?', stopped ? 1 : 0, id);
   }
 
+  /** The agent's latest delivery, or null. */
+  setDelivered(id: string, info: FinishedInfo | null): void {
+    this.run('UPDATE agents SET delivered = ? WHERE id = ?', info === null ? null : JSON.stringify(info), id);
+  }
+
+  /** When the round in progress began (ms), or null when it has taken up nothing since its last report. */
+  setRoundStartedAt(id: string, at: number | null): void {
+    this.run('UPDATE agents SET round_started_at = ? WHERE id = ?', at, id);
+  }
+
+  /** Rounds in a row an orchestrator started on its own. */
+  setSelfRounds(id: string, rounds: number): void {
+    this.run('UPDATE agents SET self_rounds = ? WHERE id = ?', rounds, id);
+  }
+
   /** Hides the agent (deleting archives it: all its rows stay, except the messages still queued for it). */
   archiveAgent(id: string, archivedAt: string): void {
     this.transaction(() => {
@@ -744,10 +777,25 @@ export class Store {
     return this.all('SELECT * FROM timeline_events WHERE agent_id = ? ORDER BY at DESC, rowid DESC LIMIT ?', agentId, limit).map(toTimelineEvent);
   }
 
-  /** The `at` of the agent's newest timeline event of that kind, or null when it has none. */
-  lastTimelineAt(agentId: string, kind: TimelineKind): string | null {
-    const row = this.get('SELECT at FROM timeline_events WHERE agent_id = ? AND kind = ? ORDER BY at DESC, rowid DESC LIMIT 1', agentId, kind);
+  /** The `at` of the agent's newest timeline event of that kind (of any of those kinds), or null when it has none. */
+  lastTimelineAt(agentId: string, kind: TimelineKind | readonly TimelineKind[]): string | null {
+    const kinds = typeof kind === 'string' ? [kind] : kind;
+    if (kinds.length === 0) return null;
+    const row = this.get(
+      `SELECT at FROM timeline_events WHERE agent_id = ? AND kind IN (${kinds.map(() => '?').join(', ')}) ORDER BY at DESC, rowid DESC LIMIT 1`,
+      agentId, ...kinds,
+    );
     return row ? String(row.at) : null;
+  }
+
+  /** How many timeline events of those kinds the agent has after `since` (all of them when null). */
+  countTimelineSince(agentId: string, kinds: readonly TimelineKind[], since: string | null): number {
+    if (kinds.length === 0) return 0;
+    const marks = kinds.map(() => '?').join(', ');
+    const row = since === null
+      ? this.get(`SELECT COUNT(*) AS n FROM timeline_events WHERE agent_id = ? AND kind IN (${marks})`, agentId, ...kinds)
+      : this.get(`SELECT COUNT(*) AS n FROM timeline_events WHERE agent_id = ? AND kind IN (${marks}) AND at > ?`, agentId, ...kinds, since);
+    return Number(row?.n ?? 0);
   }
 
   /** The whole team's timeline (every agent, deleted ones included), newest first. */
@@ -919,6 +967,20 @@ export class Store {
 
   tokenRecordCount(agentId: string): number {
     return Number(this.get('SELECT COUNT(*) AS n FROM token_records WHERE agent_id = ?', agentId)?.n ?? 0);
+  }
+
+  /**
+   * Tokens (input, cache creation, cache read and output) the given agents used from `sinceMs` on (everything when null), summed from
+   * the per-request records.
+   */
+  tokensOfSince(agentIds: readonly string[], sinceMs: number | null): number {
+    if (agentIds.length === 0) return 0;
+    const marks = agentIds.map(() => '?').join(', ');
+    const sum = 'COALESCE(SUM(input_tokens + cache_creation_tokens + cache_read_tokens + output_tokens), 0) AS t';
+    const row = sinceMs === null
+      ? this.get(`SELECT ${sum} FROM token_records WHERE agent_id IN (${marks})`, ...agentIds)
+      : this.get(`SELECT ${sum} FROM token_records WHERE agent_id IN (${marks}) AND ts >= ?`, ...agentIds, sinceMs);
+    return Number(row?.t ?? 0);
   }
 
   /** Per-request input-side + output tokens since `sinceMs`, for one agent or all of them. */
@@ -1113,6 +1175,9 @@ function toAgentRow(r: Row): AgentRow {
     askedParent: Number(r.asked_parent ?? 0) === 1,
     askedTitle: typeof r.asked_title === 'string' ? r.asked_title : null,
     stoppedByUser: Number(r.stopped_by_user ?? 0) === 1,
+    delivered: parseDelivered(r.delivered),
+    roundStartedAt: typeof r.round_started_at === 'number' || typeof r.round_started_at === 'bigint' ? Number(r.round_started_at) : null,
+    selfRounds: Number(r.self_rounds ?? 0),
   };
 }
 
@@ -1153,6 +1218,16 @@ function parseFinished(r: Row): FinishedInfo | null {
   if (typeof r.finished_at !== 'string' || typeof r.finished_report !== 'string') return null;
   try {
     return { at: r.finished_at, durationMs: Number(r.finished_duration_ms ?? 0), tokens: Number(r.finished_tokens ?? 0), report: JSON.parse(r.finished_report) as FinishedInfo['report'] };
+  } catch {
+    return null;
+  }
+}
+
+function parseDelivered(raw: unknown): FinishedInfo | null {
+  if (typeof raw !== 'string' || raw === '') return null;
+  try {
+    const v = JSON.parse(raw) as FinishedInfo;
+    return typeof v.at === 'string' && typeof v.report === 'object' && v.report !== null ? v : null;
   } catch {
     return null;
   }

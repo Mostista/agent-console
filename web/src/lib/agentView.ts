@@ -11,6 +11,10 @@ export interface AgentPresentation {
   detail: string;
   /** A blocking approval is pending: the dot is amber and the label reads "Waiting for you". */
   waiting: boolean;
+  /** Second part of the line: an orchestrator on its own rounds ("on its own · round 2 of 3"). Missing otherwise. */
+  own?: string;
+  /** Hover text for the line, when the state needs explaining. Missing otherwise. */
+  title?: string;
 }
 
 /** What a status line needs besides the agent itself. */
@@ -23,6 +27,8 @@ export interface PresentContext {
   waitingFor?: number;
   /** The line has room for "N reports" after "Reported" (the panel header, not the graph node). */
   reports?: boolean;
+  /** Settings.autoRounds, for "round 2 of 3" while an orchestrator goes on by itself. */
+  autoRounds?: number;
   now?: number;
 }
 
@@ -51,6 +57,7 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
   const { work, queued, interrupted, error } = agent.status;
   let label: string;
   let detail = '';
+  let title: string | undefined;
   switch (work) {
     case 'idle':
       label = 'Idle';
@@ -78,6 +85,10 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
     case 'reported':
       label = 'Reported';
       detail = ctx.reports ? reportsLabel(agent) : '';
+      break;
+    case 'delivered':
+      label = 'Delivered';
+      title = 'Handed in its report and waits for you.';
       break;
     case 'asking':
       label = 'Waiting';
@@ -114,7 +125,22 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
   }
   // A working agent's count only once its turn shows activity: before that the "queued" message is the one it is starting on.
   if (queued > 0 && (work === 'ready' || (work === 'working' && (waiting || detail !== '')))) detail = detail ? `${detail} · ${queued} queued` : `${queued} queued`;
-  return { tone: toneOf(work), label, detail, waiting };
+  const out: AgentPresentation = { tone: toneOf(work), label, detail, waiting };
+  // An orchestrator in a round it started by itself says so until that round is delivered: also between its turns, while it waits for
+  // a worker. It names how many rounds it may take before it waits for the user.
+  const round = agent.selfRound ?? 0;
+  if (round > 0 && !waiting && work !== 'delivered' && work !== 'finished') {
+    const of = ctx.autoRounds ?? round;
+    out.own = `on its own · round ${round} of ${of}`;
+    title = `It is going on with its own next step. After round ${of} it waits for you; write to it any time to redirect it.`;
+  }
+  if (title !== undefined && !waiting) out.title = title;
+  return out;
+}
+
+/** The status line as one string: "Working · editing App.tsx · on its own · round 2 of 3". */
+export function statusLine(p: AgentPresentation): string {
+  return [p.label, p.detail, p.own].filter(Boolean).join(' · ');
 }
 
 /**
@@ -244,8 +270,8 @@ export function toolPhrase(name: string, input: Record<string, unknown> = {}): s
       return 'asking a question';
     case 'mcp__console__team':
       return 'checking the team';
-    case 'mcp__console__finish':
-      return 'finishing';
+    case 'mcp__console__deliver':
+      return 'delivering';
     case 'mcp__console__handoff_note':
       return 'writing a handoff note';
     default:

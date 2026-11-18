@@ -10,6 +10,7 @@ import {
   formatSpan,
   removeAllText,
   reportMeta,
+  deliveryMeta,
   retiredBy,
   shelfCardMeta,
   shelfMeta,
@@ -70,6 +71,13 @@ describe('formatting', () => {
     expect(shelfMeta({ ...i, at: 'bad' }, now)).toBe('180k tok');
     expect(reportMeta(i, new Date(2026, 10, 2, 9, 0))).toBe('finished 31 Oct 14:32 · 42 min · 180k tok');
     expect(reportMeta({ ...i, at: 'bad', tokens: 0 }, now)).toBe('finished · 42 min · 0 tok');
+  });
+  it('delivery meta: the same pieces without "finished"', () => {
+    const now = new Date(2026, 9, 31, 20, 0);
+    const d = { ...info(new Date(2026, 9, 31, 14, 32).toISOString()), durationMs: 4 * 60_000, tokens: 847_000 };
+    expect(deliveryMeta(d, now)).toBe('14:32 · 4 min · 847k tok');
+    expect(deliveryMeta(d, new Date(2026, 10, 2, 9, 0))).toBe('31 Oct 14:32 · 4 min · 847k tok');
+    expect(deliveryMeta({ ...d, at: 'bad', tokens: 0 }, now)).toBe('4 min · 0 tok');
   });
   it('titles and confirm text', () => {
     expect(shelfTitle(3)).toBe('Completed · 3');

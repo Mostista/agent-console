@@ -562,6 +562,37 @@ button.spawn:hover .sp-go {
   font: var(--fs-2xs) / 14px var(--mono);
   color: var(--danger);
 }
+/* "lead" after the name of a message from the agent's parent: muted, not a status */
+.note-head .note-tag {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  font: var(--fs-2xs) / 14px var(--mono);
+  color: var(--muted);
+}
+/* a delivery card: what happened after it, or its next steps as buttons that send the step (long steps wrap) */
+.dl-line {
+  margin: var(--sp-4) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.dl-next {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+.dl-next .btn {
+  height: auto;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 4px 10px;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
 .msg.note.result.bad .note-card {
   border-color: rgba(224, 108, 95, 0.4);
 }

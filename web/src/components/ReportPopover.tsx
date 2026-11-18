@@ -128,7 +128,7 @@ export function ReportPopover({ agent, shelf }: { agent: AgentSummary & { finish
           </div>
         </div>
 
-        <ReportBody agent={agent} onOpenAgent={close} />
+        <ReportBody agent={agent} report={agent.finished.report} onOpenAgent={close} />
       </div>
 
       <div className="rp-foot">

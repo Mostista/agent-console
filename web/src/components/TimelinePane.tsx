@@ -26,6 +26,12 @@ const GLYPHS: Record<string, ReactNode> = {
       <path d="M5.5 8.3l1.8 1.8 3.2-3.8" />
     </>
   ),
+  delivered: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M5.5 8.3l1.8 1.8 3.2-3.8" />
+    </>
+  ),
   // a line that branches off to a second dot: something was started from here
   spawned: (
     <>

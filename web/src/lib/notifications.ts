@@ -139,8 +139,9 @@ export function createEngine(startedAt: number): Engine {
 const nameOf = (agents: Record<string, AgentSummary>, id: string): string => agents[id]?.config.name ?? 'An agent';
 
 /**
- * Looks at the current agent list. Returns a candidate when an agent finished (its `finished` became set) or crashed
- * (state became 'error') since the last look. Agents seen for the first time are remembered without notifying.
+ * Looks at the current agent list. Returns a candidate when an agent finished (its `finished` became set), delivered (a new
+ * `delivered`, unless it already went on with its own next round) or crashed (state became 'error') since the last look. Agents
+ * seen for the first time are remembered without notifying.
  */
 export function observeAgents(engine: Engine, agents: Record<string, AgentSummary>): NotifyCandidate[] {
   const out: NotifyCandidate[] = [];
@@ -156,6 +157,20 @@ export function observeAgents(engine: Engine, agents: Record<string, AgentSummar
         if (known) {
           const outcome = clip(agent.finished.report.outcome);
           out.push({ key, kind: 'finished', title: `${name} finished`, body: outcome || 'Marked as finished.', target: { kind: 'agent', agentId: id } });
+        }
+      }
+    }
+
+    if (agent.delivered) {
+      const key = `delivered:${id}:${agent.delivered.at}`;
+      if (!engine.seen.has(key)) {
+        engine.seen.add(key);
+        // Only a delivery the agent rests on: one the console sent it on from (its own next round) is not news. The delivery itself
+        // says which it was; what the agent is doing at this moment does not (the last one of a chain is seen while it still works).
+        const wentOn = agent.delivered.continued === true;
+        if (known && !wentOn) {
+          const outcome = clip(agent.delivered.report.outcome);
+          out.push({ key, kind: 'finished', title: `${name} delivered`, body: outcome || 'Handed in its report.', target: { kind: 'agent', agentId: id } });
         }
       }
     }

@@ -1,22 +1,26 @@
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { parseSpawnFields, writtenPath } from '../agent/worker.js';
 import { assignItems } from './board.js';
 import { VERIFIED_BOUNCE } from './service.js';
 
+/** A work folder: paths in these tests are relative or outside it on any platform. */
+const WD = process.platform === 'win32' ? 'C:\\w' : '/w';
+
 describe('parseSpawnFields', () => {
   it('reads owns and items', () => {
-    expect(parseSpawnFields({ owns: ['a.js', ' tests/ '], items: ['b1'] })).toEqual({ ok: true, fields: { brief: { owns: ['a.js', 'tests/'] }, items: ['b1'] } });
-    expect(parseSpawnFields({ owns: [] })).toEqual({ ok: true, fields: { brief: { owns: [] }, items: [] } });
-    expect(parseSpawnFields({ items: ['b1'] })).toMatchObject({ ok: false, error: expect.stringMatching(/^error: owns is required/) }); // owns is required
+    expect(parseSpawnFields({ owns: ['a.js', ' tests/ '], items: ['b1'] }, WD)).toEqual({ ok: true, fields: { brief: { owns: ['a.js', 'tests/'] }, items: ['b1'] } });
+    expect(parseSpawnFields({ owns: [] }, WD)).toEqual({ ok: true, fields: { brief: { owns: [] }, items: [] } });
+    expect(parseSpawnFields({ items: ['b1'] }, WD)).toMatchObject({ ok: false, error: expect.stringMatching(/^error: owns is required/) }); // owns is required
   });
 
   it('refuses owns outside the work folder and malformed lists with a short text', () => {
-    expect(parseSpawnFields({ owns: ['/etc/passwd'] })).toEqual({ ok: false, error: 'error: owns must be relative paths inside the work folder (/etc/passwd)' });
-    expect(parseSpawnFields({ owns: ['../x'] }).ok).toBe(false);
-    expect(parseSpawnFields({ owns: ['C:\\x'] }).ok).toBe(false);
-    expect(parseSpawnFields({ owns: 'a.js' })).toEqual({ ok: false, error: 'error: owns must be a list of relative paths' });
-    expect(parseSpawnFields({ owns: [], items: 'b1' })).toEqual({ ok: false, error: 'error: items must be a list of board item ids' });
+    expect(parseSpawnFields({ owns: ['/etc/passwd'] }, WD)).toEqual({ ok: false, error: 'error: owns must be paths inside the work folder (/etc/passwd)' });
+    expect(parseSpawnFields({ owns: ['../x'] }, WD).ok).toBe(false);
+    expect(parseSpawnFields({ owns: ['C:\\x'] }, WD).ok).toBe(false);
+    expect(parseSpawnFields({ owns: 'a.js' }, WD)).toEqual({ ok: false, error: 'error: owns must be a list of paths' });
+    expect(parseSpawnFields({ owns: [], items: 'b1' }, WD)).toEqual({ ok: false, error: 'error: items must be a list of board item ids' });
   });
 });
 
@@ -85,7 +89,17 @@ describe('spawn', () => {
 
   it('a bad owns is refused with a short text', () => {
     const { svc, boss } = setup();
-    expect(svc.spawn(boss, { name: 'w', task: 'x', owns: ['../up'] })).toBe('error: owns must be relative paths inside the work folder (../up)');
+    expect(svc.spawn(boss, { name: 'w', task: 'x', owns: ['../up'] })).toBe('error: owns must be paths inside the work folder (../up)');
+  });
+
+  it('absolute owns inside the work folder start the worker and are stored relative; a path outside is refused', () => {
+    const { rt, svc, boss } = setup();
+    const ws = rt.manager.workingDir(boss);
+    const outside = path.join(path.dirname(ws), 'elsewhere', 'x.js');
+    expect(svc.spawn(boss, { name: 'out', task: 'x', owns: [outside] })).toBe(`error: owns must be paths inside the work folder (${outside})`);
+    const fwd = ws.split('\\').join('/');
+    expect(svc.spawn(boss, { name: 'w', task: 'hang', owns: [path.join(ws, 'app', 'pitch.js'), `${fwd}/app/serve.mjs`, 'README.md'] })).toMatch(/^Started w\./);
+    expect(rt.store.getAgent(idOf(rt, 'w'))!.owns).toEqual(['app/pitch.js', 'app/serve.mjs', 'README.md']);
   });
 
   it('items get the worker as owner and doing; the reply says so', () => {

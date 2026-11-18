@@ -14,7 +14,7 @@ import type {
   UpdateAgentRequest,
   UpdateSettingsRequest,
 } from '@console/shared';
-import { MAX_CUSTOM_ROLE, MESSAGE_POLICIES, MODELS, PICKER_ROLES, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN, findModel } from '@console/shared';
+import { AUTO_ROUNDS_MAX, AUTO_ROUNDS_MIN, MAX_CUSTOM_ROLE, MESSAGE_POLICIES, MODELS, PICKER_ROLES, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN, findModel } from '@console/shared';
 import { parseImages } from './agent/input.js';
 import { badRequest } from './errors.js';
 
@@ -213,7 +213,7 @@ export function parseNotifications(value: unknown): NotificationSettings {
 }
 
 /** Every key of Settings: PATCH /api/settings accepts these and nothing else. */
-const SETTING_KEYS = ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'workerModel', 'workerEffort'] as const;
+const SETTING_KEYS = ['permissionMode', 'messagePolicy', 'workspaceDir', 'maxConcurrentAgents', 'notifications', 'weeklyCutoff', 'workerModel', 'workerEffort', 'autoRounds'] as const;
 
 export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
   const b = asBody(body);
@@ -240,6 +240,7 @@ export function parseUpdateSettings(body: unknown): UpdateSettingsRequest {
     out.workerModel = b.workerModel;
   }
   if (b.workerEffort !== undefined) out.workerEffort = oneOf('workerEffort', b.workerEffort, EFFORTS);
+  if (b.autoRounds !== undefined) out.autoRounds = integer('autoRounds', b.autoRounds, AUTO_ROUNDS_MIN, AUTO_ROUNDS_MAX);
   if (Object.keys(out).length === 0) throw badRequest('no fields to update');
   return out;
 }

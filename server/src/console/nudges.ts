@@ -89,12 +89,12 @@ export function staleRequestNudges(items: readonly InboxItem[], now: number): Nu
 }
 
 /** The line an orchestrator gets when its turn ends with the whole team idle and nothing open */
-export const IDLE_TEAM_TEXT = '[console] all workers have reported and nothing is open: check the result and finish, or give a worker more work with message.';
+export const IDLE_TEAM_TEXT = '[console] all workers have reported and nothing is open: check the result and deliver, or give a worker more work with message.';
 
 /**
  * The idle-team nudge for an orchestrator whose turn just ended: it has workers, at least one of them has had a task (members the user
  * made that never got one do not count), none of them is working, and `openItems` (board items todo, doing or blocked) is zero. Null
- * otherwise. The caller adds the guards that need the store (questions, finished, pending finish).
+ * otherwise. The caller adds the guards that need the store (questions, finished, a delivery owed).
  */
 export function idleTeamNudge(agentId: string, team: readonly TeamEntry[], openItems: number): Nudge | null {
   if (openItems > 0 || !team.some((e) => e.state !== 'idle') || team.some((e) => RUNNING_TEAM_STATES.has(e.state))) return null;
@@ -134,8 +134,8 @@ export function refusalNote(reason: GuardReason, senderName: string, recipientNa
   };
 }
 
-/** What the console writes to a top-level agent with no workers that ended a working turn without calling finish */
-export const FINISH_NUDGE = '[console] your turn ended without finish: call finish if the request is done, otherwise say in one line what you are waiting for';
+/** What the console writes to a top-level agent with no workers that ended a working turn without calling deliver while a delivery is owed */
+export const DELIVER_NUDGE = '[console] your turn ended with work not delivered: call deliver when it is done and checked, otherwise say in one line what you are waiting for';
 
 /** The facts of a turn that just ended, for `unfinishedCheck`. */
 export interface EndedTurn {

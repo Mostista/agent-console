@@ -17,8 +17,8 @@ export const config = {
   dataDir: process.env.CONSOLE_DATA_DIR ?? path.join(repoRoot, 'data'),
   /** Read-guard hook script, referenced by every lean agent's settings file. */
   readGuardHook: path.join(repoRoot, 'server', 'hooks', 'read-guard-hook.mjs'),
-  /** PostToolUse hook that ends an agent's turn right after an accepted `finish` (no closing-line API call). */
-  finishStopHook: path.join(repoRoot, 'server', 'hooks', 'finish-stop-hook.mjs'),
+  /** PostToolUse hook that ends an agent's turn right after an accepted `deliver` (no closing-line API call). */
+  deliverStopHook: path.join(repoRoot, 'server', 'hooks', 'deliver-stop-hook.mjs'),
   /** PreToolUse Bash hook that refuses shell writes into project files and starting another Claude (every agent, every mode). */
   writeGuardHook: path.join(repoRoot, 'server', 'hooks', 'write-guard-hook.mjs'),
   /** The built web app, served by `--serve-web` (npm start) on the API port. */

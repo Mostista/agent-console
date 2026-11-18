@@ -121,7 +121,7 @@ describe('C7: an agent the user creates under an orchestrator is its worker in e
     expect(rt.store.getAgent(designer.config.id)!.config).toMatchObject({ spawnedBy: boss, spawned: false });
     expect(rt.manager.teamOf(boss).map((e) => e.state)).toEqual(['idle']);
     expect(rt.console.team(boss)).toBe('designer: idle (no task yet: message it to give it work)');
-    expect(rt.manager.unreportedWorkers(boss)).toEqual([]); // no task: it does not hold the finish up
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]); // no task: it does not hold the delivery up
 
     expect(rt.console.message(boss, { to: 'designer', text: 'hello' })).toBe('ok');
     expect(userTexts(rt, designer.config.id)).toEqual([]);
@@ -132,7 +132,7 @@ describe('C7: an agent the user creates under an orchestrator is its worker in e
     expect(rt.console.request(designer.config.id, { title: 'x', kind: 'suggestion' })).toMatch(/^error: kind must be one of question, approval/); // the worker's request
   });
 
-  it("the orchestrator's finish retires the workers it spawned, never a member the user made", async () => {
+  it("the orchestrator's delivery retires the workers it spawned, never a member the user made", async () => {
     process.env.LOG_LEVEL = 'silent';
     const rt = makeRuntime();
     runtimes.push(rt);
@@ -141,7 +141,7 @@ describe('C7: an agent the user creates under an orchestrator is its worker in e
     rt.console.spawn(boss, { owns: [], name: 'x', task: 'x' }); // told about designer
     expect(rt.console.spawn(boss, { owns: [], name: 'helper', task: 'hello' })).toMatch(/^Started helper\./);
     await until(() => rt.manager.getAgent(byName(rt, 'helper')).reported === true && results(rt, boss).length === 1 && settled(rt, boss)); // the boss read the report
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/ok: you are finished/);
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toMatch(/ok: delivered/);
     await until(() => rt.manager.getAgent(byName(rt, 'helper')).finished != null);
     expect(rt.manager.getAgent(mine).finished ?? null).toBeNull();
     expect(rt.manager.getAgent(mine).status.work).toBe('idle');
@@ -170,7 +170,7 @@ describe('C7: an agent the user creates under an orchestrator is its worker in e
 });
 
 describe('C8: a worker that asked its parent a question still owes its result', () => {
-  it("the parent's finish waits for the answer and the report after it; the asking state is persisted", async () => {
+  it("the parent's deliver waits for the answer and the report after it; the asking state is persisted", async () => {
     process.env.LOG_LEVEL = 'silent';
     const rt = makeRuntime();
     runtimes.push(rt);
@@ -185,15 +185,15 @@ describe('C8: a worker that asked its parent a question still owes its result', 
     expect(status(rt, w).work).toBe('asking');
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('asking');
     expect(rt.manager.unreportedWorkers(boss)).toEqual(['w']);
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: w is waiting for your answer to its question: answer it with message.\nteam: w asking');
-    expect(rt.manager.getAgent(boss).finished).toBeNull();
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toBe('error: you cannot deliver yet: w is waiting for your answer to its question: answer it with message.\nteam: w asking');
+    expect(rt.manager.getAgent(boss).delivered ?? null).toBeNull();
 
     expect(rt.console.message(boss, { to: 'w', text: 'blue' })).toBe('ok');
     expect(rt.store.getAgent(w)!.askedParent).toBe(false);
     await until(() => results(rt, boss).length === 1);
     expect(results(rt, boss)[0]).toMatch(/^\[result from w\]\necho: blue/);
     await until(() => rt.manager.teamOf(boss)[0]!.state === 'reported' && settled(rt, boss)); // the boss read the report
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^ok: delivered/);
   });
 });
 
@@ -257,6 +257,102 @@ describe('C10: owns', () => {
   }, 20_000);
 });
 
+describe('C10: a parent gives its worker more files with message', () => {
+  const owned = (rt: TestRuntime, id: string) => rt.store.getAgent(id)!.owns;
+
+  it('the list grows and is persisted, the running process restarts with it before the message, the worker and the parent read the new files', async () => {
+    const { dataDir, dbFile } = files();
+    const clock = { now: Date.now() };
+    const first = open(dbFile, dataDir, clock);
+    const boss = first.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    expect(first.console.spawn(boss, { name: 'maker', task: 'hello', owns: ['src/a.ts'] })).toMatch(/^Started maker\./);
+    const maker = byName(first, 'maker');
+    await until(() => first.manager.getAgent(maker).reported === true && status(first, maker).state === 'waiting');
+    const pid = first.manager.inspect(maker).pid;
+    expect(pid).toBeDefined(); // the process is alive: the grant makes it outdated
+    const abs = path.join(first.manager.workingDir(boss), 'src', 'c.ts');
+    expect(first.console.message(boss, { to: 'maker', text: 'more', owns: ['src/b.ts', abs, 'SRC/a.ts'] })).toBe('ok (maker may now also write: src/b.ts, src/c.ts)');
+    expect(owned(first, maker)).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+    await until(() => userTexts(first, maker).includes('more\n(You may now also write: src/b.ts, src/c.ts)') && status(first, maker).state === 'waiting');
+    expect(first.manager.inspect(maker).pid).not.toBe(pid);
+    expect(JSON.parse(first.manager.inspect(maker).launch!.env.CONSOLE_OWNS!)).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+    await close(first);
+
+    const second = open(dbFile, dataDir, clock);
+    expect(owned(second, maker)).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+    // the overlap check of spawn reads the granted files
+    expect(second.console.spawn(boss, { name: 'late', task: 'x', owns: ['src/c.ts'] })).toBe('error: src/c.ts is owned by maker: message maker instead');
+  }, 20_000);
+
+  it('is refused, changing nothing, for a top-level agent, a path a live sibling owns, a list that is not one, and a worker the user stopped', async () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    rt.console.spawn(boss, { name: 'ui', task: 'hang', owns: ['web/'] });
+    rt.console.spawn(boss, { name: 'api', task: 'hang', owns: ['server/'] });
+    rt.console.spawn(other, { name: 'theirs', task: 'hang', owns: [] });
+    const api = byName(rt, 'api');
+    const queued = (id: string) => rt.store.listQueue(id).length;
+    const before = queued(api);
+
+    expect(rt.console.message(boss, { to: 'other', text: 'x', owns: ['a.js'] })).toBe('error: owns can only be given to your own worker');
+    expect(owned(rt, other)).toBeNull();
+    expect(queued(other)).toBe(0);
+    const theirs = rt.console.message(boss, { to: 'theirs', text: 'x', owns: ['a.js'] });
+    expect(theirs).toMatch(/^error: /);
+    expect(owned(rt, byName(rt, 'theirs'))).toEqual([]);
+
+    expect(rt.console.message(boss, { to: 'api', text: 'x', owns: ['docs/a.md', 'WEB/index.html'] })).toBe('error: WEB/index.html is owned by ui: message ui instead');
+    expect(rt.console.message(boss, { to: 'api', text: 'x', owns: 'docs/a.md' })).toBe('error: owns must be a list of paths');
+    expect(rt.console.message(boss, { to: 'api', text: 'x', owns: [1] })).toBe('error: owns must be a list of paths');
+    expect(rt.console.message(boss, { to: 'api', text: 'x', owns: ['../up.js'] })).toBe('error: owns must be paths inside the work folder (../up.js)');
+    expect(owned(rt, api)).toEqual(['server/']);
+    expect(queued(api)).toBe(before);
+
+    await rt.manager.stop(api);
+    expect(rt.console.message(boss, { to: 'api', text: 'x', owns: ['docs/a.md'] })).toBe('error: api was stopped by the user: it takes no work until the user writes to it');
+    expect(owned(rt, api)).toEqual(['server/']);
+  });
+
+  it('already-owned paths (and an empty list) give a plain ok and no extra line', async () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    rt.console.spawn(boss, { name: 'api', task: 'hello', owns: ['server/', 'a.js'] });
+    const api = byName(rt, 'api');
+    await until(() => rt.manager.getAgent(api).reported === true && status(rt, api).state === 'waiting');
+    // a file inside a folder it owns is not new either
+    expect(rt.console.message(boss, { to: 'api', text: 'again', owns: ['SERVER', './a.js', 'server/routes/x.ts'] })).toBe('ok');
+    expect(rt.console.message(boss, { to: 'api', text: 'twice', owns: [] })).toBe('ok');
+    expect(owned(rt, api)).toEqual(['server/', 'a.js']);
+    // a member the user made has no list and may write any file: a grant never gives it one (that would narrow it)
+    const member = rt.manager.createAgent({ name: 'scribe', role: 'worker', model: 'claude-haiku-5-5', reportsTo: boss }).config.id;
+    expect(rt.console.message(boss, { to: 'scribe', text: 'hello', owns: ['notes.md'] })).toBe('ok');
+    expect(owned(rt, member)).toBeNull();
+    await until(() => userTexts(rt, api).includes('twice') && status(rt, api).state === 'waiting');
+    expect(userTexts(rt, api)).toContain('again');
+    expect(userTexts(rt, api).some((t) => t.includes('You may now also write'))).toBe(false);
+  });
+
+  it('a message to a retired worker revives it and grants the files in one call', async () => {
+    process.env.LOG_LEVEL = 'silent';
+    const rt = makeRuntime();
+    runtimes.push(rt);
+    const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
+    rt.console.spawn(boss, { name: 'old', task: 'hello', owns: ['a.js'] });
+    const old = byName(rt, 'old');
+    await until(() => rt.manager.getAgent(old).reported === true && status(rt, old).state === 'waiting');
+    await rt.manager.retireWorker(boss, old);
+    expect(rt.console.message(boss, { to: 'old', text: 'back', owns: ['b.js'] })).toBe('ok (revived old; it may now also write: b.js)');
+    expect(owned(rt, old)).toEqual(['a.js', 'b.js']);
+    await until(() => userTexts(rt, old).includes('back\n(You may now also write: b.js)') && status(rt, old).state === 'waiting');
+    expect(JSON.parse(rt.manager.inspect(old).launch!.env.CONSOLE_OWNS!)).toEqual(['a.js', 'b.js']);
+  });
+});
+
 describe('the stale-question nudge', () => {
   it('is sent once per question, recorded in the store, and not again after a restart', async () => {
     const { dataDir, dbFile } = files();
@@ -284,7 +380,7 @@ describe('the stale-question nudge', () => {
   }, 20_000);
 });
 
-/** The agent is not in a turn and nothing waits for it (no unread message: `finish` is not refused for one). */
+/** The agent is not in a turn and nothing waits for it (no unread message: `deliver` is not refused for one). */
 const settled = (rt: TestRuntime, id: string) => ['waiting', 'idle'].includes(status(rt, id).state) && rt.manager.queuedFor(id) === 0;
 const sleep = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
@@ -296,8 +392,8 @@ function team(clock?: { now: number }) {
   return { rt, boss };
 }
 
-describe('A1: only a worker that owes a result holds finish up', () => {
-  it('a worker that reported and is then talking to the user (a turn that never ends) does not block finish, and finish retires it', async () => {
+describe('A1: only a worker that owes a result holds deliver up', () => {
+  it('a worker that reported and is then talking to the user (a turn that never ends) does not block deliver, and the delivery retires it', async () => {
     const { rt, boss } = team();
     rt.console.spawn(boss, { owns: [], name: 'w', task: 'hello' });
     const w = byName(rt, 'w');
@@ -308,13 +404,13 @@ describe('A1: only a worker that owes a result holds finish up', () => {
     expect(rt.manager.unreportedWorkers(boss)).toEqual([]);
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('reported');
     await until(() => settled(rt, boss));
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
-    await until(() => rt.manager.getAgent(w).finished != null && rt.manager.getAgent(boss).finished != null);
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^ok: delivered/);
+    await until(() => rt.manager.getAgent(w).finished != null && rt.manager.getAgent(boss).delivered != null);
     expect(rt.manager.inspect(w).pid).toBeUndefined(); // its turn with the user was stopped
     expect(rt.manager.getAgent(w).finished!.report.outcome).toBe('echo: hello');
   });
 
-  it('a worker that reported and was then paused does not block finish', async () => {
+  it('a worker that reported and was then paused does not block deliver', async () => {
     const { rt, boss } = team();
     rt.console.spawn(boss, { owns: [], name: 'w', task: 'hello' });
     const w = byName(rt, 'w');
@@ -324,11 +420,11 @@ describe('A1: only a worker that owes a result holds finish up', () => {
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('reported');
     expect(rt.manager.unreportedWorkers(boss)).toEqual([]);
     await until(() => settled(rt, boss));
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^ok: delivered/);
     await until(() => rt.manager.getAgent(w).finished != null);
   });
 
-  it('a worker that owes its result and is paused still blocks finish', async () => {
+  it('a worker that owes its result and is paused still blocks deliver', async () => {
     const { rt, boss } = team();
     rt.console.spawn(boss, { owns: [], name: 'w', task: 'hang' });
     const w = byName(rt, 'w');
@@ -337,9 +433,9 @@ describe('A1: only a worker that owes a result holds finish up', () => {
     expect(rt.manager.getAgent(w).owes).toBe(true);
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('paused');
     expect(rt.manager.unreportedWorkers(boss)).toEqual(['w']);
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^waiting: 1 worker still running \(w\). End your turn now: the result arrives as a message, then call finish.\nteam: w paused/);
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^waiting: 1 worker still running \(w\). End your turn now: the result arrives as a message, then call deliver.\nteam: w paused/);
     await sleep();
-    expect(rt.manager.getAgent(boss).finished).toBeNull();
+    expect(rt.manager.getAgent(boss).delivered ?? null).toBeNull();
     expect(rt.manager.getAgent(w).finished).toBeNull();
   });
 });
@@ -402,22 +498,22 @@ describe("A2: a worker's question cannot be left hanging", () => {
   });
 });
 
-describe('A3: finish is refused while messages for the agent are unread', () => {
-  it('a report written to a working orchestrator, then finish in the same turn: refused, the report is delivered, a later finish goes through', async () => {
+describe('A3: deliver is refused while messages for the agent are unread', () => {
+  it('a report written to a working orchestrator, then deliver in the same turn: refused, the report is taken up, a later deliver goes through', async () => {
     const { rt, boss } = team();
     rt.manager.sendMessage(boss, 'slow', { origin: 'user' });
     await until(() => userTexts(rt, boss).includes('slow') && status(rt, boss).state === 'working'); // its turn is running
     rt.manager.sendMessage(boss, '[result from w]\nall done', { origin: 'console' });
     expect(rt.manager.queuedFor(boss)).toBe(1);
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toBe(
-      'error: you cannot finish yet: 1 message arrived for you during this turn: end your turn, read them, then finish.',
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toBe(
+      'error: you cannot deliver yet: 1 message arrived for you during this turn: end your turn, read them, then deliver.',
     );
     rt.manager.sendMessage(boss, 'and one more', { origin: 'user' });
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^error: you cannot finish yet: 2 messages arrived for you during this turn:/);
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^error: you cannot deliver yet: 2 messages arrived for you during this turn:/);
     await until(() => userTexts(rt, boss).includes('[result from w]\nall done') && userTexts(rt, boss).includes('and one more') && settled(rt, boss));
-    expect(rt.manager.getAgent(boss).finished).toBeNull();
-    expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
-    await until(() => rt.manager.getAgent(boss).finished != null);
+    expect(rt.manager.getAgent(boss).delivered ?? null).toBeNull();
+    expect(await rt.console.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^ok: delivered/);
+    await until(() => rt.manager.getAgent(boss).delivered != null);
   });
 });
 
@@ -483,7 +579,7 @@ describe("B2: the user's Stop holds", () => {
     expect(rt.console.message(boss, { to: 'w', text: 'more work' })).toBe('error: w was stopped by the user: it takes no work until the user writes to it');
     expect(rt.store.listQueue(w)).toEqual([]);
     expect(rt.manager.getAgent(w).owes ?? false).toBe(false);
-    expect(rt.manager.unreportedWorkers(boss)).toEqual([]); // nothing the parent's finish would wait for
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]); // nothing the parent's deliver would wait for
     // the user writes to it: it takes work again
     rt.manager.sendMessage(w, 'hello again', { origin: 'user' });
     await until(() => settled(rt, w));

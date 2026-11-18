@@ -1,5 +1,5 @@
 /**
- * The graph's contract: graph positions, finishing and completion reports, the agent-to-agent message log,
+ * The graph's contract: graph positions, deliveries, finishing and their reports, the agent-to-agent message log,
  * the timelines and notification settings.
  *
  * HTTP routes (all user routes need the per-run UI secret, like the others):
@@ -21,7 +21,10 @@ export interface AgentPosition {
   y: number;
 }
 
-/** The report format the user approved: Outcome / Worked with / Decisions worth knowing, plus a meta line. */
+/**
+ * The report format the user approved: Outcome / Worked with / Decisions worth knowing, plus a meta line. An agent hands one in with
+ * every `deliver` (the end of a round; it stays on the graph); the console builds one when the user marks an agent finished.
+ */
 export interface CompletionReport {
   /** What the agent did, in a few plain sentences. */
   outcome: string;
@@ -29,26 +32,42 @@ export interface CompletionReport {
   workedWith: { agentId: string; name: string }[];
   /** Short bullet points; may be empty. */
   decisions: string[];
-  /** 'agent': written by the agent through the `finish` tool. 'summary': built by the console for free (milestones, messages, last reply). */
+  /** 'agent': written by the agent through the `deliver` tool. 'summary': built by the console for free (milestones, messages, last reply). */
   source: 'agent' | 'summary';
-  /** Files the agent and its workers changed since it last finished, newest first, at most MAX_REPORT_FILES. Absent on reports from before this was recorded. */
+  /** Files the agent and its workers changed since its previous report, newest first, at most MAX_REPORT_FILES. Absent on reports from before this was recorded. */
   files?: ReportFile[];
   /** How many files changed in all (`files` may be cut). */
   filesTotal?: number;
-  /** The changed pages the console opened itself when the agent called `finish`. Absent when no page changed or the user marked it finished. */
+  /** The changed pages the console opened itself when the agent called `deliver`. Absent when no page changed or the user marked it finished. */
   checks?: PageCheck[];
   /** Changed pages beyond MAX_PAGE_CHECKS that were not opened. */
   pagesNotChecked?: number;
+  /**
+   * What the agent would do next, the most valuable step first, each one plain sentence (at most MAX_NEXT_STEPS). Absent or empty:
+   * it found nothing worth doing. An orchestrator goes on with the first one on its own while Settings.autoRounds allows it.
+   */
+  next?: string[];
 }
 
+/** Most next steps a report carries, and the longest one. */
+export const MAX_NEXT_STEPS = 3;
+export const MAX_NEXT_STEP_CHARS = 240;
+
+/**
+ * A report with its figures. Two things carry one:
+ * - a delivery (an agent's `deliver`): `durationMs` is the round, from the first message it took up after its previous report;
+ *   `tokens` is what the agent and the workers it spawned used in that time.
+ * - a finished agent (the user's "Mark as finished", or a worker retired by its parent): `durationMs` is from its first start,
+ *   `tokens` is everything it used.
+ */
 export interface FinishedInfo {
-  /** ISO time it finished. */
+  /** ISO time of the report. */
   at: string;
-  /** Wall time from its first start to finishing, in ms. */
   durationMs: number;
-  /** Tokens used across all generations when it finished. */
   tokens: number;
   report: CompletionReport;
+  /** Deliveries: true when the console sent the agent on with its own next step right after it. Missing: it rested. */
+  continued?: boolean;
 }
 
 export interface FinishAgentRequest {
@@ -75,6 +94,7 @@ export type TimelineKind =
   | 'request'
   | 'handoff'
   | 'finished'
+  | 'delivered'
   | 'revived'
   | 'spawned'
   | 'error';
@@ -118,7 +138,7 @@ export interface NotificationRule {
 export interface NotificationSettings {
   /** A blocking request: the agent waits on the user. */
   waiting: NotificationRule;
-  /** An agent finished (shows its outcome line). */
+  /** An agent delivered a result, or finished (shows its outcome line). */
   finished: NotificationRule;
   /** Any new non-blocking request (question, suggestion). */
   anyRequest: NotificationRule;

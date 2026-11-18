@@ -1,10 +1,10 @@
 import { activeItems, boardCounts, type Board, type BoardItem } from '@console/shared';
 
 /** Hover text for an item that `finish` closed itself (the agent never marked it done). */
-export const CLOSED_AT_FINISH_TITLE = 'closed at finish, not marked done by the agent';
+export const CLOSED_AT_FINISH_TITLE = 'closed at delivery, not marked done by the agent';
 
 /**
- * How one board item shows: 'd' done (or closed at finish), 'c' doing, 'b' blocked (amber, with its note), 'e' todo, 'x' dropped.
+ * How one board item shows: 'd' done (or closed at delivery), 'c' doing, 'b' blocked (amber, with its note), 'e' todo, 'x' dropped.
  * `closed` marks a 'd' that `finish` closed.
  */
 export interface BoardItemView {
@@ -41,16 +41,16 @@ export function closedAtFinishTitles(board: Board | null): string[] {
   return board ? boardItems(board).filter((it) => it.closed).map((it) => it.title) : [];
 }
 
-/** "3 of 7 done" plus ", 1 blocked" and ", 2 closed at finish" when there are any: the bar's hover text and its aria label. */
+/** "3 of 7 done" plus ", 1 blocked" and ", 2 closed at delivery" when there are any: the bar's hover text and its aria label. */
 export function boardBarTitle(board: Board): string {
   const { done, total, blocked } = boardCounts(board);
   const closed = closedAtFinishTitles(board).length;
-  return `${done} of ${total} done${blocked > 0 ? `, ${blocked} blocked` : ''}${closed > 0 ? `, ${closed} closed at finish` : ''}`;
+  return `${done} of ${total} done${blocked > 0 ? `, ${blocked} blocked` : ''}${closed > 0 ? `, ${closed} closed at delivery` : ''}`;
 }
 
 /** The pane's right-hand label for an item. */
 export function boardStateLabel(it: BoardItemView): string {
-  if (it.closed) return 'closed at finish';
+  if (it.closed) return 'closed at delivery';
   switch (it.state) {
     case 'd':
       return 'done';

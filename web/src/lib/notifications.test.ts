@@ -177,6 +177,46 @@ describe('observeAgents: finished', () => {
   });
 });
 
+describe('observeAgents: delivered', () => {
+  const delivered = (id: string, at: string, over: { outcome?: string; selfRound?: number; work?: AgentSummary['status']['work']; continued?: boolean } = {}): AgentSummary => {
+    const a = agent(id);
+    a.delivered = { at, durationMs: 1000, tokens: 10, report: { outcome: over.outcome ?? 'Shipped the page.', workedWith: [], decisions: [], source: 'agent' }, ...(over.continued ? { continued: true } : {}) };
+    a.selfRound = over.selfRound ?? 0;
+    a.status.work = over.work ?? 'delivered';
+    return a;
+  };
+
+  it('a new delivery the agent rests on notifies under the finished rule', () => {
+    const e = createEngine(T0);
+    observeAgents(e, map(agent('a')));
+    const out = observeAgents(e, map(delivered('a', iso(1000))));
+    expect(out).toEqual([{ key: `delivered:a:${iso(1000)}`, kind: 'finished', title: 'A delivered', body: 'Shipped the page.', target: { kind: 'agent', agentId: 'a' } }]);
+    expect(observeAgents(e, map(delivered('a', iso(1000))))).toEqual([]);
+    expect(observeAgents(e, map(delivered('a', iso(5000))))).toHaveLength(1); // the next round's delivery
+    expect(observeAgents(e, map(delivered('a', iso(9000), { outcome: ' ' })))[0]!.body).toBe('Handed in its report.');
+  });
+
+  it('is skipped when the console sent the agent on from it, and not reported later', () => {
+    const e = createEngine(T0);
+    observeAgents(e, map(agent('a')));
+    expect(observeAgents(e, map(delivered('a', iso(1000), { selfRound: 1, work: 'working', continued: true })))).toEqual([]);
+    expect(observeAgents(e, map(delivered('a', iso(1000), { selfRound: 1, work: 'delivered', continued: true })))).toEqual([]);
+  });
+
+  it('the last delivery of a chain notifies although the agent is still seen working in a round of its own', () => {
+    const e = createEngine(T0);
+    observeAgents(e, map(agent('a')));
+    // the server announces it from inside the turn end: the state is still "working" and the count is at its limit
+    expect(observeAgents(e, map(delivered('a', iso(2000), { selfRound: 3, work: 'working' })))).toHaveLength(1);
+  });
+
+  it('a delivery already there on first look stays silent', () => {
+    const e = createEngine(T0);
+    expect(observeAgents(e, map(delivered('a', iso(-5000))))).toEqual([]);
+    expect(observeAgents(e, map(delivered('a', iso(-5000))))).toEqual([]);
+  });
+});
+
 describe('observeAgents: errors', () => {
   it('reports an agent that enters the error state, with the first line of the error', () => {
     const e = createEngine(T0);

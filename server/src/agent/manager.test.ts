@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_MAX_CONCURRENT, type ServerMessage } from '@console/shared';
-import { FINISH_NUDGE } from '../console/nudges.js';
 import { makeRuntime, statesOf, until, FAKE_CLAUDE, type TestRuntime } from '../../test/helpers.js';
 import { config } from '../config.js';
 import { createRuntime, seedDefaultAgent } from '../runtime.js';
@@ -46,7 +45,7 @@ describe('AgentManager', () => {
     expect(s.permissionMode).toBe('bypassPermissions');
     expect(s.maxConcurrentAgents).toBe(DEFAULT_MAX_CONCURRENT);
     expect(DEFAULT_MAX_CONCURRENT).toBe(8);
-    expect(s).toMatchObject({ workerModel: 'claude-sonnet-5-5', workerEffort: 'medium' });
+    expect(s).toMatchObject({ workerModel: 'claude-sonnet-5-5', workerEffort: 'medium', autoRounds: 3 });
     expect(s.workspaceDir).toBe(path.join(rt.dataDir, 'workspace'));
     expect(fs.existsSync(s.workspaceDir)).toBe(true);
   });
@@ -56,17 +55,17 @@ describe('AgentManager', () => {
     const { config } = rt.manager.createAgent({ name: 'w', model: 'claude-haiku-5-5' });
     expect(rt.manager.inspect(config.id).pid).toBeUndefined();
     expect(rt.manager.sendMessage(config.id, 'bash', { origin: 'user' }).queued).toBe(false);
-    // A working turn that ends without `finish` earns the finish nudge: a second turn follows.
-    await until(() => stateOf(rt, config.id) === 'waiting' && rt.manager.transcript(config.id, 0, 100).items.filter((i) => i.kind === 'turn_end').length === 2);
+    // A turn that only ran a command owes no delivery: no nudge, no second turn.
+    await until(() => stateOf(rt, config.id) === 'waiting' && rt.manager.transcript(config.id, 0, 100).items.filter((i) => i.kind === 'turn_end').length === 1);
+    await new Promise((r) => setTimeout(r, 150));
 
     expect(statesOf(rt.messages, config.id).slice(0, 4)).toEqual(['idle', 'starting', 'working', 'waiting']);
     const t = rt.manager.transcript(config.id, 0, 100);
     const kinds = t.items.map((i) => i.kind);
-    expect(kinds).toEqual(['status', 'user_message', 'tool_call', 'tool_result', 'assistant_text', 'turn_end', 'user_message', 'assistant_text', 'turn_end']);
-    expect(t.items[6]).toMatchObject({ kind: 'user_message', text: FINISH_NUDGE });
-    expect(t.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    expect(t.lastSeq).toBe(9);
-    expect(rt.manager.transcript(config.id, 4, 100).items.map((i) => i.kind)).toEqual(['assistant_text', 'turn_end', 'user_message', 'assistant_text', 'turn_end']);
+    expect(kinds).toEqual(['status', 'user_message', 'tool_call', 'tool_result', 'assistant_text', 'turn_end']);
+    expect(t.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(t.lastSeq).toBe(6);
+    expect(rt.manager.transcript(config.id, 4, 100).items.map((i) => i.kind)).toEqual(['assistant_text', 'turn_end']);
 
     const status = rt.manager.getAgent(config.id).status;
     expect(status.generation).toBe(1);
@@ -74,7 +73,7 @@ describe('AgentManager', () => {
     expect(status.contextWindow).toBe(200000);
     expect(status.tokensUsedTotal).toBeGreaterThan(0);
     expect(status.tokensThisGen).toBe(status.tokensUsedTotal);
-    expect(rt.store.tokenRecordCount(config.id)).toBe(3); // two messages in the bash turn, one in the nudge turn
+    expect(rt.store.tokenRecordCount(config.id)).toBe(2); // two messages in the bash turn
     expect(rt.manager.usage().pastHourTokens).toBeGreaterThan(0);
     expect(rt.manager.usage().windows.fiveHour?.utilization).toBe(0.05);
     expect(rt.messages.some((m) => m.type === 'usage.updated')).toBe(true);
@@ -121,7 +120,7 @@ describe('AgentManager', () => {
     expect(rt.store.listSessions(config.id)).toHaveLength(1);
   });
 
-  it('writes the read-guard hook and lean env into the launch for lean agents; off agents get neither (only the finish-stop hook)', async () => {
+  it('writes the read-guard hook and lean env into the launch for lean agents; off agents get neither (only the deliver-stop hook)', async () => {
     const rt = setup();
     const lean = rt.manager.createAgent({ name: 'lean', mode: 'lean' }).config;
     const off = rt.manager.createAgent({ name: 'off', mode: 'off' }).config;
@@ -137,7 +136,7 @@ describe('AgentManager', () => {
     expect(leanLaunch?.cwd).toBe(rt.manager.getSettings().workspaceDir);
 
     const offLaunch = rt.manager.inspect(off.id).launch;
-    // off mode: no read guard; the PostToolUse hook that ends the turn after an accepted finish, the long-command hook and the write guard
+    // off mode: no read guard; the PostToolUse hook that ends the turn after an accepted deliver, the long-command hook and the write guard
     const offSettings = JSON.parse(fs.readFileSync(offLaunch!.args[offLaunch!.args.indexOf('--settings') + 1]!, 'utf8')) as { hooks: Record<string, Array<{ matcher: string }>> };
     expect(Object.keys(offSettings.hooks)).toEqual(['PostToolUse', 'PreToolUse']);
     expect(offSettings.hooks.PreToolUse!.map((e) => e.matcher)).toEqual(['Bash', 'Bash']);

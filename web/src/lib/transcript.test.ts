@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { TranscriptItem } from '@console/shared';
+import type { FinishedInfo, MessageSource, TranscriptItem } from '@console/shared';
 import {
   addPending,
   applyDeltas,
@@ -13,6 +13,7 @@ import {
   emptyTranscript,
   findWorker,
   isClampedNote,
+  isOpenDelivery,
   overflowsLines,
   parseResultMessage,
   spawnInfo,
@@ -557,5 +558,109 @@ describe('toolStatus', () => {
 
   it('only the console tools are read that way: another tool may print "error:" and still be ok', () => {
     expect(toolStatus('Bash', res('error: this is just output'))).toEqual({ label: 'ok', tone: 'ok' });
+  });
+});
+
+describe('who a message is from (the server-stamped `from`)', () => {
+  const msg = (body: string, from?: MessageSource, offsetMs = 0): TranscriptItem => ({ kind: 'user_message', seq: next(), ts: ts(offsetMs), text: body, ...(from ? { from } : {}) });
+  const one = (item: TranscriptItem) => buildTimeline(mergeItems(fresh(), [item]))[0];
+
+  it("the user's message stays the user's, whatever the text starts with", () => {
+    fresh();
+    expect(one(msg('[console] not really the console', { origin: 'user' }))).toMatchObject({ type: 'user', text: '[console] not really the console' });
+    expect(one(msg('[result from a]\nx', { origin: 'user' }))).toMatchObject({ type: 'user' });
+    expect(one(msg('[message from lead] hi', { origin: 'user' }))).toMatchObject({ type: 'user' });
+  });
+
+  it("a parent's plain task is a note from the parent", () => {
+    fresh();
+    expect(one(msg('Build the login page.', { origin: 'parent', agentId: 'p', name: 'lead' }))).toEqual({ type: 'note', key: expect.any(String), from: 'lead', role: 'parent', body: 'Build the login page.', ts: ts() });
+    expect(one(msg('Go on.', { origin: 'parent' }))).toMatchObject({ type: 'note', from: 'another agent', role: 'parent', body: 'Go on.' });
+  });
+
+  it("another agent's message: the prefix body when there is one, else the whole text", () => {
+    fresh();
+    expect(one(msg('[message from tester] tests pass', { origin: 'agent', agentId: 't', name: 'tester' }))).toMatchObject({ type: 'note', from: 'tester', role: 'agent', body: 'tests pass' });
+    expect(one(msg('tests pass', { origin: 'agent', agentId: 't', name: 'tester' }))).toMatchObject({ type: 'note', from: 'tester', role: 'agent', body: 'tests pass' });
+    expect(one(msg('[request from scout] (question) Which? - two', { origin: 'agent', name: 'scout' }))).toMatchObject({ type: 'note', from: 'scout', body: 'Request (question) Which? - two' });
+  });
+
+  it("the console: a worker's result is a result entry, anything else a console note", () => {
+    fresh();
+    expect(one(msg('[result from scout]\nall done', { origin: 'console', agentId: 's', name: 'scout' }))).toMatchObject({ type: 'result', from: 'scout', failed: false, body: 'all done' });
+    expect(one(msg('[console] Your request "x" was ACCEPTED.', { origin: 'console' }))).toMatchObject({ type: 'note', from: null, role: 'console', body: 'Your request "x" was ACCEPTED.' });
+    expect(one(msg('Keep going with the tests.', { origin: 'console' }))).toMatchObject({ type: 'note', from: null, role: 'console', body: 'Keep going with the tests.' });
+  });
+
+  it('without `from` (items stored earlier) the prefix decides, as before', () => {
+    fresh();
+    expect(one(msg('hello'))).toMatchObject({ type: 'user', text: 'hello' });
+    expect(one(msg('[message from c] hi'))).toMatchObject({ type: 'note', from: 'c', role: 'agent', body: 'hi' });
+    expect(one(msg('[console] note'))).toMatchObject({ type: 'note', from: null, role: 'console', body: 'note' });
+    expect(one(msg('[result from a]\nx'))).toMatchObject({ type: 'result', from: 'a' });
+  });
+
+  it("an echo removes a pending message only when it is the user's", () => {
+    let s = addPending(fresh(), pendingMsg('Build it'));
+    s = mergeItems(s, [msg('Build it', { origin: 'parent', name: 'lead' }, 100)]);
+    expect(s.pending).toHaveLength(1);
+    s = mergeItems(s, [msg('Build it', { origin: 'console' }, 200)]);
+    expect(s.pending).toHaveLength(1);
+    s = mergeItems(s, [msg('Build it', { origin: 'user' }, 300)]);
+    expect(s.pending).toHaveLength(0);
+    s = addPending(s, pendingMsg('again', 400));
+    s = mergeItems(s, [msg('again', undefined, 500)]);
+    expect(s.pending).toHaveLength(0);
+  });
+});
+
+describe('deliveries in the chat', () => {
+  const info = (outcome = 'Did it.', nextSteps?: string[]): FinishedInfo => ({
+    at: ts(),
+    durationMs: 240_000,
+    tokens: 847_000,
+    report: { outcome, workedWith: [], decisions: [], source: 'agent', ...(nextSteps ? { next: nextSteps } : {}) },
+  });
+  const delivery = (i: FinishedInfo = info(), continues?: { round: number; of: number; step: string }): TranscriptItem => ({ kind: 'delivery', seq: next(), ts: ts(), info: i, ...(continues ? { continues } : {}) });
+
+  it('a delivery closes the agent group, and a later tool call starts a new one', () => {
+    const d = info('Shipped.', ['Add tests']);
+    const s = mergeItems(fresh(), [text('m1', 0, 'working on it'), call('t1'), delivery(d), call('t2'), result('t2')]);
+    const tl = buildTimeline(s);
+    expect(tl.map((e) => e.type)).toEqual(['agent', 'delivery', 'agent']);
+    expect(tl[1]).toMatchObject({ type: 'delivery', info: d, continues: null });
+    expect(tl[2]).toMatchObject({ type: 'agent', blocks: [{ type: 'tool', call: { toolUseId: 't2' } }] });
+  });
+
+  it('carries `continues` when the console sent the agent on', () => {
+    const s = mergeItems(fresh(), [delivery(info(), { round: 1, of: 3, step: 'Add tests' })]);
+    expect(buildTimeline(s)[0]).toMatchObject({ type: 'delivery', continues: { round: 1, of: 3, step: 'Add tests' } });
+  });
+
+  it('the incremental build gives the same entries as a fresh one', () => {
+    const memo = createTimelineMemo();
+    let s = mergeItems(fresh(), [text('m1', 0, 'a')]);
+    buildTimeline(s, memo);
+    s = mergeItems(s, [delivery(), call('t9')]);
+    expect(buildTimeline(s, memo)).toEqual(buildTimeline(s));
+  });
+
+  it('isOpenDelivery: only the last delivery, with nothing from the user after it', () => {
+    let s = mergeItems(fresh(), [user('do it', 0, next()), delivery(), text('m1', 0, 'more'), delivery()]);
+    let tl = buildTimeline(s);
+    expect(tl.map((e) => e.type)).toEqual(['user', 'delivery', 'agent', 'delivery']);
+    expect(isOpenDelivery(tl, 1)).toBe(false);
+    expect(isOpenDelivery(tl, 3)).toBe(true);
+    expect(isOpenDelivery(tl, 0)).toBe(false);
+    expect(isOpenDelivery(tl, 9)).toBe(false);
+
+    // the agent's own words or a note after it keep it open; the user's message (sent or still pending) closes it
+    s = mergeItems(s, [text('m2', 0, 'p.s.'), { kind: 'user_message', seq: next(), ts: ts(), text: 'hi', from: { origin: 'agent', name: 'b' } }]);
+    tl = buildTimeline(s);
+    expect(isOpenDelivery(tl, 3)).toBe(true);
+    tl = buildTimeline(addPending(s, pendingMsg('next please')));
+    expect(isOpenDelivery(tl, 3)).toBe(false);
+    s = mergeItems(s, [user('thanks', 0, next())]);
+    expect(isOpenDelivery(buildTimeline(s), 3)).toBe(false);
   });
 });

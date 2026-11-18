@@ -11,8 +11,8 @@ import { supportsFastMode, type AgentMode, type EffortLevel, type PermissionMode
  * - `--append-system-prompt <prompt>` EXISTS: carries the role prompt.
  * - `--settings <file-or-json>` EXISTS (a single value): carries the per-agent settings file, which holds the
  *   read-guard hook (lean) and `"fastMode": true` (Opus models that support it).
- *   The same file holds the finish-stop hook (any mode): a PostToolUse hook on `mcp__console__finish` that returns
- *   `continue: false` after an accepted finish, so the CLI ends the turn (`result` with `terminal_reason: "hook_stopped"`,
+ *   The same file holds the deliver-stop hook (any mode): a PostToolUse hook on `mcp__console__deliver` that returns
+ *   `continue: false` after an accepted deliver, so the CLI ends the turn (`result` with `terminal_reason: "hook_stopped"`,
  *   empty `result` text) instead of making one more API call for a closing line.
  * - `--fallback-model <model>` EXISTS: comma-separated list tried in order when the model is overloaded or
  *   unavailable; the primary is retried at the start of each user turn. We pass one id.
@@ -200,18 +200,18 @@ export function buildHookSettings(hookScriptPath: string): { hooks: { PreToolUse
   };
 }
 
-/** The full MCP name of the console's finish tool, which the finish-stop hook matches. */
-export const FINISH_TOOL_NAME = 'mcp__console__finish';
+/** The full MCP name of the console's deliver tool, which the deliver-stop hook matches. */
+export const DELIVER_TOOL_NAME = 'mcp__console__deliver';
 
 /**
- * The PostToolUse hook that ends the agent's turn right after an accepted `finish` (hooks/finish-stop-hook.mjs returns
+ * The PostToolUse hook that ends the agent's turn right after an accepted `deliver` (hooks/deliver-stop-hook.mjs returns
  * `continue: false`), so the CLI does not make one more API call, re-reading the whole context, just for a closing line.
  */
-export function buildFinishStopHookSettings(hookScriptPath: string): { hooks: { PostToolUse: unknown[] } } {
+export function buildDeliverStopHookSettings(hookScriptPath: string): { hooks: { PostToolUse: unknown[] } } {
   const script = hookScriptPath.split('\\').join('/');
   return {
     hooks: {
-      PostToolUse: [{ matcher: FINISH_TOOL_NAME, hooks: [{ type: 'command', command: `node "${script}"` }] }],
+      PostToolUse: [{ matcher: DELIVER_TOOL_NAME, hooks: [{ type: 'command', command: `node "${script}"` }] }],
     },
   };
 }
@@ -222,8 +222,8 @@ export interface AgentSettingsInput {
   fastMode: boolean;
   /** Read-guard hook script; used in lean mode. */
   readGuardHook: string;
-  /** finish-stop hook script (any mode; top-level agents only). Null or omitted: no hook. */
-  finishStopHook?: string | null;
+  /** deliver-stop hook script (any mode; top-level agents only). Null or omitted: no hook. */
+  deliverStopHook?: string | null;
   /** owns-guard hook script: adds the PreToolUse Write/Edit hook. Null or omitted: none (the agent is not a spawned worker with `owns`). */
   ownsGuardHook?: string | null;
   /**
@@ -264,7 +264,7 @@ export function buildAgentSettings(input: AgentSettingsInput): Record<string, un
   const settings: Record<string, unknown> = {};
   const hooks: Record<string, unknown[]> = {};
   if (input.mode !== 'off') Object.assign(hooks, buildHookSettings(input.readGuardHook).hooks);
-  if (input.finishStopHook) Object.assign(hooks, buildFinishStopHookSettings(input.finishStopHook).hooks);
+  if (input.deliverStopHook) Object.assign(hooks, buildDeliverStopHookSettings(input.deliverStopHook).hooks);
   // PreToolUse already holds the read guard in lean mode: append, never replace.
   if (input.ownsGuardHook) hooks.PreToolUse = [...(hooks.PreToolUse ?? []), buildOwnsGuardHookEntry(input.ownsGuardHook)];
   // Matching hooks run in parallel on the original input, so the order of these entries does not change what each one sees.

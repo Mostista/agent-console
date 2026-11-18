@@ -5,7 +5,7 @@ import { formatClock, formatDuration, shortModel, toolArgSummary, toolDisplayNam
 import { openPathWithToast } from '../../lib/openPath';
 import { findPathsInText, pathToFileUrl } from '../../lib/paths';
 import { splitAfterSeparators } from '../../lib/pathBreaks';
-import { reportMeta } from '../../lib/shelfLogic';
+import { deliveryMeta, reportMeta } from '../../lib/shelfLogic';
 import {
   NOTE_CLAMP_LINES,
   agentText,
@@ -18,7 +18,9 @@ import {
   toolStatus,
   type AgentEntry,
   type Block,
+  type DeliveryContinues,
   type ImageSource,
+  type NoteRole,
   type PendingUser,
 } from '../../lib/transcript';
 import { Icon } from '../Icon';
@@ -204,8 +206,11 @@ function ClampedBody({ body, markdown = false }: { body: string; markdown?: bool
   );
 }
 
-/** A message from another agent, or the console's note about an answered request. Quiet on purpose: it is not the user and not this agent. */
-export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from: string | null; body: string; ts: string | null }) {
+/**
+ * A message from the agent's parent or another agent, or a console note (such as the answer to a request). Quiet on purpose: it is
+ * not the user and not this agent. A parent's message carries a small "lead" tag after the name.
+ */
+export const ConsoleNote = memo(function ConsoleNote({ from, role, body, ts }: { from: string | null; role: NoteRole; body: string; ts: string | null }) {
   const sender = useStore((s) => (from === null ? undefined : Object.values(s.agents).find((a) => a.config.name === from)));
   return (
     <div className="msg note">
@@ -226,6 +231,11 @@ export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from:
                 <span>message from</span>
                 {sender && <Sprite sprite={sender.config.sprite} size={16} />}
                 <b title={from}>{from}</b>
+                {role === 'parent' && (
+                  <span className="note-tag" title="The orchestrator this agent works for">
+                    lead
+                  </span>
+                )}
               </>
             )}
             <Clock ts={ts} />
@@ -282,7 +292,44 @@ export const FinishedCard = memo(function FinishedCard({ agent }: { agent: Agent
             <b>Finished</b>
             <span className="mono">{reportMeta(agent.finished)}</span>
           </div>
-          <ReportBody agent={agent} />
+          <ReportBody agent={agent} report={agent.finished.report} />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/**
+ * An accepted `deliver`: "Delivered", the round's time, duration and tokens, then its report. Under it: that the agent went on by
+ * itself with its first next step, or (on the open delivery of a resting agent, see isOpenDelivery) each next step as a button that
+ * sends it as the user's message.
+ */
+export const DeliveryCard = memo(function DeliveryCard({ agent, info, continues, open }: { agent: AgentSummary; info: FinishedInfo; continues: DeliveryContinues | null; open: boolean }) {
+  const send = useStore((s) => s.sendMessage);
+  const [sending, setSending] = useState(false);
+  const next = info.report.next ?? [];
+  const id = agent.config.id;
+  const pick = (step: string) => {
+    setSending(true);
+    void send(id, step).finally(() => setSending(false));
+  };
+  return (
+    <div className="msg note result">
+      <Sprite sprite={agent.config.sprite} size={32} idle />
+      <div className="msg-body">
+        <div className="note-card">
+          <div className="note-head">
+            <b>Delivered</b>
+            <span className="mono">{deliveryMeta(info)}</span>
+          </div>
+          <ReportBody agent={agent} report={info.report} {...(open && !continues ? { pickNext: { onPick: pick, disabled: sending } } : {})} />
+          {continues ? (
+            <p className="dl-line">
+              Went on by itself with the first step (round {continues.round} of {continues.of}).
+            </p>
+          ) : open && next.length === 0 ? (
+            <p className="dl-line">It found nothing more worth doing.</p>
+          ) : null}
         </div>
       </div>
     </div>

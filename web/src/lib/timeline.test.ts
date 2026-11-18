@@ -58,6 +58,11 @@ describe('filters', () => {
     expect(applyFilter(all, 'errors').map((e) => e.id)).toEqual(['9']);
   });
 
+  it('a delivery is a lifecycle event, like a finish', () => {
+    expect(filterOf('delivered')).toBe('lifecycle');
+    expect(applyFilter([ev('d', '2026-10-31T10:09:00Z', 'delivered')], 'lifecycle').map((e) => e.id)).toEqual(['d']);
+  });
+
   it('an unknown kind only shows under All', () => {
     expect(filterOf('brand_new')).toBeNull();
     const odd = [{ ...all[0]!, kind: 'brand_new' as never }];

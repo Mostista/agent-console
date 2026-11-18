@@ -19,7 +19,7 @@ afterEach(async () => {
 
 /**
  * An orchestrator, two workers under it (members the user made: its workers in every respect), a free top-level worker and a
- * reviewer, on the fake CLI. The console's own tools (message, handoff_note, finish, the own board) belong to the top-level agents.
+ * reviewer, on the fake CLI. The console's own tools (message, handoff_note, deliver, the own board) belong to the top-level agents.
  */
 function team(manual = false) {
   process.env.LOG_LEVEL = 'silent';

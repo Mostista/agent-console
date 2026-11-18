@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Fake `claude -p --input-format stream-json` for tests. Speaks the same event shapes as the real CLI
-// (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
+// (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "short" (150 ms turn: shorter than the tests' 500 ms stop grace), "bash"
 // (tool_use + tool_result), "bgbash" (the same with a Bash call that has run_in_background: true), "fail" (a turn that ends with is_error), "failall" (that turn and every later turn of the process fail),
 // "limit" / "limitweekly" (a turn the plan refuses: the real session-limit / weekly-limit result text, is_error), "longtool" (a Bash call
-// with a 30 min time-out that never returns), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "write <name> [<name>...]" (one Write call per name: the file is written in the working folder, the result says created or updated), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
+// with a 30 min time-out that never returns), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a deliver tool call with no closing text, as the deliver-stop hook does), "write <name> [<name>...]" (one Write call per name: the file is written in the working folder, the result says created or updated), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
 // The console's handoff ask ("[console] ... handoff_note ..." / "... handoff note ...") takes 300 ms, so a test can save a note before the turn ends.
 // A worker's task carries the user's request after the brief (service.ts REQUEST_HEADING): the special texts are matched on the brief alone.
 // Context: every turn reports about 1.2k + 100 per turn (cache_read grows with the turn count), so a threshold of 1000 is past from the first turn.
@@ -61,6 +61,7 @@ async function handle(full, content = full) {
   out({ type: 'system', subtype: 'init', session_id: sessionId, model, cwd: process.cwd(), tools: [] });
   out({ type: 'user', message: { role: 'user', content }, session_id: sessionId, parent_tool_use_id: null, uuid: uid(), isReplay: true });
   if (text === 'slow' || text === 'hookstop') await sleep(400);
+  if (text === 'short') await sleep(150);
   // The console's handoff ask: a short pause gives a test time to save a note with handoff_note (a console agent) before the turn ends.
   if (text.startsWith('[console]') && /handoff[ _]note/.test(text)) await sleep(300);
   let replyText = full;
@@ -88,10 +89,10 @@ async function handle(full, content = full) {
   const usage = (extra = 0) => ({ input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: ctxBase + extra, output_tokens: 1 });
 
   if (text === 'hookstop') {
-    // A turn the finish-stop hook ended: the finish tool call and its result, then a result with no closing text (terminal_reason hook_stopped), like the real CLI.
+    // A turn the deliver-stop hook ended: the deliver tool call and its result, then a result with no closing text (terminal_reason hook_stopped), like the real CLI.
     const toolId = `toolu_${uid()}`;
-    out({ type: 'assistant', message: { id: mid, model, role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'mcp__console__finish', input: { outcome: 'done' } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
-    out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: [{ type: 'text', text: 'ok: you are finished. Reply with one short closing line.' }] }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    out({ type: 'assistant', message: { id: mid, model, role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'mcp__console__deliver', input: { outcome: 'done' } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: [{ type: 'text', text: 'ok: delivered. Reply with one short closing line.' }] }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
     tokens += 1104 + ctxBase;
     cost += 0.01;
     out({

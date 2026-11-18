@@ -14,6 +14,7 @@ import {
   cleanWorkerName,
   ownsConflict,
   ownsOverlap,
+  normalizeOwns,
   parseSpawnFields,
   formatFailureMessage,
   formatResultMessage,
@@ -151,11 +152,30 @@ describe('result messages', () => {
 
 describe('C10: owns', () => {
   it('is required by spawn; an empty list is a real list (the worker writes no files)', () => {
-    expect(parseSpawnFields({})).toEqual({ ok: false, error: 'error: owns is required: the files the worker writes ([] when it writes none)' });
-    expect(parseSpawnFields({ owns: null })).toMatchObject({ ok: false });
-    expect(parseSpawnFields({ owns: [] })).toEqual({ ok: true, fields: { brief: { owns: [] }, items: [] } });
-    expect(parseSpawnFields({ owns: ['src/a.ts', ' '] })).toEqual({ ok: true, fields: { brief: { owns: ['src/a.ts'] }, items: [] } });
-    expect(parseSpawnFields({ owns: ['../x'] })).toMatchObject({ ok: false, error: expect.stringContaining('relative paths') });
+    expect(parseSpawnFields({}, 'C:\\w')).toEqual({ ok: false, error: 'error: owns is required: the files the worker writes ([] when it writes none)' });
+    expect(parseSpawnFields({ owns: null }, 'C:\\w')).toMatchObject({ ok: false });
+    expect(parseSpawnFields({ owns: [] }, 'C:\\w')).toEqual({ ok: true, fields: { brief: { owns: [] }, items: [] } });
+    expect(parseSpawnFields({ owns: ['src/a.ts', ' '] }, 'C:\\w')).toEqual({ ok: true, fields: { brief: { owns: ['src/a.ts'] }, items: [] } });
+    expect(parseSpawnFields({ owns: ['../x'] }, 'C:\\w')).toEqual({ ok: false, error: 'error: owns must be paths inside the work folder (../x)' });
+    expect(parseSpawnFields({ owns: ['C:/w/src/a.ts'] }, 'C:\\w', 'win32')).toEqual({ ok: true, fields: { brief: { owns: ['src/a.ts'] }, items: [] } });
+  });
+
+  it('normalizeOwns: absolute paths inside the work folder become relative; outside, `..` and the folder itself are refused', () => {
+    const win = (owns: string[]) => normalizeOwns(owns, 'C:\\w', 'win32');
+    const err = (p: string) => ({ ok: false, error: `error: owns must be paths inside the work folder (${p})` });
+    expect(win(['a/b.js', 'tests/', 'src\\x.ts'])).toEqual({ ok: true, owns: ['a/b.js', 'tests/', 'src\\x.ts'] }); // relative: kept as given
+    for (const p of ['C:/w/a/b.js', 'C:\\w\\a\\b.js', '/c/w/a/b.js', 'c:\\W\\a\\b.js', '\\c\\w\\a\\b.js']) expect(win([p])).toEqual({ ok: true, owns: ['a/b.js'] });
+    expect(win(['C:/w/web/'])).toEqual({ ok: true, owns: ['web/'] }); // a folder stays a folder
+    for (const p of ['C:/x/a.js', 'D:\\w\\a.js', '/d/w/a.js', '/etc/passwd', 'C:/wx/a.js']) expect(win([p])).toEqual(err(p));
+    for (const p of ['../x', 'a/../../x', 'C:/w/a/../b.js', 'a\\..\\b']) expect(win([p])).toEqual(err(p));
+    for (const p of ['C:/w', 'C:\\w\\', '/c/w']) expect(win([p])).toEqual(err(p));
+    // duplicates by the owns guard's comparison: the first spelling is kept
+    expect(win(['a/b.js', 'C:/w/A/B.js', './a/b.js', 'tests/', 'tests'])).toEqual({ ok: true, owns: ['a/b.js', 'tests/'] });
+    // posix
+    expect(normalizeOwns(['/w/a.js', 'b/c.js', '/w/d/'], '/w', 'linux')).toEqual({ ok: true, owns: ['a.js', 'b/c.js', 'd/'] });
+    expect(normalizeOwns(['/x/a.js'], '/w', 'linux')).toEqual(err('/x/a.js'));
+    expect(normalizeOwns(['C:\\w\\a.js'], '/w', 'linux')).toEqual(err('C:\\w\\a.js'));
+    expect(normalizeOwns(['/w'], '/w', 'linux')).toEqual(err('/w'));
   });
 
   it('two entries overlap when they are the same path or one is a folder the other is in (case, slashes and ./ ignored)', () => {
@@ -196,7 +216,7 @@ describe('the protocol note', () => {
     'Console tools: `board` holds your work items: add them as you find work, mark each `doing`/`done` as you go (never one update at the end), `blocked` with a one-line why.',
     'To ask the user, call `request` (kind question, one decision), never plain chat; options only for real choices.',
     'It never blocks: the reply arrives as "[console]".',
-    'Call `finish` when the request is fully done, every worker has reported, and no question is open.',
+    'Call `deliver` when what was asked is done, every worker has reported, and no question is open; you stay on after it.',
   ];
 
   it('is exactly the final wording, one line', () => {

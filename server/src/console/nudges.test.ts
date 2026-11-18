@@ -5,6 +5,7 @@ import {
   NudgeLog,
   STALE_REQUEST_MS,
   unfinishedCheck,
+  DELIVER_NUDGE,
   IDLE_TEAM_TEXT,
   formatClock,
   idleTeamNudge,
@@ -123,9 +124,9 @@ describe('refusals say when they lift', () => {
 describe('idleTeamNudge', () => {
   const entry = (name: string, state: 'working' | 'reported' | 'retired' | 'failed') => ({ name, state, reports: 1, tokens: 1000, seconds: state === 'working' ? 5 : null });
 
-  it('asks the parent to check the result and finish, or give a worker more work, when no worker is working and nothing is open', () => {
+  it('asks the parent to check the result and deliver, or give a worker more work, when no worker is working and nothing is open', () => {
     expect(idleTeamNudge('boss', [entry('a', 'reported'), entry('b', 'retired'), entry('c', 'failed')], 0)).toEqual({ key: 'idleteam|boss', to: 'boss', text: IDLE_TEAM_TEXT });
-    expect(IDLE_TEAM_TEXT).toBe('[console] all workers have reported and nothing is open: check the result and finish, or give a worker more work with message.');
+    expect(IDLE_TEAM_TEXT).toBe('[console] all workers have reported and nothing is open: check the result and deliver, or give a worker more work with message.');
   });
 
   it('stays quiet with no workers, a worker still working, or an open board item', () => {
@@ -135,6 +136,12 @@ describe('idleTeamNudge', () => {
     expect(idleTeamNudge('boss', [{ name: 'designer', state: 'idle', reports: 0, tokens: 0, seconds: null }, entry('a', 'reported')], 0)).not.toBeNull();
     expect(idleTeamNudge('boss', [entry('a', 'reported'), entry('b', 'working')], 0)).toBeNull();
     expect(idleTeamNudge('boss', [entry('a', 'reported')], 1)).toBeNull();
+  });
+});
+
+describe('DELIVER_NUDGE', () => {
+  it('is exactly the final wording', () => {
+    expect(DELIVER_NUDGE).toBe('[console] your turn ended with work not delivered: call deliver when it is done and checked, otherwise say in one line what you are waiting for');
   });
 });
 

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentSummary } from '@console/shared';
 import { isBusy } from '../../lib/agentView';
-import { buildTimeline, createTimelineMemo } from '../../lib/transcript';
+import { buildTimeline, createTimelineMemo, isOpenDelivery } from '../../lib/transcript';
 import { useStore } from '../../state/store';
 import { Icon } from '../Icon';
 import { ChatContext, type ChatCtx } from './ChatContext';
 import { isFinished } from '../../lib/shelfLogic';
-import { AgentMessage, ConsoleNote, Divider, FinishedCard, ResultCard, UserMessage } from './ChatItems';
+import { AgentMessage, ConsoleNote, DeliveryCard, Divider, FinishedCard, ResultCard, UserMessage } from './ChatItems';
 import { Lightbox } from './Images';
 
 /** Distance from the bottom (px) within which the view keeps following new content. */
@@ -122,12 +122,14 @@ export function Transcript({ agent }: { agent: AgentSummary }) {
     body = (
       <>
         {t.hasMore && <div className="t-more">{t.loadingMore ? 'Loading earlier messages…' : 'Scroll up for earlier messages'}</div>}
-        {entries.map((e) => {
+        {entries.map((e, i) => {
           switch (e.type) {
             case 'user':
               return <UserMessage key={e.key} agentId={id} text={e.text} ts={e.ts} pending={e.pending} images={e.images} />;
             case 'note':
-              return <ConsoleNote key={e.key} from={e.from} body={e.body} ts={e.ts} />;
+              return <ConsoleNote key={e.key} from={e.from} role={e.role} body={e.body} ts={e.ts} />;
+            case 'delivery':
+              return <DeliveryCard key={e.key} agent={agent} info={e.info} continues={e.continues} open={!busy && !agent.finished && isOpenDelivery(entries, i)} />;
             case 'result':
               return <ResultCard key={e.key} agentId={id} from={e.from} failed={e.failed} body={e.body} ts={e.ts} />;
             case 'divider':

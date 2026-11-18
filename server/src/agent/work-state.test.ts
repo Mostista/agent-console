@@ -20,6 +20,7 @@ const base: WorkInput = {
   askedParent: false,
   stoppedByUser: false,
   talked: false,
+  delivered: false,
 };
 
 const cases: Array<[string, Partial<WorkInput>, WorkState, TeamEntry['state']]> = [
@@ -54,6 +55,13 @@ const cases: Array<[string, Partial<WorkInput>, WorkState, TeamEntry['state']]> 
   ['stopped by the user, with messages held for it', { state: 'stopped', talked: true, stoppedByUser: true, waiting: 2 }, 'stopped', 'idle'],
   ['a worker stopped by the user while owing', { worker: true, state: 'stopped', talked: true, stoppedByUser: true, reports: 1, owes: true }, 'stopped', 'failed'],
   ['error', { state: 'error', talked: true, paused: true }, 'error', 'failed'],
+  ['delivered, between turns: waits for the user', { state: 'waiting', talked: true, delivered: true }, 'delivered', 'idle'],
+  ['delivered, its process stopped since', { state: 'stopped', talked: true, delivered: true }, 'delivered', 'idle'],
+  ['delivered, then a message is waiting for it', { state: 'waiting', talked: true, delivered: true, waiting: 1 }, 'queued', 'idle'],
+  ['delivered, working on the next round', { state: 'working', talked: true, delivered: true }, 'working', 'idle'],
+  ['delivered, then paused', { state: 'waiting', talked: true, delivered: true, paused: true }, 'paused', 'idle'],
+  ['delivered, then stopped by the user', { state: 'stopped', talked: true, delivered: true, stoppedByUser: true }, 'stopped', 'idle'],
+  ['a worker never shows delivered', { worker: true, state: 'waiting', talked: true, delivered: true }, 'ready', 'idle'],
   ['finished wins over everything', { finished: true, state: 'error', paused: true, interrupted: 'pause' }, 'finished', 'retired'],
 ];
 
@@ -70,6 +78,10 @@ describe('workState', () => {
         expect(workState({ ...base, talked: true, state, ...patch })).not.toBe('working');
       }
     }
+  });
+
+  it('a member that owes a result and somehow shows delivered is answered like ready', () => {
+    expect(teamState('delivered', { owes: true, reports: 0, interrupted: null })).toBe(teamState('ready', { owes: true, reports: 0, interrupted: null }));
   });
 
   it('the states of a member that owes a result', () => {

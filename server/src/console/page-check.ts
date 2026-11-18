@@ -4,7 +4,7 @@ import type { PageCheck } from '@console/shared';
 import { oneLine } from '../text.js';
 
 /**
- * The console opens a changed page itself at `finish` (docs/ARCHITECTURE.md, guarantee 13): it runs the agents' own check helper
+ * The console opens a changed page itself at `deliver` (docs/ARCHITECTURE.md, guarantee 13): it runs the agents' own check helper
  * (server/hooks/console-check.mjs) on the file and reads the one JSON line it prints.
  */
 

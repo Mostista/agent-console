@@ -9,7 +9,7 @@ import { config } from '../config.js';
 
 /** hooks/long-bash-hook.mjs: a Bash command too long for Git Bash's -c argument is moved into a file. */
 
-const HOOK = path.join(path.dirname(config.finishStopHook), 'long-bash-hook.mjs');
+const HOOK = path.join(path.dirname(config.deliverStopHook), 'long-bash-hook.mjs');
 
 type HookOutput = { hookSpecificOutput: { hookEventName: string; updatedInput: Record<string, unknown> } };
 interface HookModule {

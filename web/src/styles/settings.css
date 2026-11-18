@@ -395,7 +395,8 @@ label.gs-label,
   height: 13px;
 }
 .tl-ev.k-milestone .tl-g,
-.tl-ev.k-finished .tl-g {
+.tl-ev.k-finished .tl-g,
+.tl-ev.k-delivered .tl-g {
   color: var(--success);
 }
 .tl-ev.k-request .tl-g {

@@ -5,6 +5,8 @@
 import { RESULT_PREFIX, parseConsoleText } from '@console/shared';
 import type {
   AssistantTextItem,
+  FinishedInfo,
+  MessageSource,
   ThinkingItem,
   ToolCallItem,
   ToolResultItem,
@@ -160,6 +162,8 @@ export function mergeItems(state: TranscriptState, incoming: readonly Transcript
     for (const item of fresh) {
       if (item.parentToolUseId) continue;
       if (item.kind === 'user_message') {
+        // Only the user's own message echoes an optimistic one; a parent's or the console's never does, whatever its text.
+        if (item.from !== undefined && item.from.origin !== 'user') continue;
         const at = Date.parse(item.ts);
         const idx = pending.findIndex((p) => sameText(p.text, item.text) && (Number.isNaN(at) || at >= p.sentAt - SKEW_MS));
         if (idx >= 0) pending = pending.filter((_, i) => i !== idx);
@@ -232,11 +236,25 @@ export type Block =
 
 export type AgentEntry = { type: 'agent'; key: string; ts: string | null; blocks: Block[] };
 
+/** What a note is: a message from the agent's parent, from another agent, or from the console itself. */
+export type NoteRole = 'parent' | 'agent' | 'console';
+
+export interface DeliveryContinues {
+  round: number;
+  of: number;
+  step: string;
+}
+
 export type TimelineEntry =
   | { type: 'user'; key: string; text: string; ts: string | null; pending: PendingUser | null; images: readonly ImageSource[] }
   | AgentEntry
-  /** A message the console put into the stream: from another agent (`from` is its name) or a console note such as the answer to a request (`from` is null). */
-  | { type: 'note'; key: string; from: string | null; body: string; ts: string | null }
+  /**
+   * A message the agent received that is not the user's: from its parent (`role` 'parent', a task or a follow-up), from another agent
+   * (`role` 'agent'; `from` is the sender's name), or a console note such as the answer to a request (`role` 'console', `from` null).
+   */
+  | { type: 'note'; key: string; from: string | null; role: NoteRole; body: string; ts: string | null }
+  /** An accepted `deliver`: the report of the round. `continues`: the console sent the agent on with its own next step. */
+  | { type: 'delivery'; key: string; info: FinishedInfo; continues: DeliveryContinues | null }
   /** A worker's result, delivered to its parent as `[result from <name>]`. `failed`: its turn ended in an error and `body` is the short reason. */
   | { type: 'result'; key: string; from: string; failed: boolean; body: string; ts: string | null }
   | { type: 'divider'; key: string; label: string; tone: 'muted' | 'danger' };
@@ -297,7 +315,11 @@ function processItem(m: TimelineMemo, item: TranscriptItem): void {
   switch (item.kind) {
     case 'user_message':
       closeGroup(m);
-      m.entries.push(userEntry(key, item.text, item.ts, imagesOf(item)));
+      m.entries.push(userEntry(key, item.text, item.ts, imagesOf(item), item.from));
+      break;
+    case 'delivery':
+      closeGroup(m);
+      m.entries.push({ type: 'delivery', key, info: item.info, continues: item.continues ?? null });
       break;
     case 'assistant_text':
       if (item.text.trim() === '') break;
@@ -420,13 +442,49 @@ export function agentText(blocks: readonly Block[]): string {
     .join('\n\n');
 }
 
-/** A replayed user message is either something the user typed or text the console wrote (agent message, request answer). */
-function userEntry(key: string, text: string, ts: string, images: readonly ImageSource[]): TimelineEntry {
-  const res = parseResultMessage(text);
-  if (res) return { type: 'result', key, from: res.from, failed: res.failed, body: res.body, ts };
-  const parsed = parseConsoleText(text);
-  if (parsed === null) return { type: 'user', key, text, ts, pending: null, images };
-  return { type: 'note', key, from: parsed.kind === 'agent' ? parsed.from : null, body: parsed.body, ts };
+/**
+ * A message the agent received. `from` (stamped by the server) says who wrote it: the user, its parent, another agent or the console.
+ * Items stored before senders were recorded have no `from`: then the text's prefix decides (a message without one is the user's).
+ */
+export function userEntry(key: string, text: string, ts: string, images: readonly ImageSource[], from?: MessageSource): TimelineEntry {
+  if (from === undefined) {
+    const res = parseResultMessage(text);
+    if (res) return { type: 'result', key, from: res.from, failed: res.failed, body: res.body, ts };
+    const parsed = parseConsoleText(text);
+    if (parsed === null) return { type: 'user', key, text, ts, pending: null, images };
+    return parsed.kind === 'agent'
+      ? { type: 'note', key, from: parsed.from, role: 'agent', body: parsed.body, ts }
+      : { type: 'note', key, from: null, role: 'console', body: parsed.body, ts };
+  }
+  switch (from.origin) {
+    case 'user':
+      return { type: 'user', key, text, ts, pending: null, images };
+    case 'parent':
+    case 'agent': {
+      const parsed = parseConsoleText(text);
+      const body = parsed?.kind === 'agent' ? parsed.body : text;
+      return { type: 'note', key, from: from.name || 'another agent', role: from.origin, body, ts };
+    }
+    case 'console': {
+      const res = parseResultMessage(text);
+      if (res) return { type: 'result', key, from: res.from, failed: res.failed, body: res.body, ts };
+      const parsed = parseConsoleText(text);
+      return { type: 'note', key, from: null, role: 'console', body: parsed?.kind === 'console' ? parsed.body : text, ts };
+    }
+  }
+}
+
+/**
+ * Whether the delivery entry at `index` is the one whose next steps the user can pick: the last delivery in the chat, with no message
+ * from the user after it (a pending one counts too). Whether the agent is busy is the caller's to add.
+ */
+export function isOpenDelivery(entries: readonly TimelineEntry[], index: number): boolean {
+  if (entries[index]?.type !== 'delivery') return false;
+  for (let i = index + 1; i < entries.length; i++) {
+    const t = entries[i]!.type;
+    if (t === 'delivery' || t === 'user') return false;
+  }
+  return true;
 }
 
 function statusLabel(status: string, detail: string | undefined): string {

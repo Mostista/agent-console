@@ -1,7 +1,7 @@
 import '../styles/shelf.css';
 import { Fragment } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import type { AgentSummary, FinishedInfo } from '@console/shared';
+import type { AgentSummary, CompletionReport } from '@console/shared';
 import { menuActions } from '../lib/agentActions';
 import { closedAtFinishTitles } from '../lib/board';
 import { checkLine, checkNeedsUser, lineCounts } from '../lib/changes';
@@ -11,18 +11,30 @@ import { useStore } from '../state/store';
 import { Sprite } from './Sprite';
 
 /**
- * A finished agent's completion report: Outcome, Worked with, Decisions worth knowing, the files changed, the pages the console
- * opened itself, and what the console closed at finish.
- * Shown in the shelf's report popover and as the last card of the agent's chat. `onOpenAgent` runs before a "Worked with" chip
- * opens that agent's chat (the popover closes itself there).
+ * A report: Outcome, Worked with, Decisions worth knowing, the files changed, the pages the console opened itself, (for the finished
+ * agent's own report) what the console closed at delivery, and last what the agent would do next. With `pickNext` each next step is a
+ * button that sends it (the open delivery of a resting agent).
+ * Shown in the shelf's report popover, as the last card of a finished agent's chat and in each delivery card. `onOpenAgent` runs
+ * before a "Worked with" chip opens that agent's chat (the popover closes itself there).
  */
-export function ReportBody({ agent, onOpenAgent }: { agent: AgentSummary & { finished: FinishedInfo }; onOpenAgent?: () => void }) {
-  const report = agent.finished.report;
+export function ReportBody({
+  agent,
+  report,
+  onOpenAgent,
+  pickNext,
+}: {
+  agent: AgentSummary;
+  report: CompletionReport;
+  onOpenAgent?: () => void;
+  pickNext?: { onPick: (step: string) => void; disabled: boolean };
+}) {
   const workedWith = report.workedWith ?? [];
   const decisions = report.decisions ?? [];
+  const next = report.next ?? [];
   const files = report.files ?? [];
   const checks = report.checks ?? [];
-  const closedAtFinish = closedAtFinishTitles(agent.status.board);
+  // The board's "closed at delivery" items belong to the finish, not to a delivery's report.
+  const closedAtFinish = report === agent.finished?.report ? closedAtFinishTitles(agent.status.board) : [];
   const others = useStore(useShallow((s) => workedWith.map((w) => s.agents[w.agentId])));
 
   return (
@@ -100,7 +112,7 @@ export function ReportBody({ agent, onOpenAgent }: { agent: AgentSummary & { fin
 
       {checks.length > 0 && (
         <>
-          <h3 title="The console opened these pages itself when the agent called finish">Checked by the console</h3>
+          <h3 title="The console opened these pages itself when the agent delivered">Checked by the console</h3>
           <ul className="rp-checks">
             {checks.map((c) => {
               const need = checkNeedsUser(c);
@@ -137,12 +149,33 @@ export function ReportBody({ agent, onOpenAgent }: { agent: AgentSummary & { fin
 
       {closedAtFinish.length > 0 && (
         <>
-          <h3>Closed at finish</h3>
-          <ul className="rp-list" title="Closed by the console when the agent finished; the agent did not tick them">
+          <h3>Closed by the console</h3>
+          <ul className="rp-list" title="Closed by the console when the agent delivered; the agent did not tick them">
             {closedAtFinish.map((t, i) => (
               <li key={i}>{t}</li>
             ))}
           </ul>
+        </>
+      )}
+
+      {next.length > 0 && (
+        <>
+          <h3 title={pickNext ? 'What it would do next. Click one to send it as your message, or write your own.' : 'What it would do next'}>Next</h3>
+          {pickNext ? (
+            <div className="dl-next" role="group" aria-label="Send a next step">
+              {next.map((s, i) => (
+                <button key={i} type="button" className="btn" disabled={pickNext.disabled} title="Send this step to the agent as your message" onClick={() => pickNext.onPick(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <ul className="rp-list">
+              {next.map((s, i) => (
+                <li key={i}>{s}</li>
+              ))}
+            </ul>
+          )}
         </>
       )}
     </div>

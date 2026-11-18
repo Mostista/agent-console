@@ -99,7 +99,7 @@ describe('formatTeam', () => {
 });
 
 describe('the team tool (console service)', () => {
-  it('lists the parent workers: working with seconds, reported, then retired when the parent finishes', async () => {
+  it('lists the parent workers: working with seconds, reported, then retired when the parent delivers', async () => {
     const { rt, svc, boss } = setup();
     expect(svc.team(boss)).toBe('no workers');
     svc.spawn(boss, { owns: [], name: 'quick', task: 'hello' });
@@ -115,12 +115,12 @@ describe('the team tool (console service)', () => {
     const other = rt.manager.createAgent({ name: 'other', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     expect(svc.team(other)).toBe('no workers');
 
-    // a worker that finished its turn is retired by the parent's finish (the slow one must be gone first)
+    // a worker that finished its turn is retired by the parent's delivery (the slow one must be gone first)
     rt.manager.stop(byName(rt, 'slowpoke').config.id);
     await until(() => byName(rt, 'slowpoke').status.state === 'stopped');
-    // the reports (quick's, and slowpoke's failure notice) are read first: finish is refused while they wait unread
+    // the reports (quick's, and slowpoke's failure notice) are read first: deliver is refused while they wait unread
     await until(() => rt.manager.queuedFor(boss) === 0 && rt.manager.getAgent(boss).status.state === 'waiting');
-    expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
+    expect(await svc.deliver(boss, { outcome: 'Done', next: [] })).toMatch(/^ok: delivered/);
     await until(() => byName(rt, 'quick').finished != null);
     expect(svc.team(boss).split('\n')[0]).toMatch(/^quick: retired, 1 report, [\d.]+k tokens$/);
   });
@@ -257,7 +257,7 @@ describe('team actions: retire, revive, roster', () => {
     await settle(rt);
   });
 
-  it('the roster line follows the spawn reply, every result and a finish refusal while workers run', async () => {
+  it('the roster line follows the spawn reply, every result and a deliver refusal while workers run', async () => {
     const { rt, svc, boss } = setup();
     expect(svc.spawn(boss, { owns: [], name: 'slow', task: 'hang' })).toBe('Started slow. Its result will arrive as a message "[result from slow]".\nteam: slow working <1m');
     expect(svc.spawn(boss, { owns: [], name: 'quick', task: 'hello' })).toMatch(/\nteam: slow working <1m · quick working <1m$/);
@@ -267,10 +267,10 @@ describe('team actions: retire, revive, roster', () => {
     await until(() => resultTexts(rt, boss).length === 1);
     expect(resultTexts(rt, boss)[0]).toMatch(/\)\nteam: slow working <1m · quick reported, idle <1m Idle workers take more work by message\.$/);
     // running workers alone are a wait, with the roster too; with a question open as well, the refusal carries it
-    expect(await svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (slow). End your turn now: the result arrives as a message, then call finish.\nteam: slow working <1m · quick reported, idle <1m Idle workers take more work by message.');
+    expect(await svc.deliver(boss, { outcome: 'done', next: [] })).toBe('waiting: 1 worker still running (slow). End your turn now: the result arrives as a message, then call deliver.\nteam: slow working <1m · quick reported, idle <1m Idle workers take more work by message.');
     svc.request(boss, { title: 'Which colour?', kind: 'question' });
-    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(
-      /^error: you cannot finish yet: .*1 worker is still working \(slow\): end your turn and wait for its result\.\nteam: slow working <1m · quick reported, idle <1m Idle workers/,
+    expect(await svc.deliver(boss, { outcome: 'done', next: [] })).toMatch(
+      /^error: you cannot deliver yet: .*1 worker is still working \(slow\): end your turn and wait for its result\.\nteam: slow working <1m · quick reported, idle <1m Idle workers/,
     );
     await settle(rt, 'slow');
   });
@@ -279,8 +279,8 @@ describe('team actions: retire, revive, roster', () => {
     const { rt, svc, boss } = setup();
     expect(svc.team(boss)).toBe('no workers');
     expect(await svc.team(boss, { retire: ['x'] })).toBe('error: no worker named x');
-    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
-    await until(() => byName(rt, 'boss').finished != null);
+    expect(await svc.deliver(boss, { outcome: 'done', next: [] })).toMatch(/^ok: delivered/);
+    expect(byName(rt, 'boss').delivered).not.toBeNull();
   });
 });
 
@@ -310,6 +310,22 @@ describe('the idle-team nudge', () => {
     advance(10 * MIN);
     rt.manager.sendMessage(boss, 'anything new?', { origin: 'user' });
     await until(() => consoleLines(rt, boss).length === 2);
+    await settle(rt);
+  });
+
+  it('only while a delivery is owed: after the delivery, a turn with the whole team retired gets none', async () => {
+    const { rt, svc, boss, advance } = clocked();
+    svc.spawn(boss, { owns: [], name: 'a', task: 'hello' });
+    await until(() => consoleLines(rt, boss).length === 1);
+    await until(() => byName(rt, 'boss').status.state === 'waiting' && rt.manager.queuedFor(boss) === 0);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await svc.deliver(boss, { outcome: 'Done', next: [] })).toMatch(/^ok: delivered/);
+    await until(() => byName(rt, 'a').finished != null); // retired by the delivery
+    advance(11 * MIN);
+    rt.manager.sendMessage(boss, 'thanks', { origin: 'user' });
+    await until(() => rawUserTexts(rt, boss).includes('thanks') && byName(rt, 'boss').status.state === 'waiting');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(consoleLines(rt, boss)).toHaveLength(1);
     await settle(rt);
   });
 

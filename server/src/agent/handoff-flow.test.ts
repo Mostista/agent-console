@@ -150,7 +150,7 @@ describe('threshold handoff with the fake CLI', () => {
     expect(userTexts(rt, boss).filter((t) => t.startsWith('[result from adder]'))).toHaveLength(2);
   });
 
-  it('never for a paused agent or an agent that is finishing', async () => {
+  it('never for a paused agent, nor at the end of a delivery or while the agent rests after it', async () => {
     const rt = setup();
     // paused: the turn is stopped (interrupted, continued on resume), nothing is asked
     const p = rt.manager.createAgent({ name: 'p', model: 'claude-haiku-5-5', handoffThreshold: 1000 }).config.id;
@@ -161,15 +161,19 @@ describe('threshold handoff with the fake CLI', () => {
     await settle();
     expect(asks(rt, p)).toHaveLength(0);
     expect(genOf(rt, p)).toBe(1);
-    // finishing: `finish` was called during the turn, the agent goes to the shelf instead
+    // delivering: `deliver` was called during the turn; the agent stays on and rests, and a resting agent is asked for nothing
     const f = rt.manager.createAgent({ name: 'f', model: 'claude-haiku-5-5', handoffThreshold: 1000 }).config.id;
     rt.manager.sendMessage(f, 'slow', { origin: 'user' });
     await until(() => stateOf(rt, f) === 'working');
-    rt.manager.requestFinish(f, { outcome: 'done', decisions: [] });
-    await until(() => rt.manager.getAgent(f).finished != null);
+    rt.manager.requestDelivery(f, { outcome: 'done', decisions: [], next: [] });
+    await until(() => rt.manager.getAgent(f).delivered != null);
     await settle();
     expect(asks(rt, f)).toHaveLength(0);
     expect(genOf(rt, f)).toBe(1);
+    expect(rt.manager.getAgent(f).status.work).toBe('delivered');
+    // the next message starts a round: its turn end asks as usual
+    rt.manager.sendMessage(f, 'hello', { origin: 'user' });
+    await until(() => asks(rt, f).length === 1);
   });
 
   it('below the threshold nothing happens', async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { AgentSummary } from '@console/shared';
+import { statusLine } from '../lib/agentView';
 import { usePresent } from '../lib/usePresent';
 import { formatTokens, shortModel } from '../lib/format';
 import {
@@ -203,11 +204,10 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
             </div>
             {/* Status first in the DOM on purpose: the row is laid out right-to-left and wraps, so when it is too narrow the role, then the model, drop out whole. */}
             <div className="p-sub">
-              <span className="p-part p-status">
+              <span className="p-part p-status" title={p.title}>
                 <span className={`sdot ${waiting ? 'wait' : p.tone === 'work' ? 'work' : p.tone === 'error' ? 'err' : ''}`} />
                 <span className={p.waiting ? 'st-wait' : p.tone === 'error' ? 'st-err' : 'st'}>
-                  {p.label}
-                  {p.detail && ` · ${p.detail}`}
+                  {statusLine(p)}
                 </span>
               </span>
               <span className="p-part p-model">

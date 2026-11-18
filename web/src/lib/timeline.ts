@@ -20,6 +20,7 @@ const GROUP: Record<TimelineKind, Exclude<TimelineFilter, 'all'>> = {
   started: 'lifecycle',
   handoff: 'lifecycle',
   finished: 'lifecycle',
+  delivered: 'lifecycle',
   revived: 'lifecycle',
   spawned: 'lifecycle',
   error: 'errors',

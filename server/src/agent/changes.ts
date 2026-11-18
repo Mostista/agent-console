@@ -295,7 +295,7 @@ export function reportFiles(files: readonly ChangedFile[]): { files: ReportFile[
   };
 }
 
-/** The changed pages (.html / .htm) the console opens at finish: the newest MAX_PAGE_CHECKS, and how many more there are. */
+/** The changed pages (.html / .htm) the console opens at deliver: the newest MAX_PAGE_CHECKS, and how many more there are. */
 export function pagesToCheck(files: readonly ChangedFile[]): { pages: ChangedFile[]; notChecked: number } {
   const all = files.filter((f) => /\.html?$/i.test(f.label));
   return { pages: all.slice(0, MAX_PAGE_CHECKS), notChecked: Math.max(0, all.length - MAX_PAGE_CHECKS) };

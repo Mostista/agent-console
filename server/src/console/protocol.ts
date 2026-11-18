@@ -7,7 +7,7 @@ export const PROTOCOL_NOTE =
   'Console tools: `board` holds your work items: add them as you find work, mark each `doing`/`done` as you go (never one update at the end), `blocked` with a one-line why. ' +
   'To ask the user, call `request` (kind question, one decision), never plain chat; options only for real choices. ' +
   'It never blocks: the reply arrives as "[console]". ' +
-  'Call `finish` when the request is fully done, every worker has reported, and no question is open.';
+  'Call `deliver` when what was asked is done, every worker has reported, and no question is open; you stay on after it.';
 
 /** The role prompt followed by the protocol note (and who the agent reports to, when it has an orchestrator). */
 export function composePrompt(rolePrompt: string, reportsToName: string | null, note: string = PROTOCOL_NOTE): string {

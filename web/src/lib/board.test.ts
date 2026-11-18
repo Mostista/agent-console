@@ -29,7 +29,7 @@ describe('board view helpers', () => {
   it('the bar maths: done over the active total (dropped items take no segment), blocked counted apart, and the total grows with adds', () => {
     expect(boardBarItems(b).map((it) => it.state)).toEqual(['d', 'c', 'd', 'b', 'e']);
     expect(boardCounts(b)).toEqual({ done: 2, total: 5, blocked: 1, doing: 1, open: 3 });
-    expect(boardBarTitle(b)).toBe('2 of 5 done, 1 blocked, 1 closed at finish');
+    expect(boardBarTitle(b)).toBe('2 of 5 done, 1 blocked, 1 closed at delivery');
     const grown: Board = { ...b, items: [...b.items, { id: 'b7', title: 'More', status: 'todo' }], next: 8 };
     expect(boardCounts(grown)).toMatchObject({ done: 2, total: 6 });
     expect(boardBarTitle({ items: [{ id: 'b1', title: 'a', status: 'done' }], next: 2 })).toBe('1 of 1 done');
@@ -49,7 +49,7 @@ describe('board view helpers', () => {
   });
 
   it('labels each state for the pane, and the bar only shows with an active item', () => {
-    expect(boardItems(b).map(boardStateLabel)).toEqual(['done', 'in progress', 'closed at finish', 'blocked', 'dropped', 'pending']);
+    expect(boardItems(b).map(boardStateLabel)).toEqual(['done', 'in progress', 'closed at delivery', 'blocked', 'dropped', 'pending']);
     expect(hasBar(null)).toBe(false);
     expect(hasBar({ items: [], next: 1 })).toBe(false);
     expect(hasBar({ items: [{ id: 'b1', title: 'a', status: 'dropped' }], next: 2 })).toBe(false);

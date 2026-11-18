@@ -52,18 +52,18 @@ const textOf = (r: unknown): string => ((r as { content: Array<{ text: string }>
 describe('console-mcp tools', () => {
   it('a top-level orchestrator gets the seven agent tools (board first), plus approve only when asked', async () => {
     const orch = await connect('http://127.0.0.1:1', { orchestrator: true });
-    expect((await orch.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish']);
+    expect((await orch.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'spawn', 'team', 'handoff_note', 'deliver']);
     const withApprove = await connect('http://127.0.0.1:1', { orchestrator: true, includeApprove: true });
-    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'spawn', 'team', 'handoff_note', 'finish', 'approve']);
+    expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'spawn', 'team', 'handoff_note', 'deliver', 'approve']);
     expect(listedTools({ orchestrator: true })).toEqual(TOOLS);
   });
 
-  it('any other top-level agent gets board, request, message, handoff_note and finish; spawn and team answer that only an orchestrator can spawn', async () => {
+  it('any other top-level agent gets board, request, message, handoff_note and deliver; spawn and team answer that only an orchestrator can spawn', async () => {
     const c = await fakeConsole(() => ({ json: { text: 'ok' } }));
     closers.push(c.close);
     const plain = await connect(c.url);
-    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'handoff_note', 'finish']);
-    expect(listedTools({ includeApprove: true }).map((t) => t.name)).toEqual(['board', 'request', 'message', 'handoff_note', 'finish', 'approve']);
+    expect((await plain.listTools()).tools.map((t) => t.name)).toEqual(['board', 'request', 'message', 'handoff_note', 'deliver']);
+    expect(listedTools({ includeApprove: true }).map((t) => t.name)).toEqual(['board', 'request', 'message', 'handoff_note', 'deliver', 'approve']);
     for (const name of ['spawn', 'team']) {
       const res = await plain.callTool({ name, arguments: { name: 'a', task: 't' } });
       expect(res.isError).toBe(true);
@@ -81,7 +81,7 @@ describe('console-mcp tools', () => {
     const withApprove = await connect(c.url, { worker: true, includeApprove: true });
     expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['request', 'board', 'approve']);
     expect(listedTools({ worker: true, orchestrator: true }).map((t) => t.name)).toEqual(['request', 'board']);
-    for (const name of ['spawn', 'team', 'finish', 'milestones', 'message', 'handoff_note']) {
+    for (const name of ['spawn', 'team', 'deliver', 'milestones', 'message', 'handoff_note']) {
       const res = await plain.callTool({ name, arguments: { name: 'a', task: 't' } });
       expect(res.isError).toBe(true);
     }
@@ -171,7 +171,7 @@ describe('console-mcp tools', () => {
     const team = TOOLS.find((t) => t.name === 'team')!;
     expect(team.inputSchema).toEqual({ type: 'object', properties: { retire: { type: 'array', items: { type: 'string' } } } });
     expect(team.inputSchema).not.toHaveProperty('required');
-    expect(team.description).toBe('Your workers: state, tokens, time. retire: workers you no longer need now (finish retires the rest). Message a retired worker to revive it.');
+    expect(team.description).toBe('Your workers: state, tokens, time. retire: workers you no longer need now (deliver retires the rest). Message a retired worker to revive it.');
     expect(JSON.stringify(team).length).toBeLessThan(400);
     const c = await fakeConsole(() => ({ json: { text: 'scout: working, 0 reports, 1.2k tokens, 9s' } }));
     closers.push(c.close);
@@ -188,13 +188,21 @@ describe('console-mcp tools', () => {
       expect(t.description!.length).toBeLessThan(160);
       for (const p of Object.values((t.inputSchema.properties ?? {}) as Record<string, { properties?: unknown }>)) expect(p.properties).toBeUndefined();
     }
-    // Rough budget guard (about 4 characters per token): the seven agent tools stay under 600 tokens of JSON.
-    expect(JSON.stringify(TOOLS).length).toBeLessThan(2500);
-    // `finish` is the cheapest tool there is: it is in every agent's context on every request.
-    const finish = TOOLS.find((t) => t.name === 'finish')!;
+    // Rough budget guard (about 4 characters per token): the seven agent tools stay under 700 tokens of JSON (+110 for message's owns).
+    expect(JSON.stringify(TOOLS).length).toBeLessThan(2760);
+    // `message` carries `owns` only for a parent's own worker: one short hint.
+    const message = TOOLS.find((t) => t.name === 'message')!;
+    expect((message.inputSchema.properties as Record<string, unknown>).owns).toEqual({ type: 'array', items: { type: 'string' }, description: 'more files your worker may write from now on' });
+    expect(message.inputSchema.required).toEqual(['to', 'text']);
+    // `deliver` is in every top-level agent's context on every request: kept small (its `next` hint is what makes an orchestrator go on).
+    const deliver = TOOLS.find((t) => t.name === 'deliver')!;
+    expect(JSON.stringify(deliver).length).toBeLessThan(470);
+    const props = deliver.inputSchema.properties as Record<string, { description?: string }>;
     // The outcome's "1-2 short sentences" hint: without it a long outcome came back as unparseable JSON.
-    expect(JSON.stringify(finish).length).toBeLessThan(265);
-    expect((finish.inputSchema.properties as Record<string, { description?: string }>).outcome!.description).toBe('1-2 short sentences');
+    expect(props.outcome!.description).toBe('1-2 short sentences');
+    expect(props.next!.description).toBe('what you would do next, most valuable first; [] when nothing is worth doing');
+    expect(deliver.inputSchema.required).toEqual(['outcome', 'next']);
+    expect(deliver.description).toBe('Hand in the result of this round, checked the way the user will use it. You stay on.');
   });
 
   it('sends each call to its endpoint with the agent id and token, and returns the short reply', async () => {
@@ -209,12 +217,12 @@ describe('console-mcp tools', () => {
 
     await client.callTool({ name: 'handoff_note', arguments: { text: 'n' } });
     expect(c.seen[1]!.url).toBe('/api/console/handoff-note');
-    await client.callTool({ name: 'message', arguments: { to: 'x', text: 'hi' } });
-    expect(c.seen[2]).toMatchObject({ url: '/api/console/message', body: { to: 'x', text: 'hi' } });
+    await client.callTool({ name: 'message', arguments: { to: 'x', text: 'hi', owns: ['a.js'] } });
+    expect(c.seen[2]).toMatchObject({ url: '/api/console/message', body: { to: 'x', text: 'hi', owns: ['a.js'] } });
     await client.callTool({ name: 'request', arguments: { title: 't', kind: 'question' } });
     expect(c.seen[3]!.url).toBe('/api/console/request');
-    await client.callTool({ name: 'finish', arguments: { outcome: 'Did it', decisions: ['a'] } });
-    expect(c.seen[4]).toMatchObject({ method: 'POST', url: '/api/console/finish', body: { outcome: 'Did it', decisions: ['a'] } });
+    await client.callTool({ name: 'deliver', arguments: { outcome: 'Did it', decisions: ['a'], next: ['Review it'] } });
+    expect(c.seen[4]).toMatchObject({ method: 'POST', url: '/api/console/deliver', body: { outcome: 'Did it', decisions: ['a'], next: ['Review it'] } });
   });
 
   it('reports a rejected token or unknown tool as a short error', async () => {

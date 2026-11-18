@@ -27,7 +27,7 @@ export function formatContext(tokens: number): string {
 export interface HandoffCheck {
   contextTokens: number;
   handoffThreshold: number;
-  /** The agent is on the Completed shelf (or its `finish` is being carried out). */
+  /** The agent is on the Completed shelf, its accepted `deliver` completes at this turn end, or it rests after a delivery. */
   finished: boolean;
   paused: boolean;
   /** A config-change restart is in flight: the next turn end decides. */

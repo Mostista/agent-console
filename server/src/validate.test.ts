@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_NOTIFICATIONS } from '@console/shared';
+import { AUTO_ROUNDS_MAX, AUTO_ROUNDS_MIN, DEFAULT_AUTO_ROUNDS, DEFAULT_NOTIFICATIONS } from '@console/shared';
 import { parseMessagesQuery, parseNotifications, parseTimelineQuery, parseUpdateAgent, parseUpdateSettings } from './validate.js';
 
 const sprites = ['knight'];
@@ -58,6 +58,7 @@ describe('parseUpdateSettings', () => {
       weeklyCutoff: 0.9,
       workerModel: 'claude-haiku-5-5',
       workerEffort: 'low',
+      autoRounds: 2,
       notifications: good(),
     };
     expect(parseUpdateSettings(all)).toMatchObject({ ...all, notifications: DEFAULT_NOTIFICATIONS });
@@ -74,6 +75,13 @@ describe('parseUpdateSettings', () => {
     for (const workerModel of ['claude-nonsense-9', 'sonnet', 'haiku', 'auto', '', 5]) expect(() => parseUpdateSettings({ workerModel }), String(workerModel)).toThrow(/workerModel must be one of/);
     for (const workerEffort of ['low', 'medium', 'high', 'xhigh', 'max']) expect(parseUpdateSettings({ workerEffort })).toEqual({ workerEffort });
     for (const workerEffort of ['default', 'none', 3]) expect(() => parseUpdateSettings({ workerEffort })).toThrow(/workerEffort must be one of/);
+  });
+
+  it('autoRounds is an integer from AUTO_ROUNDS_MIN to AUTO_ROUNDS_MAX', () => {
+    for (const autoRounds of [AUTO_ROUNDS_MIN, 1, DEFAULT_AUTO_ROUNDS, AUTO_ROUNDS_MAX]) expect(parseUpdateSettings({ autoRounds })).toEqual({ autoRounds });
+    for (const autoRounds of [-1, AUTO_ROUNDS_MAX + 1, 1.5, '3', null, true]) {
+      expect(() => parseUpdateSettings({ autoRounds }), String(autoRounds)).toThrow(/autoRounds must be an integer between 0 and 10/);
+    }
   });
 });
 

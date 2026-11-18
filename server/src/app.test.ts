@@ -127,10 +127,10 @@ describe('app', () => {
   it('sends a message, serves the transcript with ?after, updates usage, and stops', async () => {
     const created = (await send('POST', '/api/agents', { name: 'chat' })).json() as AgentSummary;
     const id = created.config.id;
-    const res = await send('POST', `/api/agents/${id}/messages`, { text: 'bash' });
+    const res = await send('POST', `/api/agents/${id}/messages`, { text: 'write chat-page.html' });
     expect(res.statusCode).toBe(202);
     expect((res.json() as SendMessageResponse).queued).toBe(false);
-    // the working turn ends without `finish`: the finish nudge makes a second, short turn
+    // the turn wrote a file and ends without `deliver`: the deliver nudge makes a second, short turn
     await until(() => rt.manager.getAgent(id).status.state === 'waiting' && rt.manager.transcript(id, 0, 100).items.filter((i) => i.kind === 'turn_end').length === 2);
 
     const all = await get<TranscriptResponse>(`/api/agents/${id}/transcript`);

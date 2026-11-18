@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSummary, InterruptCause, WorkState } from '@console/shared';
-import { ACTIVITY_MAX, activityFor, clipActivity, countWork, firstRunPanel, isSpawned, owingWorkers, present, reportsLabel, toolPhrase } from './agentView';
+import { ACTIVITY_MAX, activityFor, clipActivity, countWork, firstRunPanel, isSpawned, owingWorkers, present, reportsLabel, statusLine, toolPhrase } from './agentView';
 
 function agent(state: AgentSummary['status']['state'], queued = 0, work: WorkState = 'ready', interrupted: InterruptCause | null = null): AgentSummary {
   return {
@@ -67,7 +67,30 @@ describe('present: one status line from status.work', () => {
     expect(present(w('starting'), undefined).tone).toBe('work');
     expect(present(w('error'), undefined).tone).toBe('error');
     expect(present(w('paused'), undefined).tone).toBe('paused');
-    for (const s of ['idle', 'queued', 'ready', 'reported', 'asking', 'interrupted', 'limit', 'stopped', 'finished'] as const) expect(present(w(s), undefined).tone).toBe('idle');
+    for (const s of ['idle', 'queued', 'ready', 'reported', 'delivered', 'asking', 'interrupted', 'limit', 'stopped', 'finished'] as const) expect(present(w(s), undefined).tone).toBe('idle');
+  });
+
+  it('delivered: done, not amber, with a tooltip that says it waits for the user', () => {
+    const p = present(w('delivered'), undefined);
+    expect(statusLine(p)).toBe('Delivered');
+    expect(p).toMatchObject({ tone: 'idle', waiting: false, title: 'Handed in its report and waits for you.' });
+    expect(p.own).toBeUndefined();
+  });
+
+  it('an orchestrator in a round of its own says so until it has delivered', () => {
+    const a = { ...w('working'), selfRound: 2 };
+    const p = present(a, 'editing App.tsx', false, { autoRounds: 3 });
+    expect(statusLine(p)).toBe('Working · editing App.tsx · on its own · round 2 of 3');
+    expect(p.title).toBe('It is going on with its own next step. After round 3 it waits for you; write to it any time to redirect it.');
+    expect(statusLine(present({ ...w('starting'), selfRound: 1 }, undefined, false, { autoRounds: 3 }))).toBe('Starting · launching claude · on its own · round 1 of 3');
+    // also between its turns, while it waits for a worker
+    expect(present({ ...w('ready'), selfRound: 2 }, undefined, false, { autoRounds: 3 }).own).toBe('on its own · round 2 of 3');
+    // not on its own: round 0, or the round is delivered and it rests
+    expect(present({ ...w('working'), selfRound: 0 }, 'x', false, { autoRounds: 3 }).own).toBeUndefined();
+    expect(present({ ...w('delivered'), selfRound: 2 }, undefined, false, { autoRounds: 3 }).own).toBeUndefined();
+    expect(present(w('working'), 'x', false, { autoRounds: 3 }).title).toBeUndefined();
+    // a pending approval takes the whole line
+    expect(present(a, 'x', true, { autoRounds: 3 })).toEqual({ tone: 'work', label: 'Waiting for you', detail: '', waiting: true });
   });
 
   it('appends the queued count only for working and ready', () => {
@@ -175,7 +198,7 @@ describe('activity phrases', () => {
     expect(toolPhrase('mcp__console__board', {})).toBe('updating the board');
     expect(toolPhrase('mcp__console__request', {})).toBe('asking a question');
     expect(toolPhrase('mcp__console__team', {})).toBe('checking the team');
-    expect(toolPhrase('mcp__console__finish', {})).toBe('finishing');
+    expect(toolPhrase('mcp__console__deliver', {})).toBe('delivering');
     expect(toolPhrase('mcp__console__handoff_note', {})).toBe('writing a handoff note');
   });
 

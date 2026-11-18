@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AUTO_ROUNDS_MAX,
+  AUTO_ROUNDS_MIN,
   CONSOLE_SERVER,
+  DEFAULT_AUTO_ROUNDS,
   DEFAULT_MAX_CONCURRENT,
   DEFAULT_MESSAGE_POLICY,
   DEFAULT_NOTIFICATIONS,
@@ -40,6 +43,7 @@ import type {
   AgentSummary,
   CreateAgentRequest,
   ImageInput,
+  MessageSource,
   NewTranscriptItem,
   PauseAllResponse,
   ServerMessage,
@@ -76,6 +80,7 @@ import {
   formatResultMessage,
   formatRoster,
   ownsConflict,
+  ownsKey,
   type TeamEntry,
   pickWorkerSprite,
   reportOutcome,
@@ -88,13 +93,28 @@ import { teamState, workState, type WorkInput } from './work-state.js';
 
 export type { MessageOrigin } from '../store.js';
 
-/** What the agent's `finish` carries to the report: its words, and what the console saw when it opened the changed pages. */
-export interface FinishInput {
+/** What the agent's `deliver` carries to the report: its words, its next steps, and what the console saw when it opened the changed pages. */
+export interface DeliveryInput {
   outcome: string;
   decisions: string[];
+  /** What it would do next, most valuable first (validated by the service); empty: nothing worth doing. */
+  next: string[];
   checks?: PageCheck[];
   pagesNotChecked?: number;
 }
+
+/**
+ * The line the console sends an orchestrator on with after an accepted delivery: `round` of `limit` rounds on its own, and its first
+ * next step (given a final full stop when it has no end punctuation).
+ */
+export function continueText(round: number, limit: number, step: string): string {
+  const s = step.trim();
+  const ended = /[.!?…]$/.test(s) ? s : `${s}.`;
+  return `${CONTINUE_PREFIX}round ${round} of ${limit}: ${ended} Deliver again when it is done and checked.`;
+}
+
+/** How every continue line starts: a waiting one is found by it and withdrawn when the user writes first. */
+export const CONTINUE_PREFIX = '[console] Delivered: the user has your report. Go on by yourself, ';
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
 const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -186,7 +206,7 @@ export interface ConsoleHooks {
   onWorkerToolResult?(workerId: string, ok: boolean, text: string): void;
   /** A top-level agent made a tool call (the console counts the calls of the turn). */
   onAgentToolCall?(agentId: string, name: string, input: Record<string, unknown>): void;
-  /** A top-level agent's turn ended, whether or not anything else is queued for it; `text` is its final message (the finish nudge). */
+  /** A top-level agent's turn ended, whether or not anything else is queued for it; `text` is its final message (the deliver nudge). */
   onAgentTurnEnd?(agentId: string, text: string): void;
   /**
    * A worker's turn ended with `text`. Null: deliver as is. `{ bounce }`: send that message to the worker instead and wait for its next
@@ -206,10 +226,10 @@ export interface ManagerOptions {
   exePrefixArgs?: readonly string[];
   readGuardHook: string;
   /**
-   * Script of the PostToolUse hook that ends a top-level agent's turn right after an accepted `finish` (see buildFinishStopHookSettings).
-   * Null or omitted: no hook, so the agent writes a closing line after `finish`.
+   * Script of the PostToolUse hook that ends a top-level agent's turn right after an accepted `deliver` (see buildDeliverStopHookSettings).
+   * Null or omitted: no hook, so the agent writes a closing line after `deliver`.
    */
-  finishStopHook?: string | null;
+  deliverStopHook?: string | null;
   /** The page check helper the prompts name (server/hooks/console-check.mjs). Default: console-check.mjs next to the read guard. */
   checkHelper?: string;
   /** Valid sprite ids (assets/sprites.json). */
@@ -224,12 +244,25 @@ export interface ManagerOptions {
   log?: (message: string) => void;
 }
 
+/** Who a taken-up message is from, for the transcript: the stored row's sender, or the console when no row was written for it. */
+export function messageSource(row: Pick<QueueRow, 'origin' | 'fromId'> | undefined, nameOf: (agentId: string) => string | null): MessageSource {
+  if (!row) return { origin: 'console' };
+  if (row.origin === 'user' || row.fromId === null) return { origin: row.origin };
+  const name = nameOf(row.fromId);
+  return { origin: row.origin, agentId: row.fromId, ...(name === null ? {} : { name }) };
+}
+
 /** How a message reaches an agent: who it is from, and its pasted images. */
 export interface SendOptions {
   origin: MessageOrigin;
   /** The agent that wrote it (parent and agent messages). */
   fromId?: string | null;
   images?: ImageInput[];
+  /**
+   * A user message that asks and does not direct (the "status?" button): it is not collected as a request and the count of rounds
+   * the agent has gone on by itself stays where it is.
+   */
+  aside?: boolean;
 }
 
 interface Runtime {
@@ -279,7 +312,7 @@ interface Runtime {
   idleSince: number | null;
   /** Workers: the files it owns (from `spawn`, persisted). */
   owns: string[] | null;
-  /** The user's messages since the agent last finished (persisted). */
+  /** The user's messages since the agent's last report (persisted). */
   userRequests: string[];
   /**
    * A worker waiting for its parent's answer to its question (persisted with the question's title): until the parent's next message, or
@@ -288,8 +321,14 @@ interface Runtime {
   asked: { title: string | null; since: number } | null;
   /** Set when the agent finished: it sits on the Completed shelf, its process is stopped and nothing is delivered to it. */
   finished: FinishedInfo | null;
-  /** The agent called `finish`: its report waits for the current turn to end, then the process is stopped. */
-  pendingFinish: FinishInput | null;
+  /** The agent called `deliver` mid-turn: its report waits for the current turn to end. */
+  pendingDelivery: DeliveryInput | null;
+  /** Top-level agents: its latest delivery (persisted). */
+  delivered: FinishedInfo | null;
+  /** When the round in progress began: the first stored message it took up after its last report (ms, this.now; persisted). Null: none since. */
+  roundStartedAt: number | null;
+  /** Orchestrators: rounds in a row it started on its own since the user last wrote to it (persisted). */
+  selfRounds: number;
   /**
    * A worker that has a task or follow-up from its parent whose result has not reached the parent yet. Set when the parent sends it
    * a message; cleared when its result, or a failure notice, is delivered or held for a batch. `result_sent` is persisted only once
@@ -315,7 +354,7 @@ interface Runtime {
    * worker that is mid-turn look outdated (that would hold its messages until the turn ends).
    */
   parentName: string | null;
-  /** Final text of the turn that just ended, kept until the process reports it is idle (nothing else queued). Null when the turn does not count (error, finish, worker). */
+  /** Final text of the turn that just ended, kept until the process reports it is idle (nothing else queued). Null when the turn does not count (error, a delivery, finished, worker). */
   turnTail: string | null;
   /**
    * Threshold handoff in progress (agent/handoff.ts): the note was asked for at `askedAt` (the next turn end completes the handoff), or
@@ -416,6 +455,9 @@ export class AgentManager {
         asked: row.askedParent ? { title: row.askedTitle, since: this.now() } : null,
         stoppedByUser: row.stoppedByUser,
         finished: row.finished,
+        delivered: row.config.spawnedBy == null ? row.delivered : null,
+        roundStartedAt: row.roundStartedAt,
+        selfRounds: row.selfRounds,
         awaitingResult: row.config.spawnedBy != null && !row.resultSent && row.finished === null,
         // A task taken up before the restart: its message left the queue, so the next turn end of the worker reports.
         turnOwes: row.config.spawnedBy != null && !row.resultSent && row.finished === null && !(queues.get(row.config.id) ?? []).some((r) => r.origin === 'parent'),
@@ -491,7 +533,10 @@ export class AgentManager {
       userRequests: [],
       asked: null,
       finished: null,
-      pendingFinish: null,
+      pendingDelivery: null,
+      delivered: null,
+      roundStartedAt: null,
+      selfRounds: 0,
       awaitingResult: false,
       turnOwes: false,
       reports: 0,
@@ -523,6 +568,7 @@ export class AgentManager {
     const cutoff = Number(this.store.getSetting('weeklyCutoff'));
     const workerModel = this.store.getSetting('workerModel');
     const workerEffort = this.store.getSetting('workerEffort');
+    const rounds = Number(this.store.getSetting('autoRounds') ?? NaN);
     return {
       notifications: this.storedNotifications(),
       messagePolicy: MESSAGE_POLICIES.find((p) => p === policy) ?? DEFAULT_MESSAGE_POLICY,
@@ -532,6 +578,7 @@ export class AgentManager {
       weeklyCutoff: Number.isFinite(cutoff) && cutoff >= WEEKLY_CUTOFF_MIN && cutoff <= WEEKLY_CUTOFF_MAX ? cutoff : WEEKLY_CUTOFF_DEFAULT,
       workerModel: workerModel !== undefined && findModel(workerModel) ? workerModel : DEFAULT_WORKER_MODEL,
       workerEffort: EFFORT_LEVELS.find((e) => e === workerEffort) ?? DEFAULT_WORKER_EFFORT,
+      autoRounds: Number.isInteger(rounds) && rounds >= AUTO_ROUNDS_MIN && rounds <= AUTO_ROUNDS_MAX ? rounds : DEFAULT_AUTO_ROUNDS,
     };
   }
 
@@ -818,8 +865,8 @@ export class AgentManager {
   }
 
   /**
-   * Names of the parent's workers that keep it from finishing: every unfinished member that owes it a result (a task or follow-up not
-   * reported yet, or a question it asked; whatever its process is doing). A member that owes nothing never holds the finish up.
+   * Names of the parent's workers that keep it from delivering: every unfinished member that owes it a result (a task or follow-up not
+   * reported yet, or a question it asked; whatever its process is doing). A member that owes nothing never holds the delivery up.
    */
   unreportedWorkers(parentId: string): string[] {
     return [...this.runtimes.values()].filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.awaitingResult).map((rt) => rt.config.name);
@@ -849,7 +896,7 @@ export class AgentManager {
   }
 
   /**
-   * The parent retires one of its workers (`team { retire }`, or `finish`): the process is stopped and it goes to the Completed shelf.
+   * The parent retires one of its workers (`team { retire }`, or `deliver`): the process is stopped and it goes to the Completed shelf.
    * Its outcome is its last report, `failed: <reason>` when it errored, or `no report` when it never reported (source 'agent', worked
    * with the parent). `reason` is the journal line, default "Retired by <parent>". Throws a short ApiError for a worker that is not the
    * parent's, still owes it a result, or is retired already. A worker that owes nothing is retired even mid-turn (answering the user):
@@ -877,8 +924,8 @@ export class AgentManager {
   }
 
   /**
-   * The parent finished: every worker it spawned that owes it nothing is retired (see retireWorker), errored, never-reported ones and
-   * ones mid-turn with the user included. A worker that owes a result (the console refuses `finish` then) is left alone. Resolves with
+   * The parent delivered: every worker it spawned that owes it nothing is retired (see retireWorker), errored, never-reported ones and
+   * ones mid-turn with the user included. A worker that owes a result (the console refuses `deliver` then) is left alone. Resolves with
    * their names once they are on the shelf.
    */
   async retireWorkers(parentId: string): Promise<string[]> {
@@ -914,11 +961,7 @@ export class AgentManager {
     const task = input.task.trim();
     if (task === '') throw badRequest('task is required');
     const settings = this.getSettings();
-    const owners = [...this.runtimes.values()]
-      .filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.owns !== null)
-      .map((rt) => ({ name: rt.config.name, owns: rt.owns! }));
-    const conflict = ownsConflict(input.owns, owners);
-    if (conflict) throw new ApiError(409, 'owned', `${conflict.path} is owned by ${conflict.owner}: message ${conflict.owner} instead`);
+    this.checkOwnsFree(parentId, null, input.owns);
     const name = uniqueWorkerName(input.name, (n) => !this.nameFree(n));
     const siblings = [...this.runtimes.values()].filter((rt) => rt.config.spawnedBy === parentId).map((rt) => rt.config.sprite);
     const config: AgentConfig = {
@@ -949,6 +992,61 @@ export class AgentManager {
       this.log(`[${name}] could not send the task: ${errText(err)}`);
     }
     return this.summary(this.mustGet(config.id));
+  }
+
+  /** Throws the `owned` ApiError when one of `owns` overlaps what a live worker of `parentId` (other than `exceptId`) owns. */
+  private checkOwnsFree(parentId: string, exceptId: string | null, owns: readonly string[]): void {
+    const owners = [...this.runtimes.values()]
+      .filter((rt) => rt.config.spawnedBy === parentId && rt.config.id !== exceptId && rt.finished === null && rt.owns !== null)
+      .map((rt) => ({ name: rt.config.name, owns: rt.owns! }));
+    const conflict = ownsConflict(owns, owners);
+    if (conflict) throw new ApiError(409, 'owned', `${conflict.path} is owned by ${conflict.owner}: message ${conflict.owner} instead`);
+  }
+
+  /**
+   * Why `parentId` cannot give its worker `childId` the files `owns`, or null when it can: not its own worker, or a path a live sibling
+   * owns (the `spawn` wording). Changes nothing.
+   */
+  ownsRefusal(parentId: string, childId: string, owns: readonly string[]): string | null {
+    const child = this.mustGet(childId);
+    if (child.config.spawnedBy !== parentId) return 'owns can only be given to your own worker';
+    try {
+      this.checkOwnsFree(parentId, childId, owns);
+    } catch (err) {
+      return errText(err);
+    }
+    return null;
+  }
+
+  /**
+   * A parent gives its worker more files to write (`message` with `owns`): the paths it does not own yet (by the owns guard's
+   * comparison, a file inside a folder it owns included) are added to its list, persisted and broadcast. Returns the paths that were new.
+   * A member the user made has no list and may write any file already: nothing is added, so a grant never narrows what it may write. The
+   * owns are part of the launch signature, so a running process is outdated and restarts before it takes the next message.
+   * Throws an ApiError, changing nothing, when ownsRefusal names a reason or the user stopped the worker (sendMessage refuses its
+   * parent's message then, and the grant goes with the message).
+   */
+  grantOwns(parentId: string, childId: string, owns: string[]): string[] {
+    const refusal = this.ownsRefusal(parentId, childId, owns);
+    if (refusal !== null) throw new ApiError(409, 'owns_refused', refusal);
+    const rt = this.mustGet(childId);
+    if (rt.finished) throw new ApiError(409, 'finished', `${rt.config.name} has finished`);
+    if (rt.stoppedByUser) throw new ApiError(409, 'stopped_by_user', `${rt.config.name} was stopped by the user: it takes no work until the user writes to it`);
+    if (rt.owns === null) return [];
+    const current = rt.owns;
+    const keys = current.map(ownsKey);
+    const fresh: string[] = [];
+    for (const p of owns) {
+      const key = ownsKey(p);
+      if (keys.some((k) => key === k || key.startsWith(`${k}/`))) continue;
+      keys.push(key);
+      fresh.push(p);
+    }
+    if (fresh.length === 0) return [];
+    rt.owns = [...current, ...fresh];
+    this.store.setOwns(childId, rt.owns);
+    this.emitAgent(rt);
+    return fresh;
   }
 
   /**
@@ -1051,12 +1149,22 @@ export class AgentManager {
     const fields: Omit<QueueRow, 'id'> = { agentId: id, at: this.iso(), origin: options.origin, fromId: options.fromId ?? null, text, images };
     const rowId = this.store.enqueue(fields);
     rt.queue.push({ id: rowId, ...fields });
-    if (options.origin === 'user') {
+    if (options.origin === 'user' && !options.aside) {
       const requests = addUserRequest(rt.userRequests, text);
       if (requests !== rt.userRequests) {
         rt.userRequests = requests;
         this.store.setUserRequests(id, requests);
       }
+      // What the user says now is the direction: a "go on by yourself" line that still waits (a pause, a limit) is withdrawn.
+      const stale = rt.queue.filter((r) => r.origin === 'console' && r.text.startsWith(CONTINUE_PREFIX) && !rt.inFlight.includes(r.id));
+      if (stale.length > 0) {
+        for (const r of stale) this.store.deleteQueued(r.id);
+        rt.queue = rt.queue.filter((r) => !stale.includes(r));
+      }
+      // And the rounds an orchestrator goes on by itself count from 0 again.
+      this.setSelfRounds(rt, 0);
+    }
+    if (options.origin === 'user') {
       // The user wrote to it: a Stop no longer holds, and a question it asked its parent counts as answered (by the user).
       this.clearStoppedByUser(rt);
       this.clearAsked(rt);
@@ -1159,14 +1267,46 @@ export class AgentManager {
     return written;
   }
 
+  /**
+   * Says who each message the CLI just took up is from, before it is stored: the k-th echo of a chunk is the k-th row in flight (the
+   * same pairing `onEcho` uses to take the row off the queue). An echo with no row is a line the console wrote straight to the
+   * process (a continued turn, the handoff request) or the CLI's own note: the console's.
+   */
+  private stampSources(rt: Runtime, items: NewTranscriptItem[]): void {
+    let k = 0;
+    for (const item of items) {
+      if (item.kind !== 'user_message' || item.parentToolUseId) continue;
+      const rowId = rt.inFlight[k++];
+      const row = typeof rowId === 'number' ? rt.queue.find((r) => r.id === rowId) : undefined;
+      // A row that was written and then dropped (a Stop between the write and the echo): nobody knows any more who wrote it, so the
+      // item says nothing and the reader falls back to the text.
+      if (typeof rowId === 'number' && row === undefined) continue;
+      item.from = messageSource(row, (id) => this.runtimes.get(id)?.config.name ?? this.store.getAgent(id)?.config.name ?? null);
+    }
+  }
+
   /** The CLI took up one message (its echo): the head of `inFlight`; a stored row leaves the queue. */
   private onEcho(rt: Runtime): void {
     const head = rt.inFlight.shift();
     if (typeof head !== 'number') return;
+    // A top-level agent's round starts with the first stored message it takes up after its last report.
+    if (rt.roundStartedAt === null && rt.config.spawnedBy == null) this.setRoundStart(rt, this.now());
     this.store.deleteQueued(head);
     const row = rt.queue.find((r) => r.id === head);
     if (row?.origin === 'parent' && rt.config.spawnedBy != null) rt.turnOwes = true;
     rt.queue = rt.queue.filter((r) => r.id !== head);
+  }
+
+  private setRoundStart(rt: Runtime, at: number | null): void {
+    if (rt.roundStartedAt === at) return;
+    rt.roundStartedAt = at;
+    this.store.setRoundStartedAt(rt.config.id, at);
+  }
+
+  private setSelfRounds(rt: Runtime, rounds: number): void {
+    if (rt.selfRounds === rounds) return;
+    rt.selfRounds = rounds;
+    this.store.setSelfRounds(rt.config.id, rounds);
   }
 
   private dropQueue(rt: Runtime): boolean {
@@ -1389,6 +1529,7 @@ export class AgentManager {
     rt.token++;
     this.clearInterrupted(rt);
     this.clearStoppedByUser(rt);
+    this.setSelfRounds(rt, 0);
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
     if (rt.awaitingResult && rt.queue.length === 0 && !this.shuttingDown) this.workerGaveUp(rt, 'its memory was cleared by the user');
     const old = rt.session;
@@ -1485,26 +1626,34 @@ export class AgentManager {
     this.pumpAll();
   }
 
-  // ---- finishing ----
+  // ---- delivering and finishing ----
 
   isFinished(id: string): boolean {
     return this.runtimes.get(id)?.finished != null;
   }
 
   /**
-   * The agent called `finish`. Its current turn ends normally (the tool reply, a last sign-off), then the process is
-   * stopped and the agent moves to the Completed shelf. An agent with no turn running finishes at once.
-   * Throws 409 when it already finished.
+   * The agent called `deliver`. Its current turn ends normally (the tool reply, or the deliver-stop hook), then the delivery completes
+   * (completeDelivery): the report is stored and the agent stays on. An agent with no turn running delivers at once.
+   * Throws 409 when it is finished.
    */
-  requestFinish(id: string, input: FinishInput): void {
+  requestDelivery(id: string, input: DeliveryInput): void {
     const rt = this.mustGet(id);
     if (rt.finished) throw new ApiError(409, 'finished', `${rt.config.name} has already finished`);
-    if (rt.pendingFinish) return;
+    if (rt.pendingDelivery) return;
     if (rt.proc?.alive && this.isActive(rt)) {
-      rt.pendingFinish = input;
+      rt.pendingDelivery = input;
       return;
     }
-    void this.completeFinish(rt, { ...input, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
+    this.deliverNow(rt, input);
+  }
+
+  private deliverNow(rt: Runtime, input: DeliveryInput): void {
+    try {
+      this.completeDelivery(rt, input);
+    } catch (err) {
+      this.log(`[${rt.config.name}] delivery failed: ${errText(err)}`);
+    }
   }
 
   /**
@@ -1518,8 +1667,8 @@ export class AgentManager {
       throw new ApiError(409, 'working', `${rt.config.name} is working: stop its current work and finish? (send force: true)`);
     }
     await this.stop(id); // also drops stored messages and an interrupted turn
-    if (rt.finished) return this.summary(rt); // finished by its own `finish` call while we stopped it
-    rt.pendingFinish = null;
+    if (rt.finished) return this.summary(rt); // finished meanwhile (shelved while we stopped it)
+    rt.pendingDelivery = null;
     const report = buildSummaryReport({
       board: rt.board,
       workedWith: this.workedWithOf(id),
@@ -1536,6 +1685,7 @@ export class AgentManager {
     rt.finished = null;
     this.store.setFinished(id, null);
     this.clearStoppedByUser(rt);
+    this.setSelfRounds(rt, 0);
     this.journal.event(id, 'revived', by ? `Revived by ${by}` : 'Revived');
     if (rt.state === 'error') this.setState(rt, 'stopped', null);
     else this.emitAgent(rt);
@@ -1555,7 +1705,7 @@ export class AgentManager {
     report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source' | 'checks' | 'pagesNotChecked'> & { workedWith?: CompletionReport['workedWith']; eventText?: string },
   ): Promise<void> {
     const id = rt.config.id;
-    rt.pendingFinish = null;
+    rt.pendingDelivery = null;
     const hadQueue = rt.queue.length > 0;
     await this.halt(rt);
     if (rt.finished || !this.runtimes.has(id)) return;
@@ -1567,6 +1717,7 @@ export class AgentManager {
       rt.userRequests = []; // the requests it finished; a revived agent collects the next ones
       this.store.setUserRequests(id, []);
     }
+    this.setRoundStart(rt, null);
 
     const nowIso = this.iso();
     const open = this.store.listInboxItems({ status: 'pending', agentId: id });
@@ -1577,8 +1728,8 @@ export class AgentManager {
     }
 
     const start = this.store.firstStartedAt(id);
-    // What the agent and its team changed since it last finished (the finish card's file list).
-    const changed = reportFiles(changedFiles(this.rawEdits(id, this.store.lastTimelineAt(id, 'finished')), this.getSettings().workspaceDir));
+    // What the agent and its team changed since its last report (the finish card's file list).
+    const changed = reportFiles(changedFiles(this.rawEdits(id, this.lastReportAt(id)), this.getSettings().workspaceDir));
     const info: FinishedInfo = {
       at: nowIso,
       durationMs: Math.max(0, this.now() - (start ? Date.parse(start) : this.now())),
@@ -1596,10 +1747,80 @@ export class AgentManager {
     rt.finished = info;
     this.store.setFinished(id, info);
     this.record(rt, [{ kind: 'status', ts: nowIso, status: 'finished', ...(hadQueue ? { detail: 'messages waiting for it were dropped' } : {}) }]);
-    this.journal.event(id, 'finished', report.eventText ?? (report.source === 'agent' ? `Finished: ${firstLine(report.outcome)}` : 'Marked as finished'));
+    this.journal.event(id, 'finished', report.eventText ?? 'Marked as finished');
     this.emitAgent(rt);
     this.flushReports(id); // reports held for it: an inbox note each, as for a result that arrives after the finish
     this.pumpAll();
+  }
+
+  /** When the agent last handed in a report: the later of its last `finished` and `delivered` timeline events, or null. */
+  private lastReportAt(id: string): string | null {
+    return this.store.lastTimelineAt(id, ['finished', 'delivered']);
+  }
+
+  /**
+   * An accepted `deliver` once its turn is over: the report of the round is stored and shown, and the agent stays on: its process keeps
+   * running, what is queued for it stays, nothing is expired. An orchestrator with a next step goes on with it by itself (a stored
+   * console message) while Settings.autoRounds allows; otherwise it rests in the work state `delivered` until someone writes to it.
+   */
+  private completeDelivery(rt: Runtime, input: DeliveryInput, cutShort = false): void {
+    const id = rt.config.id;
+    rt.pendingDelivery = null;
+    if (rt.finished || this.runtimes.get(id) !== rt) return;
+    const now = this.now();
+    const nowIso = this.iso();
+    const lastReport = this.lastReportAt(id);
+    const worked = this.roundDidWork(id); // before this delivery is on the timeline
+    const changed = reportFiles(changedFiles(this.rawEdits(id, lastReport), this.getSettings().workspaceDir));
+    const next = input.next;
+    const report: CompletionReport = {
+      outcome: input.outcome,
+      workedWith: this.workedWithOf(id),
+      decisions: input.decisions,
+      source: 'agent',
+      ...(changed.filesTotal > 0 ? { files: changed.files, filesTotal: changed.filesTotal } : {}),
+      ...(input.checks && input.checks.length > 0 ? { checks: input.checks } : {}),
+      ...(input.pagesNotChecked && input.pagesNotChecked > 0 ? { pagesNotChecked: input.pagesNotChecked } : {}),
+      ...(next.length > 0 ? { next } : {}),
+    };
+    // The round: from the first message it took up after its last report. Unknown: its tokens count from that report (or ever).
+    const start = rt.roundStartedAt;
+    const tokensFrom = start ?? (lastReport === null ? null : Date.parse(lastReport));
+    const info: FinishedInfo = {
+      at: nowIso,
+      durationMs: start === null ? 0 : Math.max(0, now - start),
+      tokens: this.store.tokensOfSince([id, ...this.store.listTeamIds(id)], tokensFrom),
+      report,
+    };
+    this.setRoundStart(rt, null);
+    if (rt.userRequests.length > 0) {
+      rt.userRequests = []; // the requests it delivered; the next round collects the next ones
+      this.store.setUserRequests(id, []);
+    }
+    // It goes on by itself only from a round that did work (a delivery after a mere answer starts nothing) or inside a chain it is
+    // already on; never when the user has written in the meantime (their message is next, and it is their direction), and never
+    // from a delivery whose turn was cut short (a Stop, a pause, a crash): then it rests.
+    const limit = this.getSettings().autoRounds;
+    const continues =
+      !cutShort &&
+      rt.config.role === 'orchestrator' &&
+      rt.config.spawnedBy == null &&
+      next.length > 0 &&
+      rt.selfRounds < limit &&
+      (worked || rt.selfRounds > 0) &&
+      !rt.queue.some((r) => r.origin === 'user');
+    if (continues) {
+      this.setSelfRounds(rt, rt.selfRounds + 1);
+      info.continued = true;
+    }
+    this.record(rt, [{ kind: 'delivery', ts: nowIso, info, ...(continues ? { continues: { round: rt.selfRounds, of: limit, step: next[0]! } } : {}) }]);
+    rt.delivered = info;
+    this.store.setDelivered(id, info);
+    this.journal.event(id, 'delivered', `Delivered: ${firstLine(input.outcome)}`);
+    // Through the stored queue: a pause, a usage limit or a restart only delays it.
+    if (continues) this.sendMessage(id, continueText(rt.selfRounds, limit, next[0]!), { origin: 'console' });
+    this.emitAgent(rt);
+    if (!cutShort) this.pumpAll(); // cut short: the process is exiting, and its exit handler pumps when it is done
   }
 
   /** The distinct agents this one messaged or was messaged by, from the message log. */
@@ -1641,14 +1862,30 @@ export class AgentManager {
   }
 
   /**
-   * ConsoleAgents: the changed pages the console opens at `finish` (the agent's and its team's since it last finished), newest first,
+   * ConsoleAgents: the changed pages the console opens at `deliver` (the agent's and its team's since its last report), newest first,
    * at most MAX_PAGE_CHECKS, only the ones still on disk; `notChecked` counts the pages beyond the cap.
    */
-  pagesForFinish(id: string): { pages: Array<{ path: string; label: string }>; notChecked: number } {
+  pagesForDelivery(id: string): { pages: Array<{ path: string; label: string }>; notChecked: number } {
     this.mustGet(id);
-    const files = changedFiles(this.rawEdits(id, this.store.lastTimelineAt(id, 'finished')), this.getSettings().workspaceDir);
+    const files = changedFiles(this.rawEdits(id, this.lastReportAt(id)), this.getSettings().workspaceDir);
     const { pages, notChecked } = pagesToCheck(files.filter((f) => fs.existsSync(f.path)));
     return { pages: pages.map((p) => ({ path: p.path, label: p.label })), notChecked };
+  }
+
+  /**
+   * ConsoleAgents: a delivery is owed: since the agent's last report (or ever), it or a worker it spawned changed a file with the file
+   * tools, or it spawned or messaged a worker. Read from the store, so it holds across a restart.
+   */
+  deliveryOwed(id: string): boolean {
+    const rt = this.mustGet(id);
+    // A round the console sent it on is owed a delivery whatever it did: otherwise it could end without a word to the user.
+    return (rt.selfRounds > 0 && rt.roundStartedAt !== null) || this.roundDidWork(id);
+  }
+
+  /** Since the agent's last report (or ever) it or a worker it spawned changed a file with the file tools, or it spawned or messaged someone. */
+  private roundDidWork(id: string): boolean {
+    const since = this.lastReportAt(id);
+    return this.store.countTimelineSince(id, ['spawned', 'message_sent'], since) > 0 || this.rawEdits(id, since).length > 0;
   }
 
   /**
@@ -1873,7 +2110,7 @@ export class AgentManager {
       const proc = rt.proc;
       if (rt.config.spawnedBy == null || !proc?.alive || !proc.accepting || rt.state !== 'waiting' || rt.idleSince === null) continue;
       if (now - rt.idleSince < IDLE_WORKER_STOP_MS || rt.queue.length > 0 || rt.inFlight.length > 0) continue;
-      if (rt.interrupted !== null || rt.handoff !== null || rt.restart !== null || rt.pendingFinish !== null) continue;
+      if (rt.interrupted !== null || rt.handoff !== null || rt.restart !== null || rt.pendingDelivery !== null) continue;
       rt.quietStop = true;
       rt.token++;
       void proc.stop(this.opts.stopGraceMs).catch((err) => this.log(`[${rt.config.name}] idle stop failed: ${errText(err)}`));
@@ -2075,8 +2312,8 @@ export class AgentManager {
       model: rt.config.model,
       fastMode: rt.config.fastMode,
       readGuardHook: this.opts.readGuardHook,
-      // Only agents that have the console's finish tool (no workers).
-      finishStopHook: rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
+      // Only agents that have the console's deliver tool (no workers).
+      deliverStopHook: rt.config.spawnedBy != null ? null : this.opts.deliverStopHook,
       ownsGuardHook: this.leversOf(rt).owns !== undefined ? path.join(path.dirname(this.opts.readGuardHook), 'owns-guard-hook.mjs') : null,
       // Command files go next to mcp.json, under data/agents/<id>/ (outside the shared workspace).
       longBashHook: { script: path.join(path.dirname(this.opts.readGuardHook), 'long-bash-hook.mjs'), dir: path.join(agentDir, 'bash') },
@@ -2181,7 +2418,8 @@ export class AgentManager {
     const check: HandoffCheck = {
       contextTokens: rt.contextTokens,
       handoffThreshold: rt.config.handoffThreshold,
-      finished: rt.finished !== null || rt.pendingFinish !== null,
+      // A delivery that completes now, or one it rests after (nothing taken up since): no note is asked of an agent waiting for the user.
+      finished: rt.finished !== null || rt.pendingDelivery !== null || (rt.delivered !== null && rt.roundStartedAt === null && rt.config.spawnedBy == null),
       paused: rt.paused || this.teamPaused || this.limit !== null || rt.interrupted !== null,
       restarting: rt.restart !== null,
       processAccepting: rt.proc?.accepting === true,
@@ -2275,7 +2513,7 @@ export class AgentManager {
   private announceIdle(rt: Runtime): void {
     const text = rt.turnTail;
     rt.turnTail = null;
-    if (!text || rt.finished || rt.pendingFinish || rt.paused || rt.interrupted !== null) return;
+    if (!text || rt.finished || rt.pendingDelivery || rt.paused || rt.interrupted !== null) return;
     if (rt.queue.length > 0) return; // something else is about to reach the agent
     try {
       this.consoleHooks?.onAgentIdle?.(rt.config.id, text);
@@ -2298,7 +2536,18 @@ export class AgentManager {
       this.store.endSession(sessionId, rt.handoff?.phase === 'switching' ? 'handoff' : 'restart', nowIso);
       return;
     }
-    rt.pendingFinish = null; // it died before its turn ended: a crash does not finish an agent
+    // Its `deliver` was accepted (the workers are retired, the agent was told "delivered") and the process went before the turn ended
+    // (the user's Stop, a pause, a crash): the report stands, and the agent does not go on by itself from it. Only a server that is
+    // shutting down leaves it: the store is closing, and the continued turn delivers again.
+    const cutDelivery = rt.pendingDelivery;
+    rt.pendingDelivery = null;
+    if (cutDelivery !== null && !this.shuttingDown && !rt.finished) {
+      try {
+        this.completeDelivery(rt, cutDelivery, true);
+      } catch (err) {
+        this.log(`[${rt.config.name}] delivery failed: ${errText(err)}`);
+      }
+    }
     rt.handoff = null; // a handoff that was asked for (or under way) dies with the process; the next turn end asks again if the context is still past the threshold
     rt.handoffFirstTurn = false;
     rt.handoffGrace = false;
@@ -2346,6 +2595,7 @@ export class AgentManager {
       rt.session.confirmed = true;
       this.store.confirmSession(sessionId);
     }
+    this.stampSources(rt, out.items);
     if (out.items.length > 0) this.record(rt, out.items);
     for (const item of out.items) {
       if (item.kind === 'user_message' && !item.parentToolUseId) {
@@ -2407,7 +2657,7 @@ export class AgentManager {
       rt.stalls = 0;
     }
     // Remember what the turn said; announceIdle hands it to the console once the process reports nothing else is queued.
-    const counts = !turn.isError && !rt.pendingFinish && rt.config.spawnedBy == null && !rt.finished && rt.handoff === null;
+    const counts = !turn.isError && !rt.pendingDelivery && rt.config.spawnedBy == null && !rt.finished && rt.handoff === null;
     rt.turnTail = counts ? turn.resultText.trim() || (this.lastAssistantText(agentId) ?? '').trim() : null;
     if (counts && rt.turnTail !== null) {
       try {
@@ -2416,10 +2666,9 @@ export class AgentManager {
         this.log(`[${rt.config.name}] turn-end hook failed: ${errText(err)}`);
       }
     }
-    if (rt.pendingFinish) {
-      // The agent called `finish` and its turn is over: stop the process (no more tokens) and move it to the shelf.
-      const pending = rt.pendingFinish;
-      void this.completeFinish(rt, { ...pending, source: 'agent' }).catch((err) => this.log(`[${rt.config.name}] finish failed: ${errText(err)}`));
+    if (rt.pendingDelivery) {
+      // The agent called `deliver` and its turn is over: the round's report is stored; the agent stays on.
+      this.deliverNow(rt, rt.pendingDelivery);
     }
     // A worker's reply to the handoff ask (its note) and to the continuation message (reading the note) are not results for the parent.
     const noteTurn = rt.handoffFirstTurn;
@@ -2450,7 +2699,7 @@ export class AgentManager {
 
   /**
    * A worker's turn on work it owes its parent has ended. Its final text goes to the parent as `[result from <name>]` (or is sent back
-   * once by the console's report check), it counts as a report, and the worker stays alive and idle (the parent's `finish` retires it).
+   * once by the console's report check), it counts as a report, and the worker stays alive and idle (the parent's `deliver` retires it).
    */
   private onWorkerTurnEnded(rt: Runtime, turn: TurnSummary): void {
     const id = rt.config.id;
@@ -2756,6 +3005,7 @@ export class AgentManager {
       config: { ...rt.config, position: rt.config.position ?? null },
       status: this.status(rt),
       finished: rt.finished,
+      ...(worker ? {} : { delivered: rt.delivered, selfRound: rt.selfRounds }),
       // A worker that has delivered a result and is idle again (nothing owed, no turn running).
       reported: worker && rt.reports > 0 && !rt.awaitingResult && !this.isActive(rt) && rt.state !== 'error',
       reports: worker ? rt.reports : 0,
@@ -2782,6 +3032,7 @@ export class AgentManager {
       askedParent: rt.asked !== null,
       stoppedByUser: rt.stoppedByUser,
       talked: rt.session !== null,
+      delivered: rt.delivered !== null && rt.roundStartedAt === null,
     };
   }
 
@@ -2832,7 +3083,7 @@ export class AgentManager {
   }
 
   /**
-   * ConsoleAgents: the user's messages to the agent since it last finished (appended to every brief), oldest first, joined by a blank
+   * ConsoleAgents: the user's messages to the agent since its last report (appended to every brief), oldest first, joined by a blank
    * line. Only messages the user sent (origin `user`) count. Null when there are none.
    */
   lastUserRequest(id: string): string | null {
@@ -2842,7 +3093,7 @@ export class AgentManager {
 
   /**
    * ConsoleAgents: a worker asked its parent a question (`request`). Until the parent's next message its turn ends deliver no report
-   * (it still owes one), `team` shows it as asking, and the parent's `finish` names it. `title` is the question's (a second question
+   * (it still owes one), `team` shows it as asking, and the parent's `deliver` names it. `title` is the question's (a second question
    * replaces it; the wait counts from the first).
    */
   markAskedParent(id: string, title: string): void {
@@ -2904,7 +3155,7 @@ export const USER_REQUEST_FIRST_MAX = 4000;
 export const USER_REQUESTS_MAX = 6000;
 
 /**
- * The user's messages since the agent last finished, with `text` added: the first is always kept (cut at USER_REQUEST_FIRST_MAX),
+ * The user's messages since the agent's last report, with `text` added: the first is always kept (cut at USER_REQUEST_FIRST_MAX),
  * later ones are appended in arrival order while the total stays under USER_REQUESTS_MAX (counting the blank lines between them).
  * Returns `list` itself when nothing is added.
  */

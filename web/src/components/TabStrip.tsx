@@ -58,7 +58,7 @@ function AgentTab({ id, index }: { id: string; index: number }) {
     >
       <Sprite sprite={agent.config.sprite} size={16} working={p.tone === 'work'} />
       <InlineName id={id} />
-      <span className={`dot ${waiting ? 'wait' : p.tone}`} title={waiting ? 'Waiting for your approval' : p.label} />
+      <span className={`dot ${waiting ? 'wait' : p.tone}`} title={waiting ? 'Waiting for your approval' : p.own ? `${p.label} · ${p.own}` : p.label} />
       {!graphActive && <StatusBubble id={id} />}
       <button
         type="button"

@@ -86,6 +86,11 @@ export function reportMeta(info: FinishedInfo, now?: Date): string {
   return [clock ? `finished ${clock}` : 'finished', formatSpan(info.durationMs), `${formatTokens(info.tokens)} tok`].filter(Boolean).join(' · ');
 }
 
+/** Delivery card meta: "14:32 · 4 min · 847k tok" (the round's time and tokens). */
+export function deliveryMeta(info: FinishedInfo, now?: Date): string {
+  return [finishClock(info.at, now), formatSpan(info.durationMs), `${formatTokens(info.tokens)} tok`].filter(Boolean).join(' · ');
+}
+
 /** "Completed · 3". */
 export const shelfTitle = (n: number): string => `Completed · ${n}`;
 
