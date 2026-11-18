@@ -15,7 +15,7 @@ export interface ConsoleMcpOptions {
   /** List the permission prompt tool `approve`. Only needed when the global permission mode is not bypassPermissions. */
   includeApprove?: boolean;
   /** A worker (spawned, or a member the user made under an orchestrator): it gets only `request` (to its parent) and `board` (to update the items it owns), plus `approve` when includeApprove is set. */
-  subagent?: boolean;
+  worker?: boolean;
   /** A top-level agent whose role is orchestrator: it also gets `spawn` and `team`. */
   orchestrator?: boolean;
   fetch?: typeof fetch;
@@ -131,8 +131,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * The tools an agent sees: the worker's `request` and `board` (workers); every console tool (a top-level orchestrator); the console
  * tools without `spawn` and `team` (any other top-level agent). Plus `approve` when a person answers permission prompts.
  */
-export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'subagent' | 'orchestrator'>): Tool[] {
-  const own = options.subagent ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : options.orchestrator ? TOOLS : TOOLS.filter((t) => !ORCHESTRATOR_ONLY.has(t.name));
+export function listedTools(options: Pick<ConsoleMcpOptions, 'includeApprove' | 'worker' | 'orchestrator'>): Tool[] {
+  const own = options.worker ? [WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL] : options.orchestrator ? TOOLS : TOOLS.filter((t) => !ORCHESTRATOR_ONLY.has(t.name));
   return options.includeApprove ? [...own, APPROVE_TOOL] : own;
 }
 
@@ -184,15 +184,15 @@ export function createServer(options: ConsoleMcpOptions): Server {
           return text((await call<{ text: string }>('POST', '/api/console/request', args)).text);
         case 'spawn':
         case 'team':
-          if (options.subagent) return text(`error: unknown tool ${name}`, true);
+          if (options.worker) return text(`error: unknown tool ${name}`, true);
           if (!options.orchestrator) return text(NOT_ORCHESTRATOR, true);
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
         case 'message':
         case 'finish':
-          if (options.subagent) return text(`error: unknown tool ${name}`, true);
+          if (options.worker) return text(`error: unknown tool ${name}`, true);
           return text((await call<{ text: string }>('POST', `/api/console/${name}`, args)).text);
         case 'handoff_note':
-          if (options.subagent) return text(`error: unknown tool ${name}`, true);
+          if (options.worker) return text(`error: unknown tool ${name}`, true);
           return text((await call<{ text: string }>('POST', '/api/console/handoff-note', args)).text);
         case 'approve':
           if (!options.includeApprove) return text(`error: unknown tool ${name}`, true);

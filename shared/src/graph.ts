@@ -140,7 +140,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   when: 'away',
 };
 
-/** Prefix of the message that carries a subagent's result to its parent: `[result from <name>]\n<text>`. */
+/** Prefix of the message that carries a worker's result to its parent: `[result from <name>]\n<text>`. */
 export const RESULT_PREFIX = '[result from ';
 /** Longest result text delivered to the parent; longer results are cut with a note. */
 export const MAX_RESULT_CHARS = 8000;

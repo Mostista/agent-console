@@ -130,7 +130,7 @@ describe('threshold handoff with the fake CLI', () => {
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     rt.manager.sendMessage(boss, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, boss) === 'waiting');
-    const sub = rt.manager.spawnSubagent(boss, { name: 'adder', task: 'add', owns: [] });
+    const sub = rt.manager.spawnWorker(boss, { name: 'adder', task: 'add', owns: [] });
     const w = sub.config.id;
     rt.manager.updateAgent(w, { handoffThreshold: 1000 });
     await until(() => rt.manager.getAgent(w).reports === 1); // the task's result went to the parent

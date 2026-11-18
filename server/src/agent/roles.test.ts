@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ORCHESTRATOR_PLAYBOOK, ROLE_DEFAULTS, ROLE_PROMPTS, effectiveRolePrompt } from './roles.js';
-import { SCRATCH_DIR } from './subagent.js';
+import { SCRATCH_DIR } from './worker.js';
 
 const HELPER = 'C:\\agent-console\\server\\hooks\\console-check.mjs';
 const HELPER_FWD = 'C:/agent-console/server/hooks/console-check.mjs';

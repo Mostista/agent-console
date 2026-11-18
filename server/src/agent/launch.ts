@@ -130,7 +130,7 @@ export function cleanEnv(base: NodeJS.ProcessEnv): Record<string, string> {
 }
 
 /**
- * The permission mode an agent is actually launched with. A worker (spawned subagent) has nobody to talk to, so Plan mode would only make
+ * The permission mode an agent is actually launched with. A worker (a spawned agent) has nobody to talk to, so Plan mode would only make
  * it write a plan file and report that nothing was built: it runs in `manual` instead, and
  * its approvals still go to the inbox. Agents the user made keep the global mode.
  */

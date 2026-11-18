@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkState } from '@console/shared';
-import type { TeamEntry } from './subagent.js';
+import type { TeamEntry } from './worker.js';
 import { RUNNING_TEAM_STATES, teamState, workState, type WorkInput } from './work-state.js';
 
 // C9: the state the console shows and reports is the real one: queued, paused, interrupted, waiting for a usage limit and waiting

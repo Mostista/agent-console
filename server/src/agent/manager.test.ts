@@ -196,8 +196,8 @@ describe('AgentManager', () => {
     expect(rt.manager.sendMessage(a.id, 'slow', { origin: 'user' }).queued).toBe(false);
     expect(rt.manager.sendMessage(b.id, 'slow', { origin: 'user' }).queued).toBe(false); // top-level: no cap
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config;
-    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow', owns: [] }).config;
-    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi', owns: [] });
+    const w1 = rt.manager.spawnWorker(boss.id, { name: 'w1', task: 'slow', owns: [] }).config;
+    const w2 = rt.manager.spawnWorker(boss.id, { name: 'w2', task: 'hi', owns: [] });
     expect(rt.manager.spawnWait(w1.id)).toBeNull();
     expect(rt.manager.spawnWait(w2.config.id)).toBe('it starts when a worker slot is free (1 working, cap 1)');
     expect(w2.status).toMatchObject({ queued: 1, work: 'queued', state: 'idle' });
@@ -215,8 +215,8 @@ describe('AgentManager', () => {
     const rt = setup();
     rt.manager.updateSettings({ maxConcurrentAgents: 1 });
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator' }).config;
-    const w1 = rt.manager.spawnSubagent(boss.id, { name: 'w1', task: 'slow', owns: [] }).config;
-    const w2 = rt.manager.spawnSubagent(boss.id, { name: 'w2', task: 'hi', owns: [] }).config;
+    const w1 = rt.manager.spawnWorker(boss.id, { name: 'w1', task: 'slow', owns: [] }).config;
+    const w2 = rt.manager.spawnWorker(boss.id, { name: 'w2', task: 'hi', owns: [] }).config;
     const s = await rt.manager.stop(w2.id);
     expect(s.status).toMatchObject({ queued: 0, work: 'stopped' });
     expect(rt.store.listQueue(w2.id)).toEqual([]);

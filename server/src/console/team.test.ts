@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { ROSTER_IDLE_HINT, formatRoster, formatTeam, formatUsageFooter, type TeamEntry } from '../agent/subagent.js';
+import { ROSTER_IDLE_HINT, formatRoster, formatTeam, formatUsageFooter, type TeamEntry } from '../agent/worker.js';
 import { IDLE_TEAM_TEXT } from './nudges.js';
 import { REPORT_HOLD_MS } from '../agent/report-batch.js';
 import { ERROR_RETRY_MS } from '../agent/manager.js';

@@ -119,7 +119,7 @@ describe('C2/C3: pausing one agent', () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(userTexts(rt, boss)).toEqual([]); // the parent hears nothing
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('paused');
-    expect(rt.manager.runningSubagents(boss)).toEqual(['w']);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual(['w']);
 
     rt.manager.resume(w);
     await until(() => userTexts(rt, w).includes(PAUSED_LINE('thinking')));

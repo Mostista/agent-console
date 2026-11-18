@@ -11,7 +11,7 @@ import {
   agentText,
   clipOutput,
   SPAWN_TOOL,
-  findSubagent,
+  findWorker,
   isClampedNote,
   overflowsLines,
   spawnInfo,
@@ -239,7 +239,7 @@ export const ConsoleNote = memo(function ConsoleNote({ from, body, ts }: { from:
 
 /** A worker's final answer, delivered to its parent. Collapsible like a message from another agent; the name opens the worker's chat. */
 export const ResultCard = memo(function ResultCard({ agentId, from, failed, body, ts }: { agentId: string; from: string; failed: boolean; body: string; ts: string | null }) {
-  const sub = useStore((s) => findSubagent(s.agents, agentId, from));
+  const sub = useStore((s) => findWorker(s.agents, agentId, from));
   const show = useStore((s) => s.showAgent);
   return (
     <div className={`msg note result${failed ? ' bad' : ''}`}>
@@ -294,7 +294,7 @@ export const FinishedCard = memo(function FinishedCard({ agent }: { agent: Agent
 /** `spawn` tool call: "Started <name>", the first line of its task and the model the worker runs on; the card opens the worker's chat. */
 const SpawnCard = memo(function SpawnCard({ agentId, call, result }: { agentId: string; call: ToolCallItem; result: ToolResultItem | null }) {
   const info = spawnInfo(call.input, result);
-  const sub = useStore((s) => (info ? findSubagent(s.agents, agentId, info.name) : undefined));
+  const sub = useStore((s) => (info ? findWorker(s.agents, agentId, info.name) : undefined));
   const show = useStore((s) => s.showAgent);
   if (!info) return null;
   const body = (

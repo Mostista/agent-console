@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { InboxItem, ServerMessage } from '@console/shared';
 import { buildTestApp, fakeCheckPage, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
-import { subagentPrompt } from '../agent/subagent.js';
+import { workerPrompt } from '../agent/worker.js';
 import { ROLE_PROMPTS } from '../agent/roles.js';
 import { config } from '../config.js';
 import { PROTOCOL_NOTE } from './protocol.js';
@@ -376,7 +376,7 @@ describe('launch wiring', () => {
     const { rt, w1 } = team();
     rt.manager.sendMessage(w1, 'x', { origin: 'user' });
     await until(() => rt.manager.getAgent(w1).status.state === 'waiting');
-    expect(argOf(rt, w1, '--append-system-prompt')).toBe(subagentPrompt(ROLE_PROMPTS.worker!, 'boss', config.checkHelper));
+    expect(argOf(rt, w1, '--append-system-prompt')).toBe(workerPrompt(ROLE_PROMPTS.worker!, 'boss', config.checkHelper));
     expect(argOf(rt, w1, '--append-system-prompt')).not.toContain(PROTOCOL_NOTE);
     expect(mcpFile(rt, w1).mcpServers.console.env.CONSOLE_SUBAGENT).toBe('1'); // request and board only
     // no owns, so no owns guard; the write guard like every agent

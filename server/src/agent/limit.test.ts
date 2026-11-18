@@ -161,8 +161,8 @@ describe('C4: the weekly cutoff', () => {
     const boss = mk(rt, 'boss', { role: 'orchestrator' });
     const idleOne = mk(rt, 'idle');
     rt.manager.sendMessage(hanging, 'hang', { origin: 'user' });
-    rt.manager.spawnSubagent(boss, { name: 'w1', task: 'hang', owns: [] });
-    const queued = rt.manager.spawnSubagent(boss, { name: 'w2', task: 'later', owns: [] }).config.id;
+    rt.manager.spawnWorker(boss, { name: 'w1', task: 'hang', owns: [] });
+    const queued = rt.manager.spawnWorker(boss, { name: 'w2', task: 'later', owns: [] }).config.id;
     expect(status(rt, queued)).toMatchObject({ work: 'queued', queued: 1 });
     await until(() => status(rt, hanging).state === 'working');
     rt.manager.sendMessage(reporter, FIXTURE, { origin: 'user' });

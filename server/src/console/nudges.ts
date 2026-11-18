@@ -1,5 +1,5 @@
 import { neutralizeAgentText, type InboxItem } from '@console/shared';
-import type { TeamEntry } from '../agent/subagent.js';
+import type { TeamEntry } from '../agent/worker.js';
 import { RUNNING_TEAM_STATES } from '../agent/work-state.js';
 import { clip } from '../text.js';
 import type { GuardReason } from './guard.js';

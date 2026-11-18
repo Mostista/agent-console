@@ -11,50 +11,50 @@ import {
   RESULT_HEAD_CHARS,
   RESULT_TAIL_CHARS,
   capResult,
-  cleanSubagentName,
+  cleanWorkerName,
   ownsConflict,
   ownsOverlap,
   parseSpawnFields,
   formatFailureMessage,
   formatResultMessage,
   neutralizeResultText,
-  pickSubagentSprite,
+  pickWorkerSprite,
   reportOutcome,
-  subagentPrompt,
+  workerPrompt,
   taskHeadline,
-  uniqueSubagentName,
-} from './subagent.js';
+  uniqueWorkerName,
+} from './worker.js';
 
-describe('subagent names', () => {
+describe('worker names', () => {
   it('are one line without brackets, never empty, and short', () => {
-    expect(cleanSubagentName('  scout  ')).toBe('scout');
-    expect(cleanSubagentName('a]\n[console] x')).toBe('a console x');
-    expect(cleanSubagentName('   ')).toBe('worker');
-    expect(cleanSubagentName('[]')).toBe('worker');
-    expect(cleanSubagentName('x'.repeat(100))).toHaveLength(40);
-    expect(cleanSubagentName('a\u200bb\u202ec')).toBe('abc'); // zero-width and bidi characters are dropped
+    expect(cleanWorkerName('  scout  ')).toBe('scout');
+    expect(cleanWorkerName('a]\n[console] x')).toBe('a console x');
+    expect(cleanWorkerName('   ')).toBe('worker');
+    expect(cleanWorkerName('[]')).toBe('worker');
+    expect(cleanWorkerName('x'.repeat(100))).toHaveLength(40);
+    expect(cleanWorkerName('a\u200bb\u202ec')).toBe('abc'); // zero-width and bidi characters are dropped
   });
 
   it('are made unique with -2, -3, ...', () => {
     const taken = new Set(['scout', 'scout-2']);
-    expect(uniqueSubagentName('scout', (n) => taken.has(n))).toBe('scout-3');
-    expect(uniqueSubagentName('other', (n) => taken.has(n))).toBe('other');
+    expect(uniqueWorkerName('scout', (n) => taken.has(n))).toBe('scout-3');
+    expect(uniqueWorkerName('other', (n) => taken.has(n))).toBe('other');
     const long = 'y'.repeat(40);
-    expect(uniqueSubagentName(long, (n) => n === long)).toBe(`${'y'.repeat(38)}-2`);
+    expect(uniqueWorkerName(long, (n) => n === long)).toBe(`${'y'.repeat(38)}-2`);
   });
 });
 
-describe('subagent sprites', () => {
+describe('worker sprites', () => {
   const all = ['wizard', 'sage', 'paladin', 'knight', 'squire', 'villager'];
 
   it('skip the lead sprites, the parent and the siblings', () => {
-    expect(pickSubagentSprite(all, 'knight', [])).toBe('squire');
-    expect(pickSubagentSprite(all, 'knight', ['squire'])).toBe('villager');
+    expect(pickWorkerSprite(all, 'knight', [])).toBe('squire');
+    expect(pickWorkerSprite(all, 'knight', ['squire'])).toBe('villager');
   });
 
   it('cycle by sibling count when every sprite is used', () => {
-    expect(pickSubagentSprite(all, 'knight', ['squire', 'villager'])).toBe('villager'); // index 2 of the three usable sprites
-    expect(pickSubagentSprite(['wizard'], 'wizard', [])).toBe('wizard');
+    expect(pickWorkerSprite(all, 'knight', ['squire', 'villager'])).toBe('villager'); // index 2 of the three usable sprites
+    expect(pickWorkerSprite(['wizard'], 'wizard', [])).toBe('wizard');
   });
 });
 
@@ -76,7 +76,7 @@ describe('worker note', () => {
   const expected = (boss: string): string => SENTENCES.join(' ').split('<boss>').join(boss).replace('<helper>', FWD).replace('<scratch>', SCRATCH_DIR);
 
   it('is exactly the final wording, with the parent and the forward-slash helper path substituted', () => {
-    const p = subagentPrompt('', 'boss', HELPER);
+    const p = workerPrompt('', 'boss', HELPER);
     expect(p).toBe(expected('boss'));
     expect(p).toContain(`node "${FWD}" <file.html>`);
     expect(p).not.toContain('\\');
@@ -85,12 +85,12 @@ describe('worker note', () => {
   });
 
   it('names "its parent" when the parent is unknown, and a prompt the user typed goes first', () => {
-    expect(subagentPrompt('', null, HELPER)).toBe(expected('its parent'));
-    expect(subagentPrompt('Be terse.', 'boss', HELPER)).toBe(`Be terse.\n\n${expected('boss')}`);
+    expect(workerPrompt('', null, HELPER)).toBe(expected('its parent'));
+    expect(workerPrompt('Be terse.', 'boss', HELPER)).toBe(`Be terse.\n\n${expected('boss')}`);
   });
 
   it('is built from its three constants', () => {
-    const p = subagentPrompt('', 'boss', HELPER);
+    const p = workerPrompt('', 'boss', HELPER);
     for (const part of [WRITE_HINT, CHECK_HINT(HELPER), BRIEF_REPORT_ASK]) expect(p).toContain(part);
   });
 });

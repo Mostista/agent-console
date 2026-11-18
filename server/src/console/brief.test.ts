@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
-import { parseSpawnFields, writtenPath } from '../agent/subagent.js';
+import { parseSpawnFields, writtenPath } from '../agent/worker.js';
 import { assignItems } from './board.js';
 import { VERIFIED_BOUNCE } from './service.js';
 

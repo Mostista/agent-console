@@ -1,5 +1,5 @@
 import type { AgentState, InterruptCause, WorkState } from '@console/shared';
-import type { TeamEntry } from './subagent.js';
+import type { TeamEntry } from './worker.js';
 
 /**
  * The one work state the UI and the `team` tool show (AgentStatus.work), derived from everything the manager knows about an agent.

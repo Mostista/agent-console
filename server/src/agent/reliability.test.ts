@@ -121,7 +121,7 @@ describe('C7: an agent the user creates under an orchestrator is its worker in e
     expect(rt.store.getAgent(designer.config.id)!.config).toMatchObject({ spawnedBy: boss, spawned: false });
     expect(rt.manager.teamOf(boss).map((e) => e.state)).toEqual(['idle']);
     expect(rt.console.team(boss)).toBe('designer: idle (no task yet: message it to give it work)');
-    expect(rt.manager.runningSubagents(boss)).toEqual([]); // no task: it does not hold the finish up
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]); // no task: it does not hold the finish up
 
     expect(rt.console.message(boss, { to: 'designer', text: 'hello' })).toBe('ok');
     expect(userTexts(rt, designer.config.id)).toEqual([]);
@@ -184,7 +184,7 @@ describe('C8: a worker that asked its parent a question still owes its result', 
     expect(results(rt, boss)).toEqual([]); // that turn end is no report: the worker waits for the answer
     expect(status(rt, w).work).toBe('asking');
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('asking');
-    expect(rt.manager.runningSubagents(boss)).toEqual(['w']);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual(['w']);
     expect(await rt.console.finish(boss, { outcome: 'done' })).toBe('error: you cannot finish yet: w is waiting for your answer to its question: answer it with message.\nteam: w asking');
     expect(rt.manager.getAgent(boss).finished).toBeNull();
 
@@ -210,7 +210,7 @@ describe('C10: owns', () => {
     expect(rt.console.spawn(boss, { name: 'page', task: 'x', owns: ['docs/a.md', 'WEB/index.html'] })).toBe('error: WEB/index.html is owned by ui: message ui instead');
     expect(rt.console.spawn(boss, { name: 'srv', task: 'x', owns: ['server'] })).toBe('error: server is owned by api: message api instead');
     expect(rt.console.spawn(boss, { name: 'none', task: 'x', owns: [] })).toMatch(/^Started none\./); // owns nothing: never overlaps
-    expect(() => rt.manager.spawnSubagent(boss, { name: 'm', task: 'x', owns: ['web/x'] })).toThrow('web/x is owned by ui: message ui instead');
+    expect(() => rt.manager.spawnWorker(boss, { name: 'm', task: 'x', owns: ['web/x'] })).toThrow('web/x is owned by ui: message ui instead');
     const ui = byName(rt, 'ui');
     await until(() => rt.manager.getAgent(ui).reported === true && status(rt, ui).state === 'waiting');
     await rt.manager.retireWorker(boss, ui);
@@ -220,12 +220,12 @@ describe('C10: owns', () => {
     expect(rt.console.spawn(other, { name: 'api-b', task: 'x', owns: ['server/app.ts'] })).toMatch(/^Started api-b\./);
   });
 
-  it("manager.spawnSubagent itself refuses a parent that is not an orchestrator", () => {
+  it("manager.spawnWorker itself refuses a parent that is not an orchestrator", () => {
     process.env.LOG_LEVEL = 'silent';
     const rt = makeRuntime();
     runtimes.push(rt);
     const solo = rt.manager.createAgent({ name: 'solo', role: 'worker', model: 'claude-haiku-5-5' }).config.id;
-    expect(() => rt.manager.spawnSubagent(solo, { name: 'w', task: 'x', owns: [] })).toThrow('only an orchestrator can spawn workers');
+    expect(() => rt.manager.spawnWorker(solo, { name: 'w', task: 'x', owns: [] })).toThrow('only an orchestrator can spawn workers');
     expect(rt.manager.listAgents()).toHaveLength(1);
   });
 
@@ -305,7 +305,7 @@ describe('A1: only a worker that owes a result holds finish up', () => {
     rt.manager.sendMessage(w, 'hang', { origin: 'user' });
     await until(() => status(rt, w).state === 'working');
     expect(rt.manager.getAgent(w).owes).toBe(false);
-    expect(rt.manager.runningSubagents(boss)).toEqual([]);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]);
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('reported');
     await until(() => settled(rt, boss));
     expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
@@ -322,7 +322,7 @@ describe('A1: only a worker that owes a result holds finish up', () => {
     await rt.manager.pause(w);
     expect(status(rt, w).work).toBe('paused');
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('reported');
-    expect(rt.manager.runningSubagents(boss)).toEqual([]);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]);
     await until(() => settled(rt, boss));
     expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
     await until(() => rt.manager.getAgent(w).finished != null);
@@ -336,7 +336,7 @@ describe('A1: only a worker that owes a result holds finish up', () => {
     await rt.manager.pause(w);
     expect(rt.manager.getAgent(w).owes).toBe(true);
     expect(rt.manager.teamOf(boss)[0]!.state).toBe('paused');
-    expect(rt.manager.runningSubagents(boss)).toEqual(['w']);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual(['w']);
     expect(await rt.console.finish(boss, { outcome: 'done' })).toMatch(/^waiting: 1 worker still running \(w\). End your turn now: the result arrives as a message, then call finish.\nteam: w paused/);
     await sleep();
     expect(rt.manager.getAgent(boss).finished).toBeNull();
@@ -483,7 +483,7 @@ describe("B2: the user's Stop holds", () => {
     expect(rt.console.message(boss, { to: 'w', text: 'more work' })).toBe('error: w was stopped by the user: it takes no work until the user writes to it');
     expect(rt.store.listQueue(w)).toEqual([]);
     expect(rt.manager.getAgent(w).owes ?? false).toBe(false);
-    expect(rt.manager.runningSubagents(boss)).toEqual([]); // nothing the parent's finish would wait for
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]); // nothing the parent's finish would wait for
     // the user writes to it: it takes work again
     rt.manager.sendMessage(w, 'hello again', { origin: 'user' });
     await until(() => settled(rt, w));

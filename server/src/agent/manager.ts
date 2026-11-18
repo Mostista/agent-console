@@ -77,13 +77,13 @@ import {
   formatRoster,
   ownsConflict,
   type TeamEntry,
-  pickSubagentSprite,
+  pickWorkerSprite,
   reportOutcome,
-  subagentPrompt,
+  workerPrompt,
   taskHeadline,
-  uniqueSubagentName,
+  uniqueWorkerName,
   neutralizeResultText,
-} from './subagent.js';
+} from './worker.js';
 import { teamState, workState, type WorkInput } from './work-state.js';
 
 export type { MessageOrigin } from '../store.js';
@@ -174,7 +174,7 @@ export interface ConsoleHooks {
   onAgentStopped(agentId: string): void;
   /** The global switch was set to Bypass: permission prompts still waiting for the user are approved. */
   onBypassEnabled(): void;
-  /** A quiet, already-handled note in the user's inbox history (e.g. a subagent's result that had nowhere to go). */
+  /** A quiet, already-handled note in the user's inbox history (e.g. a worker's result that had nowhere to go). */
   systemNote(agentId: string, title: string, detail: string): void;
   /** A top-level agent's turn ended with nothing else queued for it; `text` is its final message (the console may turn a question in it into an inbox card). */
   onAgentIdle?(agentId: string, text: string): void;
@@ -310,12 +310,12 @@ interface Runtime {
   /** Workers: when the latest result was delivered (ms, this.now); null before the first and after a restart. For the roster's "idle 2m". */
   lastReportAt: number | null;
   /**
-   * Subagents: the parent's name as it was when the subagent was made (or first launched after a restart), used in its prompt.
+   * Workers: the parent's name as it was when the worker was made (or first launched after a restart), used in its prompt.
    * Frozen on purpose: the prompt is part of the launch signature, and a parent that is renamed or deleted must not make a
-   * subagent that is mid-turn look outdated (that would hold its messages until the turn ends).
+   * worker that is mid-turn look outdated (that would hold its messages until the turn ends).
    */
   parentName: string | null;
-  /** Final text of the turn that just ended, kept until the process reports it is idle (nothing else queued). Null when the turn does not count (error, finish, subagent). */
+  /** Final text of the turn that just ended, kept until the process reports it is idle (nothing else queued). Null when the turn does not count (error, finish, worker). */
   turnTail: string | null;
   /**
    * Threshold handoff in progress (agent/handoff.ts): the note was asked for at `askedAt` (the next turn end completes the handoff), or
@@ -810,10 +810,10 @@ export class AgentManager {
     return this.summary(rt);
   }
 
-  // ---- workers: spawned subagents that stay alive after each report ----
+  // ---- workers: spawned agents that stay alive after each report ----
 
   /** True for a worker: an agent a parent spawned, or a member the user made under an orchestrator. */
-  isSubagent(id: string): boolean {
+  isWorker(id: string): boolean {
     return this.runtimes.get(id)?.config.spawnedBy != null;
   }
 
@@ -821,7 +821,7 @@ export class AgentManager {
    * Names of the parent's workers that keep it from finishing: every unfinished member that owes it a result (a task or follow-up not
    * reported yet, or a question it asked; whatever its process is doing). A member that owes nothing never holds the finish up.
    */
-  runningSubagents(parentId: string): string[] {
+  unreportedWorkers(parentId: string): string[] {
     return [...this.runtimes.values()].filter((rt) => rt.config.spawnedBy === parentId && rt.finished === null && rt.awaitingResult).map((rt) => rt.config.name);
   }
 
@@ -903,7 +903,7 @@ export class AgentManager {
    * message. The task starts when the worker can take it (a worker slot, no limit, no pause): see spawnWait. `owns` is required (empty:
    * the worker writes no files) and may not overlap what a live sibling owns. Throws an ApiError with a short message when it cannot.
    */
-  spawnSubagent(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary {
+  spawnWorker(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary {
     const parent = this.mustGet(parentId);
     if (parent.config.spawnedBy != null) throw badRequest('workers cannot spawn');
     if (parent.config.role !== 'orchestrator') throw new ApiError(403, 'not_orchestrator', 'only an orchestrator can spawn workers');
@@ -919,7 +919,7 @@ export class AgentManager {
       .map((rt) => ({ name: rt.config.name, owns: rt.owns! }));
     const conflict = ownsConflict(input.owns, owners);
     if (conflict) throw new ApiError(409, 'owned', `${conflict.path} is owned by ${conflict.owner}: message ${conflict.owner} instead`);
-    const name = uniqueSubagentName(input.name, (n) => !this.nameFree(n));
+    const name = uniqueWorkerName(input.name, (n) => !this.nameFree(n));
     const siblings = [...this.runtimes.values()].filter((rt) => rt.config.spawnedBy === parentId).map((rt) => rt.config.sprite);
     const config: AgentConfig = {
       id: crypto.randomUUID(),
@@ -932,7 +932,7 @@ export class AgentManager {
       fastMode: false,
       mode: 'lean',
       handoffThreshold: DEFAULT_HANDOFF_THRESHOLD,
-      sprite: pickSubagentSprite(this.opts.sprites, parent.config.sprite, siblings),
+      sprite: pickWorkerSprite(this.opts.sprites, parent.config.sprite, siblings),
       systemPrompt: '',
       reportsTo: parentId,
       spawnedBy: parentId,
@@ -1197,7 +1197,7 @@ export class AgentManager {
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
     else if (rt.state !== 'idle' && rt.state !== 'stopped' && rt.state !== 'error') this.setState(rt, 'stopped', null);
     else if (rt.state === 'idle' && owed) this.setState(rt, 'stopped', null);
-    if (owed && rt.awaitingResult && !this.shuttingDown && this.runtimes.get(id) === rt && !rt.finished) this.subagentGaveUp(rt, 'it was stopped by the user');
+    if (owed && rt.awaitingResult && !this.shuttingDown && this.runtimes.get(id) === rt && !rt.finished) this.workerGaveUp(rt, 'it was stopped by the user');
     this.emitAgent(rt);
     return this.summary(rt);
   }
@@ -1390,7 +1390,7 @@ export class AgentManager {
     this.clearInterrupted(rt);
     this.clearStoppedByUser(rt);
     if (rt.proc?.alive) await rt.proc.stop(this.opts.stopGraceMs);
-    if (rt.awaitingResult && rt.queue.length === 0 && !this.shuttingDown) this.subagentGaveUp(rt, 'its memory was cleared by the user');
+    if (rt.awaitingResult && rt.queue.length === 0 && !this.shuttingDown) this.workerGaveUp(rt, 'its memory was cleared by the user');
     const old = rt.session;
     if (!old) return this.summary(rt); // never started: it is already fresh
     this.store.endSession(old.sessionId, 'fresh', this.iso());
@@ -1720,7 +1720,7 @@ export class AgentManager {
     for (const rt of this.runtimes.values()) {
       if (rt.finished === null && rt.interrupted === null && this.isMidTurn(rt)) this.markInterrupted(rt, 'restart', rt.proc?.doing() ?? 'working', false);
     }
-    this.shuttingDown = true; // processes stopped now are not failures: subagents must not report to parents that are going down too
+    this.shuttingDown = true; // processes stopped now are not failures: workers must not report to parents that are going down too
     if (this.jobTimer) clearTimeout(this.jobTimer);
     this.jobTimer = null;
     this.jobs.clear();
@@ -1920,7 +1920,7 @@ export class AgentManager {
     }
     this.journal.event(id, 'error', `Failed: ${reason}`);
     if (rt.config.spawnedBy != null) {
-      if (rt.awaitingResult) this.subagentGaveUp(rt, reason);
+      if (rt.awaitingResult) this.workerGaveUp(rt, reason);
     } else if (note) {
       this.consoleHooks?.systemNote(id, `${rt.config.name} failed: ${reason}`, `${rt.config.name} ${reason === 'stalled twice' ? 'stalled twice in the same task (no output for 10 minutes, twice)' : `failed: ${reason}`}. It is stopped; send it a message to continue.`);
     }
@@ -1981,7 +1981,7 @@ export class AgentManager {
       // worker's own prompt is one the user typed for it (normally empty); a member the user made keeps its role prompt first.
       rt.parentName ??= this.runtimes.get(rt.config.spawnedBy)?.config.name ?? this.store.getAgent(rt.config.spawnedBy)?.config.name ?? null;
       const own = rt.config.spawned ? rt.config.systemPrompt : effectiveRolePrompt(rt.config, this.checkHelper());
-      return subagentPrompt(own, rt.parentName, this.checkHelper());
+      return workerPrompt(own, rt.parentName, this.checkHelper());
     }
     const role = effectiveRolePrompt(rt.config, this.checkHelper());
     if (!this.opts.mcpServer) return role;
@@ -1997,11 +1997,11 @@ export class AgentManager {
   private writeMcpConfig(rt: Runtime, agentDir: string, withApprove: boolean): string | null {
     const spec = this.opts.mcpServer;
     if (!spec || !this.consoleHooks) return null;
-    const subagent = rt.config.spawnedBy != null;
-    // A subagent's server (CONSOLE_SUBAGENT=1) lists only `request`, routed to its parent, and `board`; a top-level orchestrator's
+    const worker = rt.config.spawnedBy != null;
+    // A worker's server (CONSOLE_SUBAGENT=1) lists only `request`, routed to its parent, and `board`; a top-level orchestrator's
     // (CONSOLE_ROLE=orchestrator) adds `spawn` and `team` to the tools every top-level agent gets. Plus `approve` when a person
     // answers prompts. --strict-mcp-config stays, so nothing else is picked up.
-    const orchestrator = !subagent && rt.config.role === 'orchestrator';
+    const orchestrator = !worker && rt.config.role === 'orchestrator';
     const file = path.join(agentDir, 'mcp.json');
     const config = {
       mcpServers: {
@@ -2015,7 +2015,7 @@ export class AgentManager {
             AGENT_TOKEN: this.consoleHooks.tokenFor(rt.config.id),
             // The permission prompt tool is only listed (and only costs tokens) when a person must answer prompts.
             ...(withApprove ? { CONSOLE_APPROVE: '1' } : {}),
-            ...(subagent ? { CONSOLE_SUBAGENT: '1' } : {}),
+            ...(worker ? { CONSOLE_SUBAGENT: '1' } : {}),
             ...(orchestrator ? { CONSOLE_ROLE: 'orchestrator' } : {}),
           },
         },
@@ -2075,7 +2075,7 @@ export class AgentManager {
       model: rt.config.model,
       fastMode: rt.config.fastMode,
       readGuardHook: this.opts.readGuardHook,
-      // Only agents that have the console's finish tool (no subagents).
+      // Only agents that have the console's finish tool (no workers).
       finishStopHook: rt.config.spawnedBy != null ? null : this.opts.finishStopHook,
       ownsGuardHook: this.leversOf(rt).owns !== undefined ? path.join(path.dirname(this.opts.readGuardHook), 'owns-guard-hook.mjs') : null,
       // Command files go next to mcp.json, under data/agents/<id>/ (outside the shared workspace).
@@ -2327,7 +2327,7 @@ export class AgentManager {
       this.record(rt, [{ kind: 'error', ts: nowIso, message: crashText }]);
       this.journal.event(rt.config.id, 'error', `Crashed: ${firstLine(crashText)}`);
       this.setState(rt, 'error', crashText);
-      if (rt.awaitingResult && !this.shuttingDown) this.subagentGaveUp(rt, crashReason);
+      if (rt.awaitingResult && !this.shuttingDown) this.workerGaveUp(rt, crashReason);
     } else {
       this.store.endSession(sessionId, exit.requested ? 'stopped' : 'exited', nowIso);
       if (!quiet) this.record(rt, [{ kind: 'status', ts: nowIso, status: 'stopped' }]);
@@ -2428,7 +2428,7 @@ export class AgentManager {
     // parent's answer to its question keeps owing: the turn that follows the answer reports.
     if (!turn.isError && rt.config.spawnedBy != null && rt.turnOwes && rt.asked === null && !rt.finished && rt.handoff?.phase !== 'asked' && !noteTurn) {
       rt.turnOwes = false;
-      this.onSubagentTurnEnded(rt, turn);
+      this.onWorkerTurnEnded(rt, turn);
     }
   }
 
@@ -2452,7 +2452,7 @@ export class AgentManager {
    * A worker's turn on work it owes its parent has ended. Its final text goes to the parent as `[result from <name>]` (or is sent back
    * once by the console's report check), it counts as a report, and the worker stays alive and idle (the parent's `finish` retires it).
    */
-  private onSubagentTurnEnded(rt: Runtime, turn: TurnSummary): void {
+  private onWorkerTurnEnded(rt: Runtime, turn: TurnSummary): void {
     const id = rt.config.id;
     const name = rt.config.name;
     const text = turn.resultText.trim() || (this.lastAssistantText(id) ?? '').trim();
@@ -2504,7 +2504,7 @@ export class AgentManager {
   /** Holds the report while a sibling still owes the parent a result (and the batch is young), else delivers the batch with it. */
   private holdOrFlush(parentId: string, report: HeldReport): void {
     // Siblings that still owe the parent a result (given a task or follow-up, not reported yet, able to answer: an interrupted one
-    // will). Unlike runningSubagents/teamOf, a sibling whose process is still closing the turn it just reported in does not count.
+    // will). Unlike unreportedWorkers/teamOf, a sibling whose process is still closing the turn it just reported in does not count.
     const othersWorking = this.owingSiblings(parentId, report.childId);
     const parentLive = this.runtimes.get(parentId)?.finished === null;
     const { batch } = this.heldReports;
@@ -2575,7 +2575,7 @@ export class AgentManager {
   }
 
   /** A worker that will never produce the result it owes (crashed, stopped, deleted before it finished): the parent is told, once. */
-  private subagentGaveUp(rt: Runtime, reason: string): void {
+  private workerGaveUp(rt: Runtime, reason: string): void {
     rt.turnOwes = false;
     this.clearAsked(rt); // its question is moot: the parent is not reminded of it any more
     this.markReported(rt, true);
@@ -2597,7 +2597,7 @@ export class AgentManager {
   }
 
   /**
-   * Delivers a subagent's result (or failure notice) to its parent as a normal message: stored, then taken up when the parent can.
+   * Delivers a worker's result (or failure notice) to its parent as a normal message: stored, then taken up when the parent can.
    * Logged like an agent message, so the graph edge lights up and both timelines show it.
    * A parent that has finished gets nothing; the user gets a short inbox note instead. A parent that was deleted: dropped.
    * True when the parent got the message.

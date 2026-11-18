@@ -30,7 +30,7 @@ const MAX_H = 180;
 const ERROR_MS = 7000;
 
 /** One muted line above the box of a spawned worker's chat: who it works for. */
-function SubagentNote({ agent }: { agent: AgentSummary }) {
+function WorkerNote({ agent }: { agent: AgentSummary }) {
   const parentId = isSpawned(agent.config) ? (agent.config.spawnedBy ?? null) : null;
   const parent = useStore((s) => (parentId ? s.agents[parentId] : undefined));
   const show = useStore((s) => s.showAgent);
@@ -417,7 +417,7 @@ export function Composer({ agent }: { agent: AgentSummary }) {
 
   return (
     <div className="composer">
-      <SubagentNote agent={agent} />
+      <WorkerNote agent={agent} />
       <div className={`cbox${dragging ? ' drop' : ''}`} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
         {popup && (
           <div className="cpop" role="listbox" id={listId} aria-label={popup.kind === 'slash' ? 'Commands' : 'Files in the working folder'}>

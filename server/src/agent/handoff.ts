@@ -7,7 +7,7 @@
  * The wording and the decisions live here so they can be tested without a process.
  */
 import { activeItems, type Board } from '@console/shared';
-import { neutralizeResultText } from './subagent.js';
+import { neutralizeResultText } from './worker.js';
 
 /** What the note must cover, in the order the ask lists it. */
 export const HANDOFF_NOTE_SECTIONS = 'goal, done, in progress, next steps, decisions, key files, how to verify';

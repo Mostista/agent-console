@@ -553,6 +553,6 @@ export function spawnInfo(input: Record<string, unknown>, result: ToolResultItem
 }
 
 /** The agent a worker name refers to in this parent's chat: one of the parent's own workers. */
-export function findSubagent<T extends { config: { id: string; name: string; spawnedBy?: string | null } }>(agents: Record<string, T>, parentId: string, name: string): T | undefined {
+export function findWorker<T extends { config: { id: string; name: string; spawnedBy?: string | null } }>(agents: Record<string, T>, parentId: string, name: string): T | undefined {
   return Object.values(agents).find((a) => a.config.spawnedBy === parentId && a.config.name === name);
 }

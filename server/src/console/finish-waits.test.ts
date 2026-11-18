@@ -41,7 +41,7 @@ describe('finish with running workers', () => {
     svc.spawn(boss, { owns: [], name: 'hang', task: 'hang' });
     expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^waiting:/);
     await rt.manager.stop(rt.manager.listAgents().find((a) => a.config.name === 'hang')!.config.id);
-    await until(() => rt.manager.runningSubagents(boss).length === 0 && rt.manager.queuedFor(boss) === 0 && rt.manager.getAgent(boss).status.state === 'waiting'); // the failure notice read
+    await until(() => rt.manager.unreportedWorkers(boss).length === 0 && rt.manager.queuedFor(boss) === 0 && rt.manager.getAgent(boss).status.state === 'waiting'); // the failure notice read
     expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
   });
 

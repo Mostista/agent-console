@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { DEFAULT_WORKER_EFFORT, DEFAULT_WORKER_MODEL, type AgentSummary } from '@console/shared';
-import { subagentPrompt } from '../agent/subagent.js';
+import { workerPrompt } from '../agent/worker.js';
 import { config } from '../config.js';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { PROTOCOL_NOTE } from './protocol.js';
@@ -70,7 +70,7 @@ const argOf = (rt: Rt, id: string, flag: string) => {
   return args[args.indexOf(flag) + 1];
 };
 
-/** Spawns and returns the new subagent's id. */
+/** Spawns and returns the new worker's id. */
 function spawn(rt: Rt, parent: string, name: string, task: string): string {
   const reply = rt.console.spawn(parent, { owns: [], name, task });
   expect(reply).toMatch(/^Started /);
@@ -99,7 +99,7 @@ describe('spawn: permission mode', () => {
   });
 });
 
-describe('spawn: the subagent it creates', () => {
+describe('spawn: the worker it creates', () => {
   it('has the right config, gets the task as its first message and the parent logs "Spawned"', async () => {
     const { rt, svc, boss } = setup();
     const folder = path.join(rt.dataDir, 'boss-folder');
@@ -162,12 +162,12 @@ describe('spawn: the subagent it creates', () => {
     expect(new Set([...sprites, get(rt, boss).config.sprite]).size).toBe(4);
   });
 
-  it('a worker prompt replaces the console note; in Bypass its MCP server is the subagent one (request only), with no prompt tool (--strict-mcp-config stays)', async () => {
+  it('a worker prompt replaces the console note; in Bypass its MCP server is the worker one (request only), with no prompt tool (--strict-mcp-config stays)', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hello');
     await until(() => isReported(rt, s));
     const args = rt.manager.inspect(s).launch!.args;
-    expect(argOf(rt, s, '--append-system-prompt')).toBe(subagentPrompt('', 'boss', config.checkHelper));
+    expect(argOf(rt, s, '--append-system-prompt')).toBe(workerPrompt('', 'boss', config.checkHelper));
     expect(argOf(rt, s, '--append-system-prompt')).not.toContain(PROTOCOL_NOTE);
     expect(args).toContain('--strict-mcp-config');
     expect(argOf(rt, s, '--mcp-config')).toBe(path.join(rt.dataDir, 'agents', s, 'mcp.json'));
@@ -208,14 +208,14 @@ describe('spawn: the subagent it creates', () => {
     expect(rt.manager.listAgents().filter((a) => a.config.spawnedBy != null)).toHaveLength(0);
   });
 
-  it('outside Bypass the subagent MCP server lists approve as well', async () => {
+  it('outside Bypass the worker MCP server lists approve as well', async () => {
     const { rt, boss } = setup({ manual: true });
     const s = spawn(rt, boss, 'scout', 'hang');
     await until(() => state(rt, s) === 'working');
     const file = JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', s, 'mcp.json'), 'utf8')) as { mcpServers: { console: { env: Record<string, string> } } };
     expect(file.mcpServers.console.env).toMatchObject({ AGENT_ID: s, CONSOLE_APPROVE: '1', CONSOLE_SUBAGENT: '1' });
     expect(argOf(rt, s, '--permission-prompt-tool')).toBe('mcp__console__approve');
-    // the parent's own server is not marked as a subagent
+    // the parent's own server is not marked as a worker
     rt.manager.sendMessage(boss, 'x', { origin: 'user' });
     await until(() => state(rt, boss) === 'waiting');
     const bossFile = JSON.parse(fs.readFileSync(path.join(rt.dataDir, 'agents', boss, 'mcp.json'), 'utf8')) as { mcpServers: { console: { env: Record<string, string> } } };
@@ -224,7 +224,7 @@ describe('spawn: the subagent it creates', () => {
 });
 
 describe('spawn: who can, and how many', () => {
-  it('a subagent cannot spawn, and has no console tool but request', async () => {
+  it('a worker cannot spawn, and has no console tool but request', async () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
     expect(svc.spawn(s, { owns: [], name: 'grandchild', task: 'x' })).toBe('error: workers cannot spawn');
@@ -282,7 +282,7 @@ describe('result delivery', () => {
     expect(sub.finished).toBeNull(); // NOT finished: it stays on the graph under its parent
     expect(sub.status.state).toBe('waiting'); // idle, process alive, context kept
     expect(rt.manager.inspect(s).pid).toBeDefined();
-    expect(rt.manager.runningSubagents(boss)).toEqual([]);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]);
     expect(rt.store.getAgent(s)).toMatchObject({ resultSent: true, reports: 1, finished: null });
     // only workers carry the fields' values
     expect(get(rt, boss)).toMatchObject({ reported: false, reports: 0 });
@@ -383,13 +383,13 @@ describe('result delivery', () => {
 });
 
 describe('failures', () => {
-  it('C3: one API error is tried again after a minute; a second one: the parent hears "failed", the subagent stays on the graph in the error state', async () => {
+  it('C3: one API error is tried again after a minute; a second one: the parent hears "failed", the worker stays on the graph in the error state', async () => {
     let t = Date.now();
     const { rt, svc, boss } = setup({ now: () => t });
     const s = spawn(rt, boss, 'scout', 'failall'); // every turn of this process fails
     await until(() => get(rt, s).status.interrupted === 'error');
     expect(get(rt, s).status).toMatchObject({ work: 'interrupted', error: null });
-    expect(rt.manager.runningSubagents(boss)).toEqual(['scout']); // still owes its result
+    expect(rt.manager.unreportedWorkers(boss)).toEqual(['scout']); // still owes its result
     await new Promise((r) => setTimeout(r, 150));
     expect(userTexts(rt, boss)).toEqual([]); // the first error is not a failure
     t += ERROR_RETRY_MS;
@@ -403,7 +403,7 @@ describe('failures', () => {
     expect(rt.manager.inspect(s).pid).toBeUndefined(); // nothing keeps running
     expect(kinds(rt, s)).toContain('error');
     expect(rt.manager.messages(s, boss, 5)[0]!.text).toBe('Failed: boom: simulated failure');
-    expect(rt.manager.runningSubagents(boss)).toEqual([]); // a failed one no longer blocks the parent
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]); // a failed one no longer blocks the parent
 
     // the parent can still give it work (a new process: the failures are over); a good turn is a report like any other
     expect(get(rt, s)).toMatchObject({ reported: false, reports: 0 }); // a failure is not a report
@@ -430,29 +430,29 @@ describe('failures', () => {
     expect(isFinished(rt, s)).toBe(false);
   });
 
-  it('stopping a running subagent tells the parent it failed (and only once)', async () => {
+  it('stopping a running worker tells the parent it failed (and only once)', async () => {
     const { rt, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
     await until(() => state(rt, s) === 'working');
-    expect(rt.manager.runningSubagents(boss)).toEqual(['scout']);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual(['scout']);
     await rt.manager.stop(s);
     await until(() => userTexts(rt, boss).length === 1);
     expect(userTexts(rt, boss)).toEqual(['[result from scout] failed: it was stopped by the user']);
-    expect(rt.manager.runningSubagents(boss)).toEqual([]);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual([]);
     await rt.manager.stop(s);
     expect(userTexts(rt, boss)).toHaveLength(1);
   });
 
-  it('stopping a subagent that is still queued for a slot tells the parent too', async () => {
+  it('stopping a worker that is still queued for a slot tells the parent too', async () => {
     const { rt, boss } = setup({ maxConcurrent: 1 });
     rt.manager.sendMessage(boss, 'merge', { origin: 'user' });
     await until(() => mergeOpen(rt, boss));
-    rt.manager.spawnSubagent(boss, { name: 'holder', task: 'hang', owns: [] }); // holds the only worker slot
-    const s = rt.manager.spawnSubagent(boss, { name: 'scout', task: 'hello', owns: [] }).config.id;
+    rt.manager.spawnWorker(boss, { name: 'holder', task: 'hang', owns: [] }); // holds the only worker slot
+    const s = rt.manager.spawnWorker(boss, { name: 'scout', task: 'hello', owns: [] }).config.id;
     expect(get(rt, s).status.queued).toBe(1);
     await rt.manager.stop(s);
     expect(get(rt, s).status).toMatchObject({ state: 'stopped', queued: 0, work: 'stopped' });
-    expect(rt.manager.runningSubagents(boss)).toEqual(['holder']);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual(['holder']);
     rt.manager.sendMessage(boss, 'go', { origin: 'user' });
     await until(() => userTexts(rt, boss).includes('[result from scout] failed: it was stopped by the user'));
   });
@@ -468,7 +468,7 @@ describe('follow-ups (the parent\'s `message` to its worker)', () => {
     expect(svc.message(boss, { to: 'scout', text: 'also add a clear-all button' })).toBe('ok');
     expect(get(rt, s).reported).toBe(false); // busy with the follow-up
     expect(get(rt, s).reports).toBe(1);
-    expect(rt.manager.runningSubagents(boss)).toEqual(['scout']);
+    expect(rt.manager.unreportedWorkers(boss)).toEqual(['scout']);
 
     await until(() => get(rt, s).reports === 2 && isReported(rt, s));
     expect(userTexts(rt, s)).toEqual(['hello', 'also add a clear-all button']); // plain: no "[message from boss]" prefix
@@ -755,7 +755,7 @@ describe('the parent goes away first', () => {
 });
 
 describe('the spawn route', () => {
-  it('works with the agent token, and a subagent\'s own token cannot spawn', async () => {
+  it('works with the agent token, and a worker\'s own token cannot spawn', async () => {
     const { rt, svc, boss } = setup();
     const app = await buildTestApp(rt);
     apps.push(app);

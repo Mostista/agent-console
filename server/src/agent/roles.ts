@@ -1,5 +1,5 @@
 import type { AgentConfig, AgentRole } from '@console/shared';
-import { SCRATCH_DIR } from './subagent.js';
+import { SCRATCH_DIR } from './worker.js';
 
 /** The helper path as the prompts show it: forward slashes, so it works in Git Bash and cmd alike. */
 const forwardSlashes = (p: string): string => p.split('\\').join('/');

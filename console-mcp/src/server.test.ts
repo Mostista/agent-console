@@ -73,14 +73,14 @@ describe('console-mcp tools', () => {
     expect(c.seen).toEqual([]); // nothing reached the console server
   });
 
-  it('a subagent sees only the worker request and board tools (plus approve when asked) and cannot call the others', async () => {
+  it('a worker sees only the worker request and board tools (plus approve when asked) and cannot call the others', async () => {
     const c = await fakeConsole(() => ({ json: { text: 'ok 1/2, open: b2 Review' } }));
     closers.push(c.close);
-    const plain = await connect(c.url, { subagent: true });
+    const plain = await connect(c.url, { worker: true });
     expect((await plain.listTools()).tools).toEqual([WORKER_REQUEST_TOOL, WORKER_BOARD_TOOL]);
-    const withApprove = await connect(c.url, { subagent: true, includeApprove: true });
+    const withApprove = await connect(c.url, { worker: true, includeApprove: true });
     expect((await withApprove.listTools()).tools.map((t) => t.name)).toEqual(['request', 'board', 'approve']);
-    expect(listedTools({ subagent: true, orchestrator: true }).map((t) => t.name)).toEqual(['request', 'board']);
+    expect(listedTools({ worker: true, orchestrator: true }).map((t) => t.name)).toEqual(['request', 'board']);
     for (const name of ['spawn', 'team', 'finish', 'milestones', 'message', 'handoff_note']) {
       const res = await plain.callTool({ name, arguments: { name: 'a', task: 't' } });
       expect(res.isError).toBe(true);
@@ -109,10 +109,10 @@ describe('console-mcp tools', () => {
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/board', body: args });
   });
 
-  it("a subagent's request posts to the same endpoint as everyone's (the server routes it to the parent)", async () => {
+  it("a worker's request posts to the same endpoint as everyone's (the server routes it to the parent)", async () => {
     const c = await fakeConsole(() => ({ json: { text: 'ok 0123456789 sent to boss' } }));
     closers.push(c.close);
-    const client = await connect(c.url, { subagent: true, agentId: 'worker-1', token: 'tok-w' });
+    const client = await connect(c.url, { worker: true, agentId: 'worker-1', token: 'tok-w' });
     const res = await client.callTool({ name: 'request', arguments: { title: 'Which port?', kind: 'question', options: ['4319', '4320'] } });
     expect(textOf(res)).toBe('ok 0123456789 sent to boss');
     expect(c.seen[0]).toMatchObject({ method: 'POST', url: '/api/console/request', body: { title: 'Which port?', kind: 'question', options: ['4319', '4320'] } });

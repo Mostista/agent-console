@@ -3,13 +3,13 @@ import { MAX_RESULT_CHARS, RESULT_PREFIX, neutralizeAgentText } from '@console/s
 import { clip, oneLine } from '../text.js';
 
 /**
- * Pure helpers for workers, the spawned subagents: names, sprites, the prompt note, the report parser, and the text of the messages that
- * carry a subagent's result (or failure) to its parent. Nothing here touches the manager, the store or a process.
+ * Pure helpers for workers, the spawned agents: names, sprites, the prompt note, the report parser, and the text of the messages that
+ * carry a worker's result (or failure) to its parent. Nothing here touches the manager, the store or a process.
  */
 
-/** Longest subagent name. Names go inside "[result from <name>]", so they are one line without brackets. */
-export const MAX_SUBAGENT_NAME = 40;
-/** Longest outcome kept on the subagent's Completed card. */
+/** Longest worker name. Names go inside "[result from <name>]", so they are one line without brackets. */
+export const MAX_WORKER_NAME = 40;
+/** Longest outcome kept on the worker's Completed card. */
 export const MAX_REPORT_OUTCOME = 600;
 /** Longest failure reason in "[result from <name>] failed: <reason>". */
 export const MAX_FAILURE_REASON = 200;
@@ -19,18 +19,18 @@ const BRACKETS = /[[\]]/g;
 const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g;
 
 /** A name that is safe inside the console's own brackets: one line, no brackets, not too long. Empty input becomes "worker". */
-export function cleanSubagentName(raw: string): string {
-  const name = clip(oneLine(raw).replace(BRACKETS, '').replace(INVISIBLE, '').trim(), MAX_SUBAGENT_NAME).trim();
+export function cleanWorkerName(raw: string): string {
+  const name = clip(oneLine(raw).replace(BRACKETS, '').replace(INVISIBLE, '').trim(), MAX_WORKER_NAME).trim();
   return name === '' ? 'worker' : name;
 }
 
 /** The first of "name", "name-2", "name-3", ... that `taken` does not report as used. */
-export function uniqueSubagentName(raw: string, taken: (name: string) => boolean): string {
-  const base = cleanSubagentName(raw);
+export function uniqueWorkerName(raw: string, taken: (name: string) => boolean): string {
+  const base = cleanWorkerName(raw);
   if (!taken(base)) return base;
   for (let n = 2; ; n++) {
     const suffix = `-${n}`;
-    const candidate = `${base.slice(0, MAX_SUBAGENT_NAME - suffix.length)}${suffix}`;
+    const candidate = `${base.slice(0, MAX_WORKER_NAME - suffix.length)}${suffix}`;
     if (!taken(candidate)) return candidate;
   }
 }
@@ -39,7 +39,7 @@ export function uniqueSubagentName(raw: string, taken: (name: string) => boolean
  * Sprites are picked automatically: the first one that neither the parent nor a sibling uses, skipping the ones that read as
  * "lead" or "reviewer" (those mean something on the graph). When every sprite is used it cycles by sibling count.
  */
-export function pickSubagentSprite(all: readonly string[], parentSprite: string, siblingSprites: readonly string[]): string {
+export function pickWorkerSprite(all: readonly string[], parentSprite: string, siblingSprites: readonly string[]): string {
   const reserved = new Set(['wizard', 'sage', 'paladin']);
   const pool = all.filter((s) => !reserved.has(s));
   const usable = pool.length > 0 ? pool : [...all];
@@ -70,7 +70,7 @@ export const BRIEF_REPORT_ASK =
  * tools are `request` and `board`: the last sentence is the whole guidance for `request`. `own` is a role prompt the user typed for it
  * (normally empty); `helperPath` is the absolute path of the page check helper.
  */
-export function subagentPrompt(own: string, parentName: string | null, helperPath: string): string {
+export function workerPrompt(own: string, parentName: string | null, helperPath: string): string {
   const boss = parentName ?? 'its parent';
   const note =
     `You are a worker for ${boss}. Do the task below completely: build it, test it yourself, fix what fails. ` +
@@ -122,7 +122,7 @@ export function formatUsageFooter(name: string, usage: WorkerUsage): string {
   return `(${name}: ${formatK(usage.tokens)} tokens, ${formatK(usage.context)} context, ${usage.turns} turn${usage.turns === 1 ? '' : 's'})`;
 }
 
-/** "[result from <name>]\n<final text>\n(<name>: ...)": what the parent receives when a subagent is done. The footer is left out when `usage` is. */
+/** "[result from <name>]\n<final text>\n(<name>: ...)": what the parent receives when a worker is done. The footer is left out when `usage` is. */
 export function formatResultMessage(name: string, text: string, usage?: WorkerUsage): string {
   const body = capResult(neutralizeResultText(text), name);
   const footer = usage ? `\n${formatUsageFooter(name, usage)}` : '';
@@ -191,7 +191,7 @@ export function formatTeam(entries: readonly TeamEntry[]): string {
     .join('\n');
 }
 
-/** "[result from <name>] failed: <reason>": the parent's notice that the subagent could not finish. */
+/** "[result from <name>] failed: <reason>": the parent's notice that the worker could not finish. */
 export function formatFailureMessage(name: string, reason: string): string {
   return `${RESULT_PREFIX}${name}] failed: ${clip(neutralizeResultText(oneLine(reason)) || 'it did not finish', MAX_FAILURE_REASON)}`;
 }

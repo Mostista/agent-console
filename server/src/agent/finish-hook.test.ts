@@ -126,7 +126,7 @@ describe('the manager and the finish-stop hook', () => {
     }
   });
 
-  it('gives subagents no finish hook (they have no finish tool)', async () => {
+  it('gives workers no finish hook (they have no finish tool)', async () => {
     const rt = setup();
     const boss = rt.manager.createAgent({ name: 'boss', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     expect(rt.console.spawn(boss, { owns: [], name: 'scout', task: 'hang' })).toMatch(/^Started scout/);

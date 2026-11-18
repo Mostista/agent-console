@@ -1,7 +1,7 @@
 /**
  * The console protocol note appended to every top-level agent's system prompt (one place). It is sent with every request of every
  * agent, so it stays short: it says HOW to call the console tools; the orchestrator's playbook (agent/roles.ts) says how to lead.
- * Workers get a different, console-free note (agent/subagent.ts).
+ * Workers get a different, console-free note (agent/worker.ts).
  */
 export const PROTOCOL_NOTE =
   'Console tools: `board` holds your work items: add them as you find work, mark each `doing`/`done` as you go (never one update at the end), `blocked` with a one-line why. ' +

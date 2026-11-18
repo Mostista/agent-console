@@ -26,7 +26,7 @@ import {
   verifiedIsEmpty,
   writtenPath,
   type TeamEntry,
-} from '../agent/subagent.js';
+} from '../agent/worker.js';
 import { detectChatQuestion } from './chat-question.js';
 import { cleanAnswer, formatChatAnswer, formatRequestOutcome, parseOptions } from './question.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -104,9 +104,9 @@ export interface ConsoleAgents {
   /** The changed pages (the agent's and its team's since it last finished, still on disk) the console opens at `finish`, and how many more there are. */
   pagesForFinish(id: string): { pages: Array<{ path: string; label: string }>; notChecked: number };
   /** Creates a worker of `parentId` (owning `owns`) and sends it its task. Throws an ApiError with a short message when it cannot. */
-  spawnSubagent(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary;
+  spawnWorker(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary;
   /** Names of the agent's workers that keep it from finishing: every unfinished one that owes it a result (asking ones included). */
-  runningSubagents(parentId: string): string[];
+  unreportedWorkers(parentId: string): string[];
   /** A worker asked its parent the question `title`: it owes its result until the parent's (or the user's) next message (team state `asking`). */
   markAskedParent(id: string, title: string): void;
   /** Workers waiting for their parent's answer to a question (only `parentId`'s when given). */
@@ -207,7 +207,7 @@ const MAX_TASK = 20_000;
 export const REQUEST_HEADING = "\n\nThe user's request, word for word (your brief above says which part of it is yours):\n";
 const MAX_ATTACHED_REQUEST = 6000;
 /** Reply to a worker that somehow calls a console tool other than `request` and `board`: it has none. */
-const SUBAGENT_DENIED = 'error: workers have no console tools';
+const WORKER_DENIED = 'error: workers have no console tools';
 const MAX_DECISION = 300;
 const MAX_DECISIONS = 8;
 /** Open (unanswered) `request`s one agent may have in the user's inbox. */
@@ -349,7 +349,7 @@ export class ConsoleService {
    */
   board(agentId: string, input: BoardInput): string {
     const target = this.boardTarget(agentId);
-    if (!target) return SUBAGENT_DENIED;
+    if (!target) return WORKER_DENIED;
     const res = applyBoard(this.agentById(target.ownerId)?.board ?? null, input, { actor: target.actor, agents: this.agentNames() });
     return this.storeBoard(target.ownerId, res, { ids: true });
   }
@@ -388,7 +388,7 @@ export class ConsoleService {
     this.turnAsked.add(agentId);
     const title = str(input.title)?.trim();
     if (!title) return 'error: title is required';
-    const kinds: readonly RequestKind[] = this.isSubagent(agentId) ? WORKER_REQUEST_KINDS : REQUEST_KINDS;
+    const kinds: readonly RequestKind[] = this.isWorker(agentId) ? WORKER_REQUEST_KINDS : REQUEST_KINDS;
     const kind = kinds.find((k) => k === input.kind);
     if (!kind) return `error: kind must be one of ${kinds.join(', ')}`;
     let options: string[] | null = null;
@@ -448,7 +448,7 @@ export class ConsoleService {
   // ---- message ----
 
   message(agentId: string, input: { to?: unknown; text?: unknown }): string {
-    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
+    if (this.isWorker(agentId)) return WORKER_DENIED;
     const sender = this.mustAgent(agentId);
     const text = str(input.text);
     if (!text) return 'error: text is required';
@@ -549,7 +549,7 @@ export class ConsoleService {
    * told once per 10 minutes to check the result and finish, or give a worker more work.
    */
   private nudgeIdleTeam(agentId: string, board: Board | null): void {
-    if (this.openRequests(agentId).length > 0 || this.agents.runningSubagents(agentId).length > 0) return;
+    if (this.openRequests(agentId).length > 0 || this.agents.unreportedWorkers(agentId).length > 0) return;
     const n = idleTeamNudge(agentId, this.agents.teamOf(agentId), openItems(board).length);
     if (n) this.nudge(n);
   }
@@ -606,7 +606,7 @@ export class ConsoleService {
   spawn(agentId: string, input: { name?: unknown; task?: unknown; owns?: unknown; items?: unknown }): string {
     const agent = this.lite(agentId);
     this.mustAgent(agentId);
-    if (this.isSubagent(agentId)) return 'error: workers cannot spawn';
+    if (this.isWorker(agentId)) return 'error: workers cannot spawn';
     if (agent?.role !== 'orchestrator') return NOT_ORCHESTRATOR;
     const task = str(input.task)?.trim() ?? '';
     if (!task) return 'error: task is required';
@@ -619,7 +619,7 @@ export class ConsoleService {
       // The user's request goes after the brief, so the orchestrator writes only what is specific to the worker.
       const request = this.agents.lastUserRequest(agentId);
       const attached = typeof request === 'string' && request.trim() !== '' ? REQUEST_HEADING + clip(request, MAX_ATTACHED_REQUEST) : '';
-      const sub = this.agents.spawnSubagent(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK) + attached, owns: fields.brief.owns });
+      const sub = this.agents.spawnWorker(agentId, { name: str(input.name)?.trim() ?? '', task: clip(task, MAX_TASK) + attached, owns: fields.brief.owns });
       this.workers.set(sub.config.id, { written: new Set(), verifiedBounced: false, denied: 0 });
       const planNote = this.agents.permissionMode() === 'plan' ? ' (workers run in Default mode; plan mode is for agents you talk to)' : '';
       const roster = this.rosterLine(agentId);
@@ -694,7 +694,7 @@ export class ConsoleService {
   team(agentId: string, input: { retire?: unknown } = {}): string | Promise<string> {
     const agent = this.lite(agentId);
     this.mustAgent(agentId);
-    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
+    if (this.isWorker(agentId)) return WORKER_DENIED;
     if (agent?.role !== 'orchestrator') return NOT_ORCHESTRATOR;
     const retire = input.retire;
     if (retire === undefined || retire === null || (Array.isArray(retire) && retire.length === 0)) return formatTeam(this.agents.teamOf(agentId));
@@ -736,7 +736,7 @@ export class ConsoleService {
   // ---- handoff note ----
 
   handoffNote(agentId: string, text: unknown): string {
-    if (this.isSubagent(agentId)) return SUBAGENT_DENIED;
+    if (this.isWorker(agentId)) return WORKER_DENIED;
     this.mustAgent(agentId);
     const note = str(text);
     if (!note) return 'error: text is required';
@@ -793,7 +793,7 @@ export class ConsoleService {
    */
   private finishNow(agentId: string, input: { outcome?: unknown; decisions?: unknown }, accept: { checks: PageCheck[]; pagesNotChecked: number } | null): string | null {
     this.mustAgent(agentId);
-    if (this.isSubagent(agentId)) return 'error: workers do not finish themselves: your parent retires you when it finishes';
+    if (this.isWorker(agentId)) return 'error: workers do not finish themselves: your parent retires you when it finishes';
     const outcome = str(input.outcome)?.trim();
     if (!outcome) return 'error: outcome is required';
     let decisions: string[] = [];
@@ -1155,7 +1155,7 @@ export class ConsoleService {
     return this.agents.agentLite(id);
   }
 
-  private isSubagent(id: string): boolean {
+  private isWorker(id: string): boolean {
     return this.lite(id)?.spawnedBy != null;
   }
 
@@ -1186,10 +1186,10 @@ export class ConsoleService {
     return this.agents.teamOf(agentId).filter((e) => e.state === 'asking').map((e) => e.name);
   }
 
-  /** The agent's workers that keep it from finishing and wait for nothing from it (runningSubagents without the asking ones). */
+  /** The agent's workers that keep it from finishing and wait for nothing from it (unreportedWorkers without the asking ones). */
   private runningWorkers(agentId: string): string[] {
     const asking = new Set(this.askingWorkers(agentId));
-    return this.agents.runningSubagents(agentId).filter((n) => !asking.has(n));
+    return this.agents.unreportedWorkers(agentId).filter((n) => !asking.has(n));
   }
 
   /** The agent's own questions and approvals still waiting for the user (the `request` tool and chat-made cards; not permission prompts or suggestions). */

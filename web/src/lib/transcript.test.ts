@@ -11,7 +11,7 @@ import {
   imageFromBlock,
   imagesOf,
   emptyTranscript,
-  findSubagent,
+  findWorker,
   isClampedNote,
   overflowsLines,
   parseResultMessage,
@@ -400,13 +400,13 @@ describe('spawnInfo', () => {
   });
 });
 
-describe('findSubagent', () => {
+describe('findWorker', () => {
   const a = (id: string, name: string, spawnedBy: string | null) => ({ config: { id, name, spawnedBy } });
   const agents = { p: a('p', 'boss', null), s1: a('s1', 'scout', 'p'), s2: a('s2', 'scout', 'other'), s3: a('s3', 'writer', 'p') };
   it('only finds workers of that parent', () => {
-    expect(findSubagent(agents, 'p', 'scout')?.config.id).toBe('s1');
-    expect(findSubagent(agents, 'p', 'boss')).toBeUndefined();
-    expect(findSubagent(agents, 'zzz', 'scout')).toBeUndefined();
+    expect(findWorker(agents, 'p', 'scout')?.config.id).toBe('s1');
+    expect(findWorker(agents, 'p', 'boss')).toBeUndefined();
+    expect(findWorker(agents, 'zzz', 'scout')).toBeUndefined();
   });
 });
 

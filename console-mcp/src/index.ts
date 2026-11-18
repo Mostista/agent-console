@@ -15,7 +15,7 @@ await createServer({
   baseUrl: CONSOLE_URL,
   token: AGENT_TOKEN,
   includeApprove: CONSOLE_APPROVE === '1',
-  subagent: CONSOLE_SUBAGENT === '1',
+  worker: CONSOLE_SUBAGENT === '1',
   orchestrator: CONSOLE_SUBAGENT !== '1' && CONSOLE_ROLE === 'orchestrator',
 }).connect(new StdioServerTransport());
 console.error('console-mcp: ready');
