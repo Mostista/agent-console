@@ -16,8 +16,9 @@ files, the exact change, the command that proves it is done); report progress wh
 
 ## Where things are
 
-- Branch `v1` holds the build. `master` is untouched at `82f5e26`. Nothing was pushed.
-- Tag `research-archive` (the same commit as master) holds everything that was removed: the eval harness (`evals/`), the
+- `master` holds the build: `v1` was merged into it on 2026-11-18 at the user's word (fast-forward, so `v1` and
+  `master` are the same commit). Nothing was pushed.
+- Tag `research-archive` (`82f5e26`, master before the build) holds everything that was removed: the eval harness (`evals/`), the
   cycle plans and eval write-ups, the raw research runs, the old specs. The raw run data of the eval rounds was never in
   git; it is in `data/research-runs/`.
 - `docs/FINDINGS.md` is the critical summary of the token research: what held up, what was wrong (the Haiku "savings"
@@ -37,7 +38,7 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
   (`npm test`; run the server suite alone, a few tests time out under load).
 - `npm run check:live -- --all` on real agents (Sonnet orchestrator, Sonnet workers), 2026-11-18: 54 of 54 checks over
   four scenarios (a team build, Pause all and Resume all mid-run, a worker the user made, a server restart mid-run).
-  A team run of a three-file web app used 87,000 to 98,000 tokens.
+  A team run of a three-file web app used 72,000 to 90,000 tokens (orchestrator about 40,000 of that).
 - By hand in the browser, with an Opus orchestrator: a build, a follow-up to a finished orchestrator, pause and resume, a
   killed server, a user-made worker, an approval in non-bypass mode, the Settings page.
 - An independent critic reviewed the design before the build (18 findings, most accepted: it found that the user's
@@ -74,10 +75,9 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 
 ## Next, in the order I would do it
 
-1. Merge `v1` into `master` once the user has looked at it.
-2. Use it on a real project for a day and read `data/console.db` afterwards the way this build did: the timeline and
+1. Use it on a real project for a day and read `data/console.db` afterwards the way this build did: the timeline and
    the transcripts show what the guarantees missed.
-3. When a usage limit hits, check that the bar says "Usage limit reached · resumes HH:MM" and that agents continue; fix
+2. When a usage limit hits, check that the bar says "Usage limit reached · resumes HH:MM" and that agents continue; fix
    the classifier if the message differs.
-4. The two things the critic ranked highest that were not built: showing what each agent changed (files and a diff),
+3. The two things the critic ranked highest that were not built: showing what each agent changed (files and a diff),
    and a console-run page check at `finish` whose result goes on the finish card.
