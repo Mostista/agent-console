@@ -129,6 +129,16 @@ function teamChecks(orch: string, folder: string, files: string[]): void {
   check('finish retired the spawned workers', spawned.every((w) => w.finished != null), `${spawned.filter((w) => w.finished != null).length} of ${spawned.length}`);
   const missing = files.filter((f) => !fs.existsSync(path.join(workspace, folder, f)));
   check('the files exist', missing.length === 0, missing.length === 0 ? files.join(', ') : `missing ${missing.join(', ')}`);
+  const report = agent(orch).finished?.report;
+  const listed = new Set((report?.files ?? []).map((f) => f.label));
+  const unlisted = files.filter((f) => !listed.has(`${folder}/${f}`));
+  check('the finish report lists the files the team changed', unlisted.length === 0, unlisted.length === 0 ? `${report?.filesTotal ?? 0} files` : `not listed: ${unlisted.join(', ')}`);
+  const pages = files.filter((f) => f.endsWith('.html'));
+  if (pages.length > 0) {
+    const opened = new Map((report?.checks ?? []).map((c) => [c.label, c]));
+    const notOk = pages.filter((p) => opened.get(`${folder}/${p}`)?.ok !== true);
+    check('the console opened every changed page itself at finish and none had errors', notOk.length === 0, notOk.length === 0 ? `${pages.length} pages, mode ${[...new Set([...opened.values()].map((c) => c.mode))].join('/')}` : `not ok: ${notOk.join(', ')}`);
+  }
   if (files.includes('index.html') && missing.length === 0) {
     const run = spawnSync(process.execPath, [config.checkHelper, path.join(folder, 'index.html')], { cwd: workspace, encoding: 'utf8', timeout: 90_000 });
     let summary: { ok?: boolean; mode?: string; consoleErrors?: string[]; pageErrors?: string[] } = {};

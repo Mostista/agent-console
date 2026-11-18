@@ -1,4 +1,4 @@
-# Handoff (written 2026-11-18, v1 first build)
+# Handoff (written 2026-11-18, v1 first build and v1.1)
 
 Read this, then `docs/ARCHITECTURE.md` (what the console guarantees), then `CLAUDE.md` (rules for changing the code).
 
@@ -16,8 +16,10 @@ files, the exact change, the command that proves it is done); report progress wh
 
 ## Where things are
 
-- `master` holds the build: `v1` was merged into it on 2026-11-18 at the user's word (fast-forward, so `v1` and
+- `master` holds the first build: `v1` was merged into it on 2026-11-18 at the user's word (fast-forward, so `v1` and
   `master` are the same commit). Nothing was pushed.
+- Branch `v1.1` (three commits on top of master, not merged) holds what the user asked for next ("choose what the next
+  most important things are and do them"): see "What v1.1 adds".
 - Tag `research-archive` (`82f5e26`, master before the build) holds everything that was removed: the eval harness (`evals/`), the
   cycle plans and eval write-ups, the raw research runs, the old specs. The raw run data of the eval rounds was never in
   git; it is in `data/research-runs/`.
@@ -32,13 +34,33 @@ interrupted turns that resume (pause, usage limit, server restart, stall, first 
 out, results that go to whoever started the turn, team membership for agents the user creates, required file ownership,
 a write guard on shell commands, one truthful work state per agent. `npm start` serves the app on one port.
 
+## What v1.1 adds
+
+- **What each agent changed.** A Files tab on every agent: the files it wrote or edited, an orchestrator's workers
+  included, each change as a line diff. Read from the Write and Edit calls in the transcripts (`server/src/agent/changes.ts`),
+  so no git repository is needed. Scratch files in the temp folder are left out.
+- **The console checks the pages itself at `finish`** (guarantee 13): it opens the changed pages in a headless browser;
+  errors refuse the finish once, and what the next finish finds is on the finish card. The card also lists the files of
+  the run.
+- **A refused console tool call no longer reads "ok" in the chat** (it reads "refused" or "waiting").
+- **The "waiting" reply of `finish` tells the agent to end its turn.** A live run showed an orchestrator sleeping 20
+  seconds in Bash to poll for a worker.
+- **Two more live scenarios**: `bigteam` (five workers at the same time) and `handoff` (the orchestrator passes its
+  handoff point while a worker is out).
+- **One name in the code**: the `subagent` identifiers are `worker` now.
+
 ## How it was checked
 
-- Unit and integration tests against the fake CLI: shared 23, server 1,211, console-mcp 15, web 455. All pass
+- Unit and integration tests against the fake CLI: shared 23, server 1,258, console-mcp 15, web 469. All pass
   (`npm test`; run the server suite alone, a few tests time out under load).
-- `npm run check:live -- --all` on real agents (Sonnet orchestrator, Sonnet workers), 2026-11-18: 54 of 54 checks over
-  four scenarios (a team build, Pause all and Resume all mid-run, a worker the user made, a server restart mid-run).
-  A team run of a three-file web app used 72,000 to 90,000 tokens (orchestrator about 40,000 of that).
+- `npm run check:live -- --all` on real agents (Sonnet orchestrator, Sonnet workers), 2026-11-18 on `v1.1`: 82 of 82
+  checks over six scenarios (a team build, Pause all and Resume all mid-run, a worker the user made, a server restart
+  mid-run, five workers at once, a handoff mid-run). A team run of a three-file web app used 79,000 to 99,000 tokens
+  (orchestrator about 40,000 of that); five workers building five pages used 243,000; a run with one handoff 123,000.
+  Two checks were added to every scenario after that run (the finish report lists the changed files; the console
+  opened every changed page at finish) and run on the team and five-worker scenarios only: 28 of 28.
+- v1.1 by hand in the browser with an Opus orchestrator and two workers: the Files tab filling in while they worked, a
+  page with a planted console error refusing the first `finish`, and the finish card showing the files and the error.
 - By hand in the browser, with an Opus orchestrator: a build, a follow-up to a finished orchestrator, pause and resume, a
   killed server, a user-made worker, an approval in non-bypass mode, the Settings page.
 - An independent critic reviewed the design before the build (18 findings, most accepted: it found that the user's
@@ -56,12 +78,14 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
   Claude. A script the agent runs (`node -e`, `python -c`, `bash -c "..."`) can still write a file.
 - **Quality was not re-measured.** The fixed behaviours come from cycle 5, where every arm passed every check; the blind
   review of built apps that was planned there was never done.
-- **Long sessions.** The live runs were minutes long. Handoffs at 100,000 tokens of context, many hours of work and
-  teams of more than three workers are covered by unit tests only.
+- **Long sessions.** The live runs were minutes long. A handoff was forced live by setting the handoff point to 1,000
+  tokens and five workers ran at once, but hours of work, a handoff at a real 100,000 tokens of context and teams of
+  more than five are covered by unit tests only.
+- **The Files tab only sees the file tools.** A file changed by a script or a shell command is not listed.
+- **The page check at `finish` opens static pages.** It serves the page's folder and loads the file; an app that needs
+  its own server or a build step is not started by the console.
 - The model table (`shared/src/models.ts`) was verified on CLI 2.1.285; newer model ids need a live probe before they
   are added.
-- Code identifiers still say `subagent` in many places (`spawnSubagent`, `subagent.ts`) where every text the user
-  and the agents read says worker. Renaming them is mechanical and was left out to keep the last change small.
 - When the time a worker has been waiting for its parent's answer matters (the ten-minute reminder), it is counted
   from the last server start.
 
@@ -75,9 +99,11 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 
 ## Next, in the order I would do it
 
-1. Use it on a real project for a day and read `data/console.db` afterwards the way this build did: the timeline and
+1. Merge `v1.1` into `master` once the user has looked at it.
+2. Use it on a real project for a day and read `data/console.db` afterwards the way this build did: the timeline and
    the transcripts show what the guarantees missed.
-2. When a usage limit hits, check that the bar says "Usage limit reached · resumes HH:MM" and that agents continue; fix
+3. When a usage limit hits, check that the bar says "Usage limit reached · resumes HH:MM" and that agents continue; fix
    the classifier if the message differs.
-3. The two things the critic ranked highest that were not built: showing what each agent changed (files and a diff),
-   and a console-run page check at `finish` whose result goes on the finish card.
+4. What I would build after that: a check command of the user's own choosing at `finish` for projects that are not
+   static pages (a test command per workspace is a real choice, so it may be a setting), and a real sandbox for the write
+   guard if the user wants agents confined to the workspace.
