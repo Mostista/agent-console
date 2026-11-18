@@ -1,4 +1,4 @@
-# Handoff (written 2026-11-18, v1 first build and v1.1)
+# Handoff (written 2026-11-18, v1 first build, v1.1 and v1.2)
 
 Read this, then `docs/ARCHITECTURE.md` (what the console guarantees), then `CLAUDE.md` (rules for changing the code).
 
@@ -17,9 +17,12 @@ files, the exact change, the command that proves it is done); report progress wh
 ## Where things are
 
 - `master` holds the first build: `v1` was merged into it on 2026-11-18 at the user's word (fast-forward, so `v1` and
-  `master` are the same commit). Nothing was pushed.
+  `master` are the same commit).
 - `v1.1` (what the user asked for next: "choose what the next most important things are and do them", see "What v1.1
-  adds") was merged into `master` the same day at the user's word, also fast-forward. Nothing was pushed.
+  adds") was merged into `master` the same day at the user's word, also fast-forward.
+- `master` was pushed to `origin` on 2026-11-18 at the user's word (with v1 and v1.1).
+- `v1.2` is a branch on top of that, not merged and not pushed: what the user reported after trying the app on a real
+  project of their own (see "What v1.2 changes").
 - Tag `research-archive` (`82f5e26`, master before the build) holds everything that was removed: the eval harness (`evals/`), the
   cycle plans and eval write-ups, the raw research runs, the old specs. The raw run data of the eval rounds was never in
   git; it is in `data/research-runs/`.
@@ -36,6 +39,8 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 
 ## What v1.1 adds
 
+(v1.2 renamed the agents' `finish` to `deliver`: where this section says "finish", read "delivery".)
+
 - **What each agent changed.** A Files tab on every agent: the files it wrote or edited, an orchestrator's workers
   included, each change as a line diff. Read from the Write and Edit calls in the transcripts (`server/src/agent/changes.ts`),
   so no git repository is needed. Scratch files in the temp folder are left out.
@@ -48,6 +53,33 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 - **Two more live scenarios**: `bigteam` (five workers at the same time) and `handoff` (the orchestrator passes its
   handoff point while a worker is out).
 - **One name in the code**: the `subagent` identifiers are `worker` now.
+
+## What v1.2 changes
+
+The user built a hum-to-piano app with an Opus orchestrator and reported two things; reading that session in
+`data/console.db` showed two more.
+
+- **Agents deliver, they do not finish** (the user: "orchestrators should not finish by design, they should keep finding
+  what's next to do"). In their session the orchestrator finished three minutes in, was shelved, and its second finish
+  killed the local server it had just started for them. The tool `finish` is now `deliver`: the report is a card in the
+  chat, the agent stays on the graph with its process alive, nothing queued for it is dropped. Only "Mark as finished"
+  shelves an agent.
+- **An orchestrator goes on by itself, as far as the user allows** (guarantee 14). `deliver` carries `next`. The
+  console sends the orchestrator on with its first next step, up to "Rounds on its own" rounds in a row (Settings,
+  default 3, 0 to 10). A message from the user starts the count again and withdraws a "go on" line that is still
+  waiting. A chain starts only from a round that did work; a delivery whose turn was cut short does not go on. After the
+  last round it rests in the state "Delivered" and the card offers its next steps as buttons.
+- **Every message says who wrote it** (the user: "a message from an agent appears as from you"). The chat guessed the
+  sender from a text prefix, and a parent's task to its worker has none. The server now stores the sender with every
+  message an agent takes up (`stampSources` in the manager).
+- **A parent can give its worker more files** (`message` with `owns`), and `owns` accepts absolute paths inside the
+  work folder. In the session a worker was told to add a file and then blocked from writing it, and the orchestrator's
+  first two `spawn` calls were refused for absolute paths that were inside the work folder.
+- **Nudges to deliver go out only when a delivery is owed** (a file changed, a worker was used, or the console started
+  the round). A turn that only answered the user is left alone.
+
+The bound on unattended work (the rounds setting) is my decision, not the user's request: they asked for an orchestrator
+that keeps going. If they say it stops too early or runs too long, change the default.
 
 ## How it was checked
 
@@ -63,6 +95,20 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
   page with a planted console error refusing the first `finish`, and the finish card showing the files and the error.
 - By hand in the browser, with an Opus orchestrator: a build, a follow-up to a finished orchestrator, pause and resume, a
   killed server, a user-made worker, an approval in non-bypass mode, the Settings page.
+- v1.2, 2026-11-18: tests shared 23, console-mcp 15, web 487, server 1,301, all passing. `check:live --all` (seven
+  scenarios now, `rounds` is new): 124 of 131; the 7 failures were two checks in the script itself (one looked before
+  the workers had been retired, one read only the last round's report), corrected and re-run on the team, five-worker
+  and rounds scenarios: 58 of 58. In `rounds` (limit 1) the orchestrator delivered, went on once by itself with a
+  reviewer, delivered again and rested; a second request from the user did the same again. Tokens: a three-file app
+  74,000; five workers 230,000 to 312,000; the rounds scenario (four deliveries) 270,000 to 408,000, so a round of its
+  own costs about as much as the request it follows.
+- v1.2 by hand in the browser (Sonnet orchestrator, limit 1): the worker's task shown as a message from its lead, the
+  delivery card with files, page check and next steps, the round on its own with a reviewer whose findings went back to
+  the builder, the second card with next steps as buttons, and a button sending its step.
+- v1.2 was reviewed by an independent critic after the build: 9 findings, 7 fixed with tests S1 to S8 in
+  `server/src/console/deliver.test.ts` (a user's redirect could be overridden by a waiting "go on" line; an accepted
+  delivery was lost when the process stopped before the turn ended; the last delivery of a chain did not notify; the
+  status button reset the rounds count; a round of its own could end silently). Not changed: see the limits below.
 - An independent critic reviewed the design before the build (18 findings, most accepted: it found that the user's
   six-day stall was a half-on Pause all, not a restart) and the finished build afterwards (15 findings, 4 of them
   blockers that the live check had not caught: three ways a team could stop with nothing left to wake it, and `finish`
@@ -81,8 +127,18 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 - **Long sessions.** The live runs were minutes long. A handoff was forced live by setting the handoff point to 1,000
   tokens and five workers ran at once, but hours of work, a handoff at a real 100,000 tokens of context and teams of
   more than five are covered by unit tests only.
+- **Rounds on its own spend tokens with nobody watching.** Up to three rounds after every request by default, each
+  about the cost of the request. A "go on" line held by a usage limit runs when the limit lifts. The bound is the
+  setting; there is no check that a round was worth it.
+- **An agent that delivers in every turn never hands off.** The handoff is asked at a turn end, and not at one that
+  completes a delivery, so an agent whose rounds are one turn long keeps growing its context until the CLI compacts it.
+  Orchestrators with workers end turns inside a round and hand off there.
+- **An answer given on an inbox card is not shown as "You"** in the agent's chat (it is the console's line about the
+  answer) and does not start the rounds count again.
+- **The write guard refuses `sed -i` on scratch files in the temp folder too** (seen three times in the user's
+  session; the agents rewrote the file with Write).
 - **The Files tab only sees the file tools.** A file changed by a script or a shell command is not listed.
-- **The page check at `finish` opens static pages.** It serves the page's folder and loads the file; an app that needs
+- **The page check at a delivery opens static pages.** It serves the page's folder and loads the file; an app that needs
   its own server or a build step is not started by the console.
 - The model table (`shared/src/models.ts`) was verified on CLI 2.1.285; newer model ids need a live probe before they
   are added.
@@ -103,6 +159,10 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
    the transcripts show what the guarantees missed.
 2. When a usage limit hits, check that the bar says "Usage limit reached · resumes HH:MM" and that agents continue; fix
    the classifier if the message differs.
-3. What I would build after that: a check command of the user's own choosing at `finish` for projects that are not
+3. Ask the user how the rounds feel after a day: whether three is right, and whether the next steps it picks are what
+   they would have picked.
+4. What I would build after that: a link to open what was built (the user asked their orchestrator to "turn it on and
+   give me the link"; the console could serve the workspace on a second local port), a check command of the user's own
+   choosing at a delivery for projects that are not
    static pages (a test command per workspace is a real choice, so it may be a setting), and a real sandbox for the write
    guard if the user wants agents confined to the workspace.

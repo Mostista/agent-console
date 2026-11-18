@@ -112,7 +112,9 @@ async function newOrchestrator(name: string): Promise<string> {
 const say = (id: string, text: string): Promise<SendMessageResponse> => api<SendMessageResponse>('POST', `/api/agents/${id}/messages`, { text });
 
 /** The checks every delivered team run must pass. */
-function teamChecks(orch: string, folder: string, files: string[]): void {
+async function teamChecks(orch: string, folder: string, files: string[]): Promise<void> {
+  // The workers are retired right after the delivery is accepted: stopping their processes takes a moment.
+  await waitFor('the workers to be retired', () => workers(orch).filter((w) => w.config.spawned === true).every((w) => w.finished != null), 20_000);
   const team = workers(orch);
   const workspace = live.runtime.manager.getSettings().workspaceDir;
   check('the orchestrator delivered a report', agent(orch).delivered != null, agent(orch).delivered?.report.outcome.slice(0, 80) ?? 'no delivery');
@@ -139,13 +141,14 @@ function teamChecks(orch: string, folder: string, files: string[]): void {
   check('the delivery retired the spawned workers', spawned.every((w) => w.finished != null), `${spawned.filter((w) => w.finished != null).length} of ${spawned.length}`);
   const missing = files.filter((f) => !fs.existsSync(path.join(workspace, folder, f)));
   check('the files exist', missing.length === 0, missing.length === 0 ? files.join(', ') : `missing ${missing.join(', ')}`);
-  const report = agent(orch).delivered?.report;
-  const listed = new Set((report?.files ?? []).map((f) => f.label));
+  // Each report lists the files of its own round: over all rounds every file is on one, and the latest check of each page counts.
+  const reports = deliveries(orch).map((d) => d.info.report);
+  const listed = new Set(reports.flatMap((r) => (r.files ?? []).map((f) => f.label)));
   const unlisted = files.filter((f) => !listed.has(`${folder}/${f}`));
-  check('the report lists the files the team changed', unlisted.length === 0, unlisted.length === 0 ? `${report?.filesTotal ?? 0} files` : `not listed: ${unlisted.join(', ')}`);
+  check('the reports list the files the team changed', unlisted.length === 0, unlisted.length === 0 ? `${listed.size} files over ${reports.length} ${reports.length === 1 ? 'delivery' : 'deliveries'}` : `not listed: ${unlisted.join(', ')}`);
   const pages = files.filter((f) => f.endsWith('.html'));
   if (pages.length > 0) {
-    const opened = new Map((report?.checks ?? []).map((c) => [c.label, c]));
+    const opened = new Map(reports.flatMap((r) => (r.checks ?? []).map((c) => [c.label, c] as const)));
     const notOk = pages.filter((p) => opened.get(`${folder}/${p}`)?.ok !== true);
     check('the console opened every changed page itself at the delivery and none had errors', notOk.length === 0, notOk.length === 0 ? `${pages.length} pages, mode ${[...new Set([...opened.values()].map((c) => c.mode))].join('/')}` : `not ok: ${notOk.join(', ')}`);
   }
@@ -184,7 +187,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     const orch = await newOrchestrator('lead-team');
     await say(orch, 'Build a small tip calculator web app in the folder tipcalc: index.html, styles.css and app.js. The user enters a bill and a tip percent and sees the tip and the total.');
     if (!(await waitFor('the orchestrator to deliver', () => rests(orch)))) check('delivered in time', false);
-    teamChecks(orch, 'tipcalc', ['index.html', 'styles.css', 'app.js']);
+    await teamChecks(orch, 'tipcalc', ['index.html', 'styles.css', 'app.js']);
   },
 
   /** Pause all in the middle of the work, then Resume all: nothing is lost and nobody is replaced. */
@@ -207,7 +210,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     const continued = [orch, ...workers(orch).map((w) => w.config.id)].filter((id) => userTexts(id).some((t) => t.startsWith('[console] You were interrupted (the user paused you)')));
     check('interrupted agents were continued with the console line', continued.length >= 1 && continued.length === paused.stopped, `${continued.length} of ${paused.stopped}`);
     check('no worker was spawned to replace a paused one', workers(orch).every((w) => (w.reports ?? 0) >= 1), `${before} workers at the pause, ${workers(orch).length} at the end`);
-    teamChecks(orch, 'converter', ['index.html', 'styles.css', 'app.js']);
+    await teamChecks(orch, 'converter', ['index.html', 'styles.css', 'app.js']);
   },
 
   /** A worker the user made under the orchestrator is given work, reports back, and stays when the orchestrator delivers. */
@@ -220,7 +223,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     check('the member got the work and reported', (agent(member).reports ?? 0) >= 1, `${agent(member).reports ?? 0} reports`);
     check('the member is still on the graph after the orchestrator delivered', agent(member).finished == null, agent(member).status.work);
     check('its result reached the orchestrator', userTexts(orch).some((t) => /^\[result from scribe\]/m.test(t)));
-    teamChecks(orch, 'notes', ['teamwork.md']);
+    await teamChecks(orch, 'notes', ['teamwork.md']);
   },
 
   /** The server stops in the middle of the work and starts again: interrupted agents continue by themselves. */
@@ -238,7 +241,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     if (!(await waitFor('the orchestrator to deliver', () => rests(orch)))) check('delivered in time', false);
     const continued = midTurn.filter((id) => userTexts(id).some((t) => t.startsWith('[console] You were interrupted (the console restarted)')));
     check('they were continued with the console line', continued.length === midTurn.length, `${continued.length} of ${midTurn.length}`);
-    teamChecks(orch, 'stopwatch', ['index.html', 'styles.css', 'app.js']);
+    await teamChecks(orch, 'stopwatch', ['index.html', 'styles.css', 'app.js']);
   },
 
   /** Five workers at the same time: every report arrives, no file has two writers, and the orchestrator is woken for reports, not per worker. */
@@ -262,7 +265,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     check('no project file was written by two workers', shared.length === 0, shared.join(' | '));
     const wakes = userTexts(orch).filter((t) => t.includes('[result from ')).length;
     check('reports were delivered together, not one wake-up per worker', wakes >= 1 && wakes < team.length, `${wakes} deliveries for ${team.length} workers`);
-    teamChecks(orch, 'site', pages);
+    await teamChecks(orch, 'site', pages);
   },
 
   /** The orchestrator's context passes its handoff point while workers are out: it continues on a fresh session and nothing is lost. */
@@ -279,7 +282,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     check('the notes were written with handoff_note, not rebuilt from the board', notes >= gens.length - 1, `${notes} notes for ${gens.length - 1} handoffs`);
     const shared = sharedFiles(workers(orch));
     check('no project file was written by two workers (nothing was done twice)', shared.length === 0, shared.join(' | '));
-    teamChecks(orch, 'countdown', ['index.html', 'styles.css', 'app.js']);
+    await teamChecks(orch, 'countdown', ['index.html', 'styles.css', 'app.js']);
   },
 
   /**
@@ -327,7 +330,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     check('it rested again', await waits('it to rest again'));
     check('again exactly as often as allowed', lines().length - linesBefore === (againNext ? 1 : 0), `${lines().length - linesBefore} continue lines after the second request`);
     console.log(`  ${deliveries(orch).length} deliveries: ${deliveries(orch).map((d) => `${Math.round(d.info.durationMs / 1000)}s ${d.info.tokens.toLocaleString('en-US')} tok`).join(', ')}`);
-    teamChecks(orch, 'dice', ['index.html']);
+    await teamChecks(orch, 'dice', ['index.html']);
     live.runtime.manager.updateSettings({ autoRounds: 0 });
   },
 };
