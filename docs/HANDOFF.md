@@ -18,8 +18,8 @@ files, the exact change, the command that proves it is done); report progress wh
 
 - `master` holds the first build: `v1` was merged into it on 2026-11-18 at the user's word (fast-forward, so `v1` and
   `master` are the same commit). Nothing was pushed.
-- Branch `v1.1` (three commits on top of master, not merged) holds what the user asked for next ("choose what the next
-  most important things are and do them"): see "What v1.1 adds".
+- `v1.1` (what the user asked for next: "choose what the next most important things are and do them", see "What v1.1
+  adds") was merged into `master` the same day at the user's word, also fast-forward. Nothing was pushed.
 - Tag `research-archive` (`82f5e26`, master before the build) holds everything that was removed: the eval harness (`evals/`), the
   cycle plans and eval write-ups, the raw research runs, the old specs. The raw run data of the eval rounds was never in
   git; it is in `data/research-runs/`.
@@ -99,11 +99,10 @@ a write guard on shell commands, one truthful work state per agent. `npm start` 
 
 ## Next, in the order I would do it
 
-1. Merge `v1.1` into `master` once the user has looked at it.
-2. Use it on a real project for a day and read `data/console.db` afterwards the way this build did: the timeline and
+1. Use it on a real project for a day and read `data/console.db` afterwards the way this build did: the timeline and
    the transcripts show what the guarantees missed.
-3. When a usage limit hits, check that the bar says "Usage limit reached · resumes HH:MM" and that agents continue; fix
+2. When a usage limit hits, check that the bar says "Usage limit reached · resumes HH:MM" and that agents continue; fix
    the classifier if the message differs.
-4. What I would build after that: a check command of the user's own choosing at `finish` for projects that are not
+3. What I would build after that: a check command of the user's own choosing at `finish` for projects that are not
    static pages (a test command per workspace is a real choice, so it may be a setting), and a real sandbox for the write
    guard if the user wants agents confined to the workspace.
