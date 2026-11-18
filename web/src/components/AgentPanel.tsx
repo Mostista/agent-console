@@ -28,12 +28,13 @@ import { GenPill } from './GenPill';
 import { Transcript } from './chat/Transcript';
 import { Icon } from './Icon';
 import { BoardPane } from './BoardPane';
+import { FilesPane } from './FilesPane';
 import { RequestsPane } from './RequestsPane';
 import { SettingsPane } from './SettingsPane';
 import { Sprite } from './Sprite';
 import { TimelinePane } from './TimelinePane';
 
-type PaneTab = 'chat' | 'requests' | 'board' | 'timeline' | 'settings';
+type PaneTab = 'chat' | 'requests' | 'board' | 'files' | 'timeline' | 'settings';
 
 interface AgentPanelProps {
   agent: AgentSummary;
@@ -250,6 +251,9 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
         <button type="button" role="tab" aria-selected={tab === 'board'} className={`p-tab${tab === 'board' ? ' on' : ''}`} onClick={() => setTab('board')}>
           Board
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'files'} className={`p-tab${tab === 'files' ? ' on' : ''}`} onClick={() => setTab('files')}>
+          Files
+        </button>
         <button type="button" role="tab" aria-selected={tab === 'timeline'} className={`p-tab${tab === 'timeline' ? ' on' : ''}`} onClick={() => setTab('timeline')}>
           Timeline
         </button>
@@ -271,6 +275,10 @@ export function AgentPanel({ agent, variant, onClose, onOpenInTab }: AgentPanelP
         ) : tab === 'board' ? (
           <section className="pane">
             <BoardPane agent={agent} />
+          </section>
+        ) : tab === 'files' ? (
+          <section className="pane">
+            <FilesPane agent={agent} />
           </section>
         ) : tab === 'timeline' ? (
           <section className="pane">

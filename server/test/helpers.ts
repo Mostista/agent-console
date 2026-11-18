@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { USER_SECRET_HEADER, type AgentState, type ServerMessage } from '@console/shared';
 import { buildApp, type AppDeps } from '../src/app.js';
 import { createRuntime, type Runtime } from '../src/runtime.js';
+import type { PageCheckResult } from '../src/console/page-check.js';
 
 export const FAKE_CLAUDE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude.mjs');
 
@@ -16,7 +17,13 @@ export interface TestRuntime extends Runtime {
 }
 
 /** A runtime wired to the fake CLI (test/fake-claude.mjs), an in-memory database and a temp data dir. */
-export function makeRuntime(options: { dbFile?: string; dataDir?: string; partialMessages?: boolean; now?: () => number } = {}): TestRuntime {
+/** The page check tests get unless they pass their own: every page is fine (no browser is started). */
+export const FAKE_PAGE_OK: PageCheckResult = { ok: true, mode: 'playwright', errors: [], found: 0 };
+export const fakeCheckPage = async (): Promise<PageCheckResult> => ({ ...FAKE_PAGE_OK, errors: [] });
+
+export function makeRuntime(
+  options: { dbFile?: string; dataDir?: string; partialMessages?: boolean; now?: () => number; checkPage?: (file: string) => Promise<PageCheckResult> } = {},
+): TestRuntime {
   const dataDir = options.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'console-rt-'));
   const runtime = createRuntime({
     dataDir,
@@ -26,6 +33,7 @@ export function makeRuntime(options: { dbFile?: string; dataDir?: string; partia
     stopGraceMs: 500,
     partialMessages: options.partialMessages,
     now: options.now,
+    checkPage: options.checkPage ?? fakeCheckPage,
   });
   const messages: ServerMessage[] = [];
   runtime.hub.add({ readyState: 1, send: (d) => messages.push(JSON.parse(d) as ServerMessage) });

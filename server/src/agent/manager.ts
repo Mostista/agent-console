@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   CONSOLE_SERVER,
@@ -21,8 +22,11 @@ import {
   supportsFastMode,
 } from '@console/shared';
 import type {
+  AgentChangesResponse,
   AgentConfig,
   CompletionReport,
+  FileDiffResponse,
+  PageCheck,
   EffortLevel,
   FinishedInfo,
   GenerationInfo,
@@ -54,6 +58,7 @@ import { repoRoot } from '../config.js';
 import type { MessageOrigin, QueueRow, SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
+import { changedFiles, diffOf, editsOf, isScratch, pagesToCheck, reportFiles, type RawEdit } from './changes.js';
 import { externalizeImages } from './input.js';
 import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
 import { usageLimitKind, type ParseOutput, type TurnSummary } from './parser.js';
@@ -82,6 +87,14 @@ import {
 import { teamState, workState, type WorkInput } from './work-state.js';
 
 export type { MessageOrigin } from '../store.js';
+
+/** What the agent's `finish` carries to the report: its words, and what the console saw when it opened the changed pages. */
+export interface FinishInput {
+  outcome: string;
+  decisions: string[];
+  checks?: PageCheck[];
+  pagesNotChecked?: number;
+}
 
 export const DEFAULT_HANDOFF_THRESHOLD = 100_000;
 const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -276,7 +289,7 @@ interface Runtime {
   /** Set when the agent finished: it sits on the Completed shelf, its process is stopped and nothing is delivered to it. */
   finished: FinishedInfo | null;
   /** The agent called `finish`: its report waits for the current turn to end, then the process is stopped. */
-  pendingFinish: { outcome: string; decisions: string[] } | null;
+  pendingFinish: FinishInput | null;
   /**
    * A worker that has a task or follow-up from its parent whose result has not reached the parent yet. Set when the parent sends it
    * a message; cleared when its result, or a failure notice, is delivered or held for a batch. `result_sent` is persisted only once
@@ -1483,7 +1496,7 @@ export class AgentManager {
    * stopped and the agent moves to the Completed shelf. An agent with no turn running finishes at once.
    * Throws 409 when it already finished.
    */
-  requestFinish(id: string, input: { outcome: string; decisions: string[] }): void {
+  requestFinish(id: string, input: FinishInput): void {
     const rt = this.mustGet(id);
     if (rt.finished) throw new ApiError(409, 'finished', `${rt.config.name} has already finished`);
     if (rt.pendingFinish) return;
@@ -1539,7 +1552,7 @@ export class AgentManager {
   /** Stops the process, drops what was waiting for the agent, expires its open requests and marks it finished. */
   private async completeFinish(
     rt: Runtime,
-    report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source'> & { workedWith?: CompletionReport['workedWith']; eventText?: string },
+    report: Pick<CompletionReport, 'outcome' | 'decisions' | 'source' | 'checks' | 'pagesNotChecked'> & { workedWith?: CompletionReport['workedWith']; eventText?: string },
   ): Promise<void> {
     const id = rt.config.id;
     rt.pendingFinish = null;
@@ -1564,11 +1577,21 @@ export class AgentManager {
     }
 
     const start = this.store.firstStartedAt(id);
+    // What the agent and its team changed since it last finished (the finish card's file list).
+    const changed = reportFiles(changedFiles(this.rawEdits(id, this.store.lastTimelineAt(id, 'finished')), this.getSettings().workspaceDir));
     const info: FinishedInfo = {
       at: nowIso,
       durationMs: Math.max(0, this.now() - (start ? Date.parse(start) : this.now())),
       tokens: this.totalsOf(rt).tokensUsed,
-      report: { outcome: report.outcome, workedWith: report.workedWith ?? this.workedWithOf(id), decisions: report.decisions, source: report.source },
+      report: {
+        outcome: report.outcome,
+        workedWith: report.workedWith ?? this.workedWithOf(id),
+        decisions: report.decisions,
+        source: report.source,
+        ...(changed.filesTotal > 0 ? { files: changed.files, filesTotal: changed.filesTotal } : {}),
+        ...(report.checks && report.checks.length > 0 ? { checks: report.checks } : {}),
+        ...(report.pagesNotChecked && report.pagesNotChecked > 0 ? { pagesNotChecked: report.pagesNotChecked } : {}),
+      },
     };
     rt.finished = info;
     this.store.setFinished(id, info);
@@ -1603,6 +1626,48 @@ export class AgentManager {
   timeline(agentId: string, limit: number) {
     this.mustGet(agentId);
     return this.store.listTimeline(agentId, limit);
+  }
+
+  /** The files the agent and its workers changed (contract: shared/src/changes.ts), newest change first. Throws 404 for an unknown agent. */
+  changes(id: string): AgentChangesResponse {
+    this.mustGet(id);
+    return { files: changedFiles(this.rawEdits(id, null), this.getSettings().workspaceDir) };
+  }
+
+  /** Every change the agent and its workers made to one file, oldest first. Throws 404 for an unknown agent. */
+  fileDiff(id: string, filePath: string): FileDiffResponse {
+    this.mustGet(id);
+    return diffOf(this.rawEdits(id, null), filePath, this.getSettings().workspaceDir);
+  }
+
+  /**
+   * ConsoleAgents: the changed pages the console opens at `finish` (the agent's and its team's since it last finished), newest first,
+   * at most MAX_PAGE_CHECKS, only the ones still on disk; `notChecked` counts the pages beyond the cap.
+   */
+  pagesForFinish(id: string): { pages: Array<{ path: string; label: string }>; notChecked: number } {
+    this.mustGet(id);
+    const files = changedFiles(this.rawEdits(id, this.store.lastTimelineAt(id, 'finished')), this.getSettings().workspaceDir);
+    const { pages, notChecked } = pagesToCheck(files.filter((f) => fs.existsSync(f.path)));
+    return { pages: pages.map((p) => ({ path: p.path, label: p.label })), notChecked };
+  }
+
+  /**
+   * The successful file edits of the agent and every agent it spawned (archived ones too), those after `since` when given.
+   * Scratch files in the system temp folder are left out: they are not changes to the project.
+   */
+  private rawEdits(id: string, since: string | null): RawEdit[] {
+    const workspace = this.getSettings().workspaceDir;
+    const tmpDir = os.tmpdir();
+    const out: RawEdit[] = [];
+    for (const agentId of [id, ...this.store.listTeamIds(id)]) {
+      const live = this.runtimes.get(agentId)?.config;
+      const config = live ?? this.store.getAgent(agentId)?.config;
+      if (!config) continue;
+      const cwd = config.cwd ?? workspace;
+      const edits = editsOf(this.store.listEditItems(agentId), { id: agentId, name: config.name, cwd });
+      for (const e of edits) if ((since === null || e.at > since) && !isScratch(e.path, cwd, tmpDir)) out.push(e);
+    }
+    return out;
   }
 
   /** The whole team's timeline (every agent), newest first. */

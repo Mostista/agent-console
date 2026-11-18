@@ -12,9 +12,11 @@ import {
   type Board,
   boardCounts,
   type MessagePolicy,
+  type PageCheck,
   type PermissionMode,
   type ServerMessage,
 } from '@console/shared';
+import type { PageCheckResult } from './page-check.js';
 import {
   formatRoster,
   formatTeam,
@@ -98,7 +100,9 @@ export interface ConsoleAgents {
   /** Who agents may message. */
   messagePolicy(): MessagePolicy;
   /** The agent called `finish`: its turn ends, then it is stopped and moved to the shelf. Throws when it already finished. */
-  requestFinish(id: string, input: { outcome: string; decisions: string[] }): void;
+  requestFinish(id: string, input: { outcome: string; decisions: string[]; checks?: PageCheck[]; pagesNotChecked?: number }): void;
+  /** The changed pages (the agent's and its team's since it last finished, still on disk) the console opens at `finish`, and how many more there are. */
+  pagesForFinish(id: string): { pages: Array<{ path: string; label: string }>; notChecked: number };
   /** Creates a worker of `parentId` (owning `owns`) and sends it its task. Throws an ApiError with a short message when it cannot. */
   spawnSubagent(parentId: string, input: { name: string; task: string; owns: string[] }): AgentSummary;
   /** Names of the agent's workers that keep it from finishing: every unfinished one that owes it a result (asking ones included). */
@@ -149,6 +153,23 @@ export const VERIFIED_BOUNCE = '[console] your report has no Verified section: r
 /** The refusal of `spawn` and `team` for a top-level agent whose role is not orchestrator. */
 export const NOT_ORCHESTRATOR = 'error: only an orchestrator can spawn workers';
 
+const errorsWord = (n: number): string => `${n} error${n === 1 ? '' : 's'}`;
+
+/** What the agent reads when the console opened its changed pages at `finish` and found errors: the finish is refused once. */
+export function pageRefusal(bad: ReadonlyArray<Pick<PageCheck, 'label' | 'errors' | 'found'>>): string {
+  const tail = 'Get this fixed and call finish again. A second finish goes through and shows the user these errors on your report.';
+  const list = (p: Pick<PageCheck, 'errors' | 'found'>) => [...p.errors.map((e) => `- ${e}`), ...(p.found > p.errors.length ? [`- and ${p.found - p.errors.length} more`] : [])];
+  if (bad.length === 1) {
+    const page = bad[0]!;
+    return [`error: you cannot finish yet: the console opened ${page.label} itself and found ${errorsWord(page.found)}:`, ...list(page), tail].join('\n');
+  }
+  return [
+    `error: you cannot finish yet: the console opened ${bad.length} pages itself and found errors:`,
+    ...bad.flatMap((p) => [`${p.label}: ${errorsWord(p.found)}`, ...list(p)]),
+    tail,
+  ].join('\n');
+}
+
 function routingOf(a: AgentLite): RoutingAgent {
   return { id: a.id, name: a.name, role: a.role, reportsTo: a.reportsTo, spawnedBy: a.spawnedBy };
 }
@@ -162,6 +183,8 @@ export interface ConsoleServiceOptions {
   guard?: LoopGuard;
   /** Message log and timeline. Default: one over `store` and `broadcast`. */
   journal?: Journal;
+  /** Opens one changed page headless at `finish` (the real one: runPageCheck with the check helper). Never rejects. */
+  checkPage: (file: string) => Promise<PageCheckResult>;
 }
 
 /** The answer to a permission prompt, in the JSON shape Claude Code expects from a permission prompt tool. */
@@ -274,11 +297,17 @@ export class ConsoleService {
   private readonly turnBackground = new Set<string>();
   /** Top-level agents that called `request` in the turn in progress: such a turn waits for the user, even when the answer is already in. */
   private readonly turnAsked = new Set<string>();
+  private readonly checkPage: (file: string) => Promise<PageCheckResult>;
+  /** Agents whose `finish` is running the page check now: a second call waits for the first one's reply. */
+  private readonly checking = new Set<string>();
+  /** When an agent's `finish` was last refused for page errors. The refusal is spent once: see refusedForPages. In memory. */
+  private readonly pageRefused = new Map<string, string>();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ConsoleServiceOptions) {
     this.store = options.store;
     this.agents = options.agents;
+    this.checkPage = options.checkPage;
     this.broadcast = options.broadcast;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => undefined);
@@ -722,7 +751,47 @@ export class ConsoleService {
    * The agent says its whole task is done: refused with a short reason, or accepted. Once accepted the manager stops it after the
    * current turn and fills in who it worked with, how long it took and the tokens used. Returns the short reply the agent sees.
    */
-  finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): string {
+  async finish(agentId: string, input: { outcome?: unknown; decisions?: unknown }): Promise<string> {
+    // A dry run first: every refusal and the "waiting:" reply come back before any page is opened, and nothing changes.
+    const early = this.finishNow(agentId, input, null);
+    if (early !== null) return early;
+    if (this.checking.has(agentId)) return 'error: your finish is already being checked: wait for its reply';
+    this.checking.add(agentId);
+    let checks: PageCheck[];
+    let notChecked: number;
+    try {
+      const { pages, notChecked: n } = this.agents.pagesForFinish(agentId);
+      notChecked = n;
+      checks = await Promise.all(pages.map(async (p) => ({ path: p.path, label: p.label, ...(await this.checkPage(p.path)) })));
+    } finally {
+      this.checking.delete(agentId);
+    }
+    // A page with errors refuses the finish once; whatever the next finish finds goes on the report. A page that could not be checked never refuses.
+    const bad = checks.filter((c) => !c.ok && c.mode !== 'none');
+    if (bad.length > 0 && !this.refusedForPages(agentId)) {
+      this.pageRefused.set(agentId, this.iso());
+      this.journal.event(agentId, 'error', `Page check: ${bad.map((c) => `${c.label} has ${errorsWord(c.found)}`).join(', ')}; finish refused once`);
+      return pageRefusal(bad);
+    }
+    // Validated again: things may have changed while the pages were open.
+    const reply = this.finishNow(agentId, input, { checks, pagesNotChecked: notChecked })!;
+    if (!reply.startsWith('error:') && !reply.startsWith('waiting:')) this.pageRefused.delete(agentId);
+    return reply;
+  }
+
+  /** True when this agent's finish was already refused for page errors since it last finished (by itself, or marked by the user). */
+  private refusedForPages(agentId: string): boolean {
+    const at = this.pageRefused.get(agentId);
+    if (at === undefined) return false;
+    const finishedAt = this.store.lastTimelineAt(agentId, 'finished');
+    return finishedAt === null || finishedAt < at;
+  }
+
+  /**
+   * The body of `finish`. With `accept` null it is a dry run: the refusal or "waiting:" reply, or null where the finish would be
+   * accepted, and nothing changed. With `accept` it finishes and passes the page checks on to the report.
+   */
+  private finishNow(agentId: string, input: { outcome?: unknown; decisions?: unknown }, accept: { checks: PageCheck[]; pagesNotChecked: number } | null): string | null {
     this.mustAgent(agentId);
     if (this.isSubagent(agentId)) return 'error: workers do not finish themselves: your parent retires you when it finishes';
     const outcome = str(input.outcome)?.trim();
@@ -751,7 +820,7 @@ export class ConsoleService {
     const running = this.runningWorkers(agentId);
     if (running.length > 0 && this.openWork(agentId, true, stale.length > 0, true) === null) {
       const roster = this.rosterLine(agentId);
-      return `waiting: ${running.length} worker${running.length === 1 ? '' : 's'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}); finish again when they report${roster === '' ? '' : `\n${roster}`}`;
+      return `waiting: ${running.length} worker${running.length === 1 ? '' : 's'} still running (${running.slice(0, 4).join(', ')}${running.length > 4 ? ', ...' : ''}). End your turn now: the result arrives as a message, then call finish.${roster === '' ? '' : `\n${roster}`}`;
     }
     if (this.openWork(agentId, true, stale.length > 0) !== null) {
       // Full wording, board left untouched. Workers still out get the roster line, so the refusal shows who they are.
@@ -760,8 +829,9 @@ export class ConsoleService {
     }
     const decided = stale.map((q) => `Decided myself: ${clip(q.title.replace(/\s+/g, ' ').trim(), MAX_DECISION - 30)} (no answer)`);
     decisions = [...decisions, ...decided].slice(0, MAX_DECISIONS);
+    if (accept === null) return null;
     try {
-      this.agents.requestFinish(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions });
+      this.agents.requestFinish(agentId, { outcome: clip(outcome, MAX_OUTCOME), decisions, checks: accept.checks, pagesNotChecked: accept.pagesNotChecked });
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
     }

@@ -144,7 +144,7 @@ describe('the manager and the finish-stop hook', () => {
     expect(pid).toBeDefined();
 
     // The agent's finish call reaches the console while the turn runs; then the hook ends the turn (the fake CLI plays that part).
-    expect(rt.console.finish(w, { outcome: 'Wrote the intro.' })).toBe(OK);
+    expect(await rt.console.finish(w, { outcome: 'Wrote the intro.' })).toBe(OK);
     await until(() => rt.manager.getAgent(w).finished !== null);
 
     const items = rt.manager.transcript(w, 0, 100).items;

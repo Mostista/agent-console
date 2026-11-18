@@ -35,8 +35,11 @@ need it once. `npm start` builds the app and serves it on one port.
 3. Questions for you arrive in the **Inbox**. Answer there, or ignore them: after ten minutes the agent decides for
    itself and says so in its report.
 4. **Activity** (next to Inbox) is one feed of everything the team did.
-5. When the orchestrator is done, its report is the last card in its chat: what was done, who did what, the decisions it
-   made. Write to it again to continue.
+5. The **Files** tab of an agent lists every file it changed, and for an orchestrator its workers' files too. Click a
+   file to see each change as a diff.
+6. When the orchestrator is done, its report is the last card in its chat: what was done, who did what, the decisions it
+   made, the files that changed, and what the console saw when it opened the changed pages itself. Write to it again to
+   continue.
 
 What you can rely on:
 

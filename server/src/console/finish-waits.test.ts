@@ -15,7 +15,7 @@ function setup() {
 }
 
 /** The wait ends with the roster line, like the refusals. */
-const WAITING = /^waiting: 1 worker still running \(hang\); finish again when they report\nteam: hang working <1m$/;
+const WAITING = /^waiting: 1 worker still running \(hang\). End your turn now: the result arrives as a message, then call finish.\nteam: hang working <1m$/;
 
 describe('finish with running workers', () => {
   it('replies a wait without the error prefix, and nothing changes', async () => {
@@ -33,7 +33,7 @@ describe('finish with running workers', () => {
     const { svc, boss } = setup();
     svc.spawn(boss, { owns: [], name: 'a', task: 'hang' });
     svc.spawn(boss, { owns: [], name: 'b', task: 'hang' });
-    expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^waiting: 2 workers still running \(a, b\); finish again when they report\nteam: a working <1m · b working <1m$/);
+    expect(await svc.finish(boss, { outcome: 'Done' })).toMatch(/^waiting: 2 workers still running \(a, b\). End your turn now: the result arrives as a message, then call finish.\nteam: a working <1m · b working <1m$/);
   });
 
   it('a later finish succeeds once the workers have reported', async () => {

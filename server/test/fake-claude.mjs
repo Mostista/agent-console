@@ -3,7 +3,7 @@
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "bash"
 // (tool_use + tool_result), "bgbash" (the same with a Bash call that has run_in_background: true), "fail" (a turn that ends with is_error), "failall" (that turn and every later turn of the process fail),
 // "limit" / "limitweekly" (a turn the plan refuses: the real session-limit / weekly-limit result text, is_error), "longtool" (a Bash call
-// with a 30 min time-out that never returns), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
+// with a 30 min time-out that never returns), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a finish tool call with no closing text, as the finish-stop hook does), "write <name> [<name>...]" (one Write call per name: the file is written in the working folder, the result says created or updated), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
 // The console's handoff ask ("[console] ... handoff_note ..." / "... handoff note ...") takes 300 ms, so a test can save a note before the turn ends.
 // A worker's task carries the user's request after the brief (service.ts REQUEST_HEADING): the special texts are matched on the brief alone.
 // Context: every turn reports about 1.2k + 100 per turn (cache_read grows with the turn count), so a threshold of 1000 is past from the first turn.
@@ -118,6 +118,21 @@ async function handle(full, content = full) {
     await sleep(20);
     out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'v24.0.0', is_error: false }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
     if (text === 'busy') return new Promise(() => {}); // mid-turn for good: a silent worker
+  }
+
+  if (text.startsWith('write ')) {
+    // One Write call per name: the file is written in the working folder and the result says created or updated, like the real CLI.
+    for (const name of text.slice('write '.length).split(/\s+/).filter(Boolean)) {
+      const file = path.resolve(process.cwd(), name);
+      const existed = fs.existsSync(file);
+      const content = `<!doctype html>\n<title>${name}</title>\n<p>${turn}</p>\n`;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+      const toolId = `toolu_${uid()}`;
+      out({ type: 'assistant', message: { id: mid + 'w', model, role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'Write', input: { file_path: file, content } }], usage: usage() }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+      const said = existed ? `The file ${file} has been updated successfully.` : `File created successfully at: ${file}`;
+      out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: said, is_error: false }] }, parent_tool_use_id: null, uuid: uid(), session_id: sessionId });
+    }
   }
 
   if (text === 'longtool') {

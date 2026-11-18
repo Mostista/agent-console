@@ -66,7 +66,7 @@ describe('onAgentIdle: the card', () => {
     expect(svc.onAgentIdle('ghost', QUESTION)).toBeNull();
     rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
-    expect(svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
+    expect(await svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => rt.manager.getAgent(w).finished != null);
     expect(svc.onAgentIdle(w, QUESTION)).toBeNull();
     expect(items(rt, sub)).toEqual([]);
@@ -173,7 +173,7 @@ describe('the finish guard and chat cards', () => {
   it('a chat card does not hold up finish and is expired by it; a tool question does hold it up', async () => {
     const { rt, svc, w } = setup();
     const card = svc.onAgentIdle(w, QUESTION)!;
-    expect(svc.finish(w, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    expect(await svc.finish(w, { outcome: 'done' })).toMatch(/^ok: you are finished/);
     expect(rt.store.getInboxItem(card.id)!.status).toBe('expired');
     await until(() => rt.manager.getAgent(w).finished != null);
   });
@@ -215,7 +215,7 @@ describe('end to end with the fake CLI: the turn ends asking', () => {
     const { rt, svc, w } = setup();
     rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
-    expect(svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
+    expect(await svc.finish(w, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => rt.manager.getAgent(w).finished != null);
     expect(items(rt, w)).toEqual([]);
   });

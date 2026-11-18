@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { AgentManager, DEFAULT_HANDOFF_THRESHOLD, type McpServerSpec } from './agent/manager.js';
 import { ROLE_DEFAULTS } from './agent/roles.js';
 import { config, repoRoot, resolveClaudeExe } from './config.js';
+import { runPageCheck, type PageCheckResult } from './console/page-check.js';
 import { ConsoleService } from './console/service.js';
 import { Hub } from './hub.js';
 import { Store } from './store.js';
@@ -24,6 +25,8 @@ export interface RuntimeOptions {
   log?: (message: string) => void;
   /** The clock the manager and the console service share (tests: a fake one). Default Date.now. */
   now?: () => number;
+  /** How the console opens a changed page at `finish` (tests: a fake). Default: the check helper (server/hooks/console-check.mjs). */
+  checkPage?: (file: string) => Promise<PageCheckResult>;
 }
 
 export interface Runtime {
@@ -77,7 +80,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     log: options.log,
     now: options.now,
   });
-  const consoleService = new ConsoleService({ store, agents: manager, broadcast: (m) => hub.broadcast(m), log: options.log, now: options.now });
+  const consoleService = new ConsoleService({
+    store,
+    agents: manager,
+    broadcast: (m) => hub.broadcast(m),
+    log: options.log,
+    now: options.now,
+    checkPage: options.checkPage ?? ((file) => runPageCheck(config.checkHelper, file)),
+  });
   manager.attachConsole(consoleService);
   return { store, hub, manager, console: consoleService, sprites };
 }

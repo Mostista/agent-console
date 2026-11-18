@@ -571,6 +571,11 @@ export class Store {
     return this.all('SELECT * FROM agents WHERE archived_at IS NULL ORDER BY rowid').map(toAgentRow);
   }
 
+  /** Ids of every agent whose parent is `parentId` (spawned_by), archived ones included, in creation order. */
+  listTeamIds(parentId: string): string[] {
+    return this.all('SELECT id FROM agents WHERE spawned_by = ? ORDER BY rowid', parentId).map((r) => String(r.id));
+  }
+
   getAgent(id: string): AgentRow | undefined {
     const row = this.get('SELECT * FROM agents WHERE id = ?', id);
     return row ? toAgentRow(row) : undefined;
@@ -739,6 +744,12 @@ export class Store {
     return this.all('SELECT * FROM timeline_events WHERE agent_id = ? ORDER BY at DESC, rowid DESC LIMIT ?', agentId, limit).map(toTimelineEvent);
   }
 
+  /** The `at` of the agent's newest timeline event of that kind, or null when it has none. */
+  lastTimelineAt(agentId: string, kind: TimelineKind): string | null {
+    const row = this.get('SELECT at FROM timeline_events WHERE agent_id = ? AND kind = ? ORDER BY at DESC, rowid DESC LIMIT 1', agentId, kind);
+    return row ? String(row.at) : null;
+  }
+
   /** The whole team's timeline (every agent, deleted ones included), newest first. */
   listTeamTimeline(limit: number): TimelineEvent[] {
     return this.all('SELECT * FROM timeline_events ORDER BY at DESC, rowid DESC LIMIT ?', limit).map(toTimelineEvent);
@@ -872,6 +883,17 @@ export class Store {
     return this.all(
       'SELECT json FROM transcript_items WHERE agent_id = ? AND seq > ? ORDER BY seq LIMIT ?',
       agentId, after, limit,
+    ).map((r) => JSON.parse(String(r.json)) as TranscriptItem);
+  }
+
+  /** The agent's Write / Edit / MultiEdit / NotebookEdit calls and every tool result, in seq order (no chat text is loaded). */
+  listEditItems(agentId: string): TranscriptItem[] {
+    return this.all(
+      `SELECT json FROM transcript_items WHERE agent_id = ?
+         AND ((json_extract(json, '$.kind') = 'tool_call' AND json_extract(json, '$.name') IN ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'))
+              OR json_extract(json, '$.kind') = 'tool_result')
+       ORDER BY seq`,
+      agentId,
     ).map((r) => JSON.parse(String(r.json)) as TranscriptItem);
   }
 

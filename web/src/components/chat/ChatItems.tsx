@@ -15,6 +15,7 @@ import {
   isClampedNote,
   overflowsLines,
   spawnInfo,
+  toolStatus,
   type AgentEntry,
   type Block,
   type ImageSource,
@@ -354,7 +355,7 @@ const ToolCard = memo(function ToolCard({ call, result, images }: { call: ToolCa
   const input = JSON.stringify(call.input, null, 2);
   const out = result ? clipOutput(result.preview, all) : null;
   const serverTruncated = result !== null && result.fullLength > result.preview.length;
-  const status = result === null ? 'running' : result.ok ? 'ok' : 'error';
+  const status = toolStatus(call.name, result);
   return (
     <div className={`tool${open ? ' open' : ''}`}>
       <button type="button" className="tool-head" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -362,7 +363,7 @@ const ToolCard = memo(function ToolCard({ call, result, images }: { call: ToolCa
         <span className="t-name">{toolDisplayName(call.name)}</span>
         <span className="t-arg">{toolArgSummary(call.name, call.input)}</span>
         <span className="t-dur">{formatDuration(result?.durationMs)}</span>
-        <span className={`t-ok ${status}`}>{status}</span>
+        <span className={`t-ok ${status.tone}`}>{status.label}</span>
       </button>
       {images.length > 0 && (
         <div className="tool-images">

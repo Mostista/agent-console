@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { AgentMessageRecord, AgentSummary, GenerationInfo, TimelineEvent } from '@console/shared';
+import type { AgentChangesResponse, AgentMessageRecord, AgentSummary, FileDiffResponse, GenerationInfo, TimelineEvent } from '@console/shared';
 import type { AgentManager } from '../agent/manager.js';
 import { badRequest } from '../errors.js';
 import { parseMessagesQuery, parseTimelineQuery } from '../validate.js';
@@ -42,6 +42,16 @@ export async function registerGraphRoutes(app: FastifyInstance, deps: GraphRoute
   app.get<{ Params: { id: string } }>('/api/agents/:id/timeline', async (req): Promise<{ events: TimelineEvent[] }> => {
     const { limit } = parseTimelineQuery(req.query);
     return { events: manager.timeline(req.params.id, limit) };
+  });
+
+  // What the agent and its workers changed (contract: shared/src/changes.ts).
+  app.get<{ Params: { id: string } }>('/api/agents/:id/changes', async (req): Promise<AgentChangesResponse> => manager.changes(req.params.id));
+
+  // Every change to one file; `path` is ChangedFile.path.
+  app.get<{ Params: { id: string } }>('/api/agents/:id/changes/diff', async (req): Promise<FileDiffResponse> => {
+    const p = (req.query as { path?: unknown } | undefined)?.path;
+    if (typeof p !== 'string' || p.trim() === '') throw badRequest('path is required');
+    return manager.fileDiff(req.params.id, p);
   });
 
   // The whole team's timeline, newest first.

@@ -510,6 +510,24 @@ export function parseResultMessage(text: string): ResultMessage | null {
   return null;
 }
 
+/** Tools of the console's own MCP server. */
+const CONSOLE_TOOL_PREFIX = 'mcp__console__';
+
+/**
+ * The word on a tool card. The console's own tools answer a refusal in plain text ("error: ...", "not started: ...") and a wait as
+ * "waiting: ...", so the call itself succeeded: "ok" there would say the wrong thing.
+ */
+export function toolStatus(name: string, result: Pick<ToolResultItem, 'ok' | 'preview'> | null): { label: string; tone: 'ok' | 'running' | 'error' } {
+  if (result === null) return { label: 'running', tone: 'running' };
+  if (!result.ok) return { label: 'error', tone: 'error' };
+  if (name.startsWith(CONSOLE_TOOL_PREFIX)) {
+    const reply = result.preview.trimStart();
+    if (reply.startsWith('error:') || reply.startsWith('not started:')) return { label: 'refused', tone: 'error' };
+    if (reply.startsWith('waiting:')) return { label: 'waiting', tone: 'running' };
+  }
+  return { label: 'ok', tone: 'ok' };
+}
+
 export interface SpawnInfo {
   /** The name the worker really got: the server may add a suffix (-2), which its answer ("Started <name>.") reports. */
   name: string;

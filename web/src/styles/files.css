@@ -1,0 +1,167 @@
+/* Agent panel: Files tab (what the agent and its workers changed). Same density as the Timeline and Requests panes. */
+.fp {
+  padding: var(--sp-8) var(--sp-9) 24px;
+}
+.fp-err {
+  margin-bottom: var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.fp-note {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.fp-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fc {
+  border-bottom: 1px solid var(--border);
+}
+.fc:last-child {
+  border-bottom: 0;
+}
+.fc-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+.fc-head {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: var(--sp-4);
+  padding: 7px 0;
+  font-size: var(--fs-sm2);
+  line-height: 1.45;
+}
+.fc-chev {
+  align-self: start;
+  width: 12px;
+  height: 12px;
+  margin-top: 3px;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+.fc-head[aria-expanded='true'] .fc-chev {
+  transform: rotate(90deg);
+}
+.fc-head:hover .fc-chev {
+  color: var(--text);
+}
+.fc-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.fc-label {
+  overflow-wrap: anywhere;
+}
+.fc-label .mono {
+  font-size: var(--fs-sm);
+}
+.fc-new {
+  display: inline-block;
+  height: 16px;
+  margin-left: var(--sp-3);
+  padding: 0 5px;
+  font-size: var(--fs-2xs);
+  line-height: 14px;
+  vertical-align: 1px;
+}
+.fc-meta {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.fc-n {
+  display: inline-flex;
+  gap: var(--sp-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.fc-add {
+  color: var(--success);
+}
+.fc-del {
+  color: var(--danger);
+}
+.fc-open {
+  width: 24px;
+  height: 24px;
+  margin-top: 4px;
+}
+.fc-open .ico {
+  width: 13px;
+  height: 13px;
+}
+
+/* the changes of one file, oldest first */
+.fc-diff {
+  padding: 0 0 var(--sp-5) 22px;
+}
+.fd-part + .fd-part {
+  margin-top: var(--sp-5);
+}
+.fd-h {
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.fd-none,
+.fd-cut {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.fd-cut {
+  margin-top: var(--sp-2);
+}
+.fd-code {
+  overflow-x: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font-size: var(--fs-xs);
+  line-height: 17px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+/* as wide as the longest line, so a tint runs the full width when the block scrolls */
+.fd-lines {
+  width: max-content;
+  min-width: 100%;
+  padding: var(--sp-2) 0;
+}
+.fd-l {
+  min-height: 17px;
+  padding-right: var(--sp-5);
+  white-space: pre;
+}
+.fd-l.add {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+}
+.fd-l.del {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.fd-l.ctx {
+  color: var(--muted);
+}
+.fd-g {
+  display: inline-block;
+  width: 2ch;
+  padding-left: var(--sp-3);
+  box-sizing: content-box;
+  color: var(--muted);
+  user-select: none;
+}
+.fd-l.add .fd-g {
+  color: var(--success);
+}
+.fd-l.del .fd-g {
+  color: var(--danger);
+}

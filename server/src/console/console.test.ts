@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { InboxItem, ServerMessage } from '@console/shared';
-import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
+import { buildTestApp, fakeCheckPage, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { subagentPrompt } from '../agent/subagent.js';
 import { ROLE_PROMPTS } from '../agent/roles.js';
 import { config } from '../config.js';
@@ -301,7 +301,7 @@ describe('permission prompts (approve)', () => {
     const { rt, svc, w1 } = team(true);
     svc.approveStart(w1, { tool_name: 'Bash', input: {} });
     svc.request(w1, { title: 'plain', kind: 'question' }); // routed to an orchestrator: not stored
-    new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined });
+    new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined, checkPage: fakeCheckPage });
     expect(rt.store.listInboxItems({ status: 'pending' })).toEqual([]);
     expect(rt.store.listInboxItems().map((i) => i.status)).toEqual(['expired']);
   });

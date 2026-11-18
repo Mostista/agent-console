@@ -1,5 +1,7 @@
 import type {
+  AgentChangesResponse,
   AgentFilesResponse,
+  FileDiffResponse,
   AgentSummary,
   ImageInput,
   UploadAttachmentResponse,
@@ -108,6 +110,10 @@ export const api = {
     const res = await secretFetch(`/api/agents/${id}/files?q=${encodeURIComponent(q)}`, { signal });
     return (await res.json()) as AgentFilesResponse;
   },
+  /** Files the agent (and, for an agent with workers, its workers) changed with the file tools, newest first. */
+  changes: (id: string) => request<AgentChangesResponse>('GET', `/api/agents/${id}/changes`),
+  /** Every change to one file, oldest first; `path` is `ChangedFile.path`. */
+  fileDiff: (id: string, path: string) => request<FileDiffResponse>('GET', `/api/agents/${id}/changes/diff?path=${encodeURIComponent(path)}`),
   pauseAll: () => request<PauseAllResponse>('POST', '/api/agents/pause-all'),
   /** Ends a pause-all without sending a message. */
   resume: () => request<ResumeResponse>('POST', '/api/agents/resume'),

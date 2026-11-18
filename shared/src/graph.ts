@@ -14,6 +14,8 @@
  * - GET   /api/timeline?limit=200                 → `{ events: TimelineEvent[] }` of every agent, newest first (limit 1..500)
  */
 
+import type { PageCheck, ReportFile } from './changes.js';
+
 export interface AgentPosition {
   x: number;
   y: number;
@@ -29,6 +31,14 @@ export interface CompletionReport {
   decisions: string[];
   /** 'agent': written by the agent through the `finish` tool. 'summary': built by the console for free (milestones, messages, last reply). */
   source: 'agent' | 'summary';
+  /** Files the agent and its workers changed since it last finished, newest first, at most MAX_REPORT_FILES. Absent on reports from before this was recorded. */
+  files?: ReportFile[];
+  /** How many files changed in all (`files` may be cut). */
+  filesTotal?: number;
+  /** The changed pages the console opened itself when the agent called `finish`. Absent when no page changed or the user marked it finished. */
+  checks?: PageCheck[];
+  /** Changed pages beyond MAX_PAGE_CHECKS that were not opened. */
+  pagesNotChecked?: number;
 }
 
 export interface FinishedInfo {

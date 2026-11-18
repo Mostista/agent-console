@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { DEFAULT_NOTIFICATIONS, type AgentMessageRecord, type AgentSummary, type ServerMessage, type TimelineEvent } from '@console/shared';
+import { DEFAULT_NOTIFICATIONS, type AgentChangesResponse, type FileDiffResponse, type AgentMessageRecord, type AgentSummary, type ServerMessage, type TimelineEvent } from '@console/shared';
 import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 
 const runtimes: TestRuntime[] = [];
@@ -470,5 +470,54 @@ describe('settings: notifications', () => {
     expect(JSON.parse(rt.store.getSetting('notifications')!)).toEqual(next);
     rt.store.setSetting('notifications', '{ not json');
     expect(rt.manager.getSettings().notifications).toEqual(DEFAULT_NOTIFICATIONS); // garbage falls back to the defaults
+  });
+});
+
+describe('GET /api/agents/:id/changes and /changes/diff', () => {
+  const write = async (rt: TestRuntime, id: string, names: string) => {
+    rt.manager.sendMessage(id, `write ${names}`, { origin: 'user' });
+    await until(() => rt.manager.transcript(id, 0, 1000).items.some((i) => i.kind === 'assistant_text' && i.text === `echo: write ${names}`) && stateOf(rt, id) === 'waiting');
+  };
+
+  it('lists the files the agent changed, newest first, and the diff of one file', async () => {
+    const { rt, app, w1 } = await setup();
+    expect((await app.inject({ method: 'GET', url: `/api/agents/${w1}/changes` })).json()).toEqual({ files: [] });
+    await write(rt, w1, 'site/index.html');
+    await write(rt, w1, 'site/index.html app.js');
+    const res = await app.inject({ method: 'GET', url: `/api/agents/${w1}/changes` });
+    expect(res.statusCode).toBe(200);
+    const { files } = res.json() as AgentChangesResponse;
+    expect(files.map((f) => f.label).sort()).toEqual(['app.js', 'site/index.html']);
+    const page = files.find((f) => f.label === 'site/index.html')!;
+    expect(page).toMatchObject({ created: true, added: 6, removed: 0 });
+    expect(page.edits.map((e) => [e.tool, e.created, e.agentName])).toEqual([['Write', true, 'scraper'], ['Write', false, 'scraper']]);
+
+    const diff = await app.inject({ method: 'GET', url: `/api/agents/${w1}/changes/diff?path=${encodeURIComponent(page.path)}` });
+    expect(diff.statusCode).toBe(200);
+    const body = diff.json() as FileDiffResponse;
+    expect(body).toMatchObject({ path: page.path, label: 'site/index.html' });
+    expect(body.parts).toHaveLength(2);
+    expect(body.parts[0]!.lines.every((l) => l.t === '+')).toBe(true);
+    expect(body.parts[0]!.lines).toHaveLength(3);
+    expect(body.parts[0]!.cut).toBe(0);
+    expect((await app.inject({ method: 'GET', url: `/api/agents/${w1}/changes/diff?path=nope.js` })).json()).toMatchObject({ label: 'nope.js', parts: [] });
+  });
+
+  it("an orchestrator's changes include its workers'", async () => {
+    const { rt, app, boss } = await setup();
+    rt.console.spawn(boss, { owns: ['page.html'], name: 'maker', task: 'write page.html' });
+    const maker = rt.manager.listAgents().find((a) => a.config.name === 'maker')!.config.id;
+    await until(() => rt.manager.transcript(maker, 0, 1000).items.some((i) => i.kind === 'tool_result'));
+    await until(() => (rt.manager.changes(boss).files.length === 1));
+    const { files } = (await app.inject({ method: 'GET', url: `/api/agents/${boss}/changes` })).json() as AgentChangesResponse;
+    expect(files.map((f) => [f.label, f.edits[0]!.agentName])).toEqual([['page.html', 'maker']]);
+  });
+
+  it('a missing or empty path is a 400; an unknown agent is a 404', async () => {
+    const { app, w1 } = await setup();
+    expect((await app.inject({ method: 'GET', url: `/api/agents/${w1}/changes/diff` })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: `/api/agents/${w1}/changes/diff?path=` })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: '/api/agents/ghost/changes' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/agents/ghost/changes/diff?path=a.js' })).statusCode).toBe(404);
   });
 });

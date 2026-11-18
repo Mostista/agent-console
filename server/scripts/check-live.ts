@@ -3,8 +3,8 @@
  * throwaway data folder and drives REAL agents through the HTTP API, the way the web app does. It uses the Max plan.
  *
  *   npm run check:live                         the team, pause and member scenarios
- *   npm run check:live -- --only team          one scenario (team | pause | member | restart)
- *   npm run check:live -- --all                also the restart scenario
+ *   npm run check:live -- --only team          one scenario, or several with commas (team | pause | member | restart | bigteam | handoff)
+ *   npm run check:live -- --all                also the restart, bigteam and handoff scenarios
  *   npm run check:live -- --orchestrator claude-opus-5-5 --keep
  *
  * Every line is one clause of docs/ARCHITECTURE.md checked on a real run. Exits non-zero when a check fails. `--keep` leaves the
@@ -123,7 +123,8 @@ function teamChecks(orch: string, folder: string, files: string[]): void {
   check('no shell command that writes a project file went through', slipped.length === 0, slipped.join(' | '));
   check('every spawned worker delivered a report', team.every((w) => (w.reports ?? 0) >= 1), team.map((w) => `${w.config.name}:${w.reports ?? 0}`).join(' '));
   check('no worker was reported as failed', !userTexts(orch).some((t) => /^\[result from [^\]]+\] failed:/m.test(t)));
-  check('the orchestrator got no "still working" lines', !userTexts(orch).some((t) => /still working/.test(t)));
+  // Its own handoff note may say a worker is still working: only lines the console wrote count.
+  check('the console sent the orchestrator no "still working" lines', !userTexts(orch).some((t) => /still working/.test(t) && !t.startsWith('[console] You are continuing your own work')));
   const spawned = team.filter((w) => w.config.spawned === true);
   check('finish retired the spawned workers', spawned.every((w) => w.finished != null), `${spawned.filter((w) => w.finished != null).length} of ${spawned.length}`);
   const missing = files.filter((f) => !fs.existsSync(path.join(workspace, folder, f)));
@@ -139,6 +140,20 @@ function teamChecks(orch: string, folder: string, files: string[]): void {
     check('the page loads in a headless browser with no errors', summary.ok === true, `mode ${summary.mode ?? 'none'}, ${(summary.consoleErrors ?? []).length + (summary.pageErrors ?? []).length} errors`);
   }
   console.log(`  tokens: ${tokens([orch, ...team.map((w) => w.config.id)]).toLocaleString('en-US')} (orchestrator ${agent(orch).status.tokensUsedTotal.toLocaleString('en-US')})`);
+}
+
+/** Project files that more than one of these workers wrote or edited, as "file: a+b". Scratch files in the temp folder do not count. */
+function sharedFiles(team: AgentSummary[]): string[] {
+  const tmp = path.resolve(os.tmpdir()).toLowerCase();
+  const writers = new Map<string, Set<string>>();
+  for (const w of team) {
+    for (const c of toolCalls(w.config.id)) {
+      if (!['Write', 'Edit', 'MultiEdit'].includes(c.name) || typeof c.input.file_path !== 'string') continue;
+      const file = path.resolve(c.input.file_path).toLowerCase();
+      if (!file.startsWith(tmp)) writers.set(file, (writers.get(file) ?? new Set()).add(w.config.name));
+    }
+  }
+  return [...writers].filter(([, names]) => names.size > 1).map(([file, names]) => `${path.basename(file)}: ${[...names].join('+')}`);
 }
 
 const working = (w: WorkState): boolean => w === 'working' || w === 'starting';
@@ -205,9 +220,50 @@ const scenarios: Record<string, () => Promise<void>> = {
     check('they were continued with the console line', continued.length === midTurn.length, `${continued.length} of ${midTurn.length}`);
     teamChecks(orch, 'stopwatch', ['index.html', 'styles.css', 'app.js']);
   },
+
+  /** Five workers at the same time: every report arrives, no file has two writers, and the orchestrator is woken for reports, not per worker. */
+  async bigteam() {
+    const orch = await newOrchestrator('lead-big');
+    const pages = ['index.html', 'about.html', 'pricing.html', 'faq.html', 'contact.html'];
+    await say(
+      orch,
+      `Build a five-page static site for a small bakery in the folder site: ${pages.join(', ')}. Every page has its own real content, the same navigation linking all five, and its own stylesheet next to it (index.css, about.css and so on). Give each page with its stylesheet to its own worker and run all five workers at the same time.`,
+    );
+    let peak = 0;
+    const done = await waitFor('the orchestrator to finish', () => {
+      peak = Math.max(peak, workers(orch).filter((w) => working(w.status.work)).length);
+      return agent(orch).finished != null;
+    });
+    if (!done) check('finished in time', false);
+    const team = workers(orch);
+    check('at least five workers were started', team.length >= 5, `${team.length}: ${team.map((w) => w.config.name).join(', ')}`);
+    check('at least three worked at the same moment', peak >= 3, `peak ${peak}`);
+    const shared = sharedFiles(team);
+    check('no project file was written by two workers', shared.length === 0, shared.join(' | '));
+    const wakes = userTexts(orch).filter((t) => t.includes('[result from ')).length;
+    check('reports were delivered together, not one wake-up per worker', wakes >= 1 && wakes < team.length, `${wakes} deliveries for ${team.length} workers`);
+    teamChecks(orch, 'site', pages);
+  },
+
+  /** The orchestrator's context passes its handoff point while workers are out: it continues on a fresh session and nothing is lost. */
+  async handoff() {
+    const orch = await newOrchestrator('lead-handoff');
+    await api('PATCH', `/api/agents/${orch}`, { handoffThreshold: 1000 });
+    await say(orch, 'Build a small countdown timer web app in the folder countdown: index.html, styles.css and app.js. The user sets minutes and seconds, starts, pauses and resets.');
+    if (!(await waitFor('the orchestrator to finish', () => agent(orch).finished != null))) check('finished in time', false);
+    const gens = (await api<{ generations: Array<{ gen: number; reason: string | null }> }>('GET', `/api/agents/${orch}/generations`)).generations;
+    check('the orchestrator handed off at least once', gens.length >= 2 && gens.slice(0, -1).every((g) => g.reason === 'handoff'), `${gens.length} generations`);
+    const continued = userTexts(orch).filter((t) => t.startsWith('[console] You are continuing your own work after a context handoff')).length;
+    check('every new generation started from its own note', continued === gens.length - 1, `${continued} of ${gens.length - 1}`);
+    const notes = toolCalls(orch).filter((c) => c.name.endsWith('handoff_note')).length;
+    check('the notes were written with handoff_note, not rebuilt from the board', notes >= gens.length - 1, `${notes} notes for ${gens.length - 1} handoffs`);
+    const shared = sharedFiles(workers(orch));
+    check('no project file was written by two workers (nothing was done twice)', shared.length === 0, shared.join(' | '));
+    teamChecks(orch, 'countdown', ['index.html', 'styles.css', 'app.js']);
+  },
 };
 
-const chosen = ONLY ? [ONLY] : flag('all') ? ['team', 'pause', 'member', 'restart'] : ['team', 'pause', 'member'];
+const chosen = ONLY ? ONLY.split(',') : flag('all') ? ['team', 'pause', 'member', 'restart', 'bigteam', 'handoff'] : ['team', 'pause', 'member'];
 try {
   for (const name of chosen) {
     const run = scenarios[name];

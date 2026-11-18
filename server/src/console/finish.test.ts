@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { ServerMessage } from '@console/shared';
-import { buildTestApp, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
+import { buildTestApp, fakeCheckPage, makeRuntime, until, type TestRuntime } from '../../test/helpers.js';
 import { PROTOCOL_NOTE } from './protocol.js';
 import { ConsoleService, DECIDED_BY_AGENT_NOTE, STALE_QUESTION_MS } from './service.js';
 
@@ -39,7 +39,7 @@ describe('the finish tool (console service)', () => {
     await until(() => stateOf(rt, w) === 'working' && userTexts(rt, w).includes('slow')); // the turn took the message up
     const pid = rt.manager.inspect(w).pid;
 
-    const reply = svc.finish(w, { outcome: 'Wrote the intro and the body.', decisions: ['Kept it short', '  ', 'Used plain words'] });
+    const reply = await svc.finish(w, { outcome: 'Wrote the intro and the body.', decisions: ['Kept it short', '  ', 'Used plain words'] });
     expect(reply).toBe('ok: you are finished. Reply with one short closing line.');
     // the turn is not cut off: nothing is finished yet
     expect(finishedOf(rt, w)).toBeNull();
@@ -73,7 +73,7 @@ describe('the finish tool (console service)', () => {
     svc.message(w, { to: 'editor', text: 'thanks' });
     svc.message(boss, { to: 'writer', text: 'status?' });
     await until(() => stateOf(rt, w) === 'waiting');
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok/);
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/^ok/);
     await until(() => finishedOf(rt, w) !== null);
     expect(finishedOf(rt, w)!.report.workedWith).toEqual([
       { agentId: peer, name: 'editor' },
@@ -85,42 +85,42 @@ describe('the finish tool (console service)', () => {
     const { rt, svc, w } = setup();
     rt.manager.sendMessage(w, 'hi', { origin: 'user' });
     await until(() => stateOf(rt, w) === 'waiting');
-    expect(svc.finish(w, { outcome: 'All done' })).toMatch(/^ok/);
+    expect(await svc.finish(w, { outcome: 'All done' })).toMatch(/^ok/);
     await until(() => finishedOf(rt, w) !== null);
     expect(rt.manager.inspect(w).pid).toBeUndefined();
     // and one that never ran at all
     const fresh = rt.manager.createAgent({ name: 'fresh', role: 'worker' }).config.id;
-    svc.finish(fresh, { outcome: 'Nothing to do' });
+    await svc.finish(fresh, { outcome: 'Nothing to do' });
     await until(() => finishedOf(rt, fresh) !== null);
     expect(finishedOf(rt, fresh)!.report.outcome).toBe('Nothing to do');
   });
 
-  it('validates its input with short errors and changes nothing', () => {
+  it('validates its input with short errors and changes nothing', async () => {
     const { rt, svc, w } = setup();
-    expect(svc.finish(w, {})).toBe('error: outcome is required');
-    expect(svc.finish(w, { outcome: '  ' })).toBe('error: outcome is required');
-    expect(svc.finish(w, { outcome: 'x', decisions: 'one' })).toBe('error: decisions must be a list of strings');
-    expect(svc.finish(w, { outcome: 'x', decisions: [1] })).toBe('error: decisions must be a list of strings');
+    expect(await svc.finish(w, {})).toBe('error: outcome is required');
+    expect(await svc.finish(w, { outcome: '  ' })).toBe('error: outcome is required');
+    expect(await svc.finish(w, { outcome: 'x', decisions: 'one' })).toBe('error: decisions must be a list of strings');
+    expect(await svc.finish(w, { outcome: 'x', decisions: [1] })).toBe('error: decisions must be a list of strings');
     expect(finishedOf(rt, w)).toBeNull();
-    expect(() => svc.finish('ghost', { outcome: 'x' })).toThrow(/not found/);
+    await expect(svc.finish('ghost', { outcome: 'x' })).rejects.toThrow(/not found/);
   });
 
   it('caps the outcome, the number of decisions and their length; a second call says it already finished', async () => {
     const { rt, svc, w } = setup();
-    svc.finish(w, { outcome: 'o'.repeat(5000), decisions: Array.from({ length: 12 }, (_, i) => `d${i}${'x'.repeat(500)}`) });
+    await svc.finish(w, { outcome: 'o'.repeat(5000), decisions: Array.from({ length: 12 }, (_, i) => `d${i}${'x'.repeat(500)}`) });
     await until(() => finishedOf(rt, w) !== null);
     const r = finishedOf(rt, w)!.report;
     expect(r.outcome.length).toBeLessThanOrEqual(1500);
     expect(r.decisions).toHaveLength(8);
     expect(r.decisions.every((d) => d.length <= 300)).toBe(true);
-    expect(svc.finish(w, { outcome: 'again' })).toBe('error: you have already finished');
+    expect(await svc.finish(w, { outcome: 'again' })).toBe('error: you have already finished');
   });
 
   it('does nothing when the process is stopped before the turn ends (a crash or stop never finishes an agent)', async () => {
     const { rt, svc, w } = setup();
     rt.manager.sendMessage(w, 'busy', { origin: 'user' }); // a turn that never ends
     await until(() => stateOf(rt, w) === 'working' && userTexts(rt, w).includes('busy'));
-    expect(svc.finish(w, { outcome: 'x' })).toMatch(/^ok/);
+    expect(await svc.finish(w, { outcome: 'x' })).toMatch(/^ok/);
     await rt.manager.stop(w);
     expect(finishedOf(rt, w)).toBeNull();
     expect(stateOf(rt, w)).toBe('stopped');
@@ -135,7 +135,7 @@ describe('the finish tool (console service)', () => {
     // (a suggestion does not hold up `finish`; an unanswered question or approval does, see the guard test below)
     const id = svc.request(w, { title: 'Idea for the user', kind: 'suggestion' }).split(' ')[1]!;
     await rt.manager.pause(w);
-    expect(svc.finish(w, { outcome: 'Done early' })).toMatch(/^ok: you are finished/);
+    expect(await svc.finish(w, { outcome: 'Done early' })).toMatch(/^ok: you are finished/);
     await until(() => finishedOf(rt, w) !== null);
     expect(rt.manager.getAgent(w).status.paused).toBe(false);
     expect(rt.store.getInboxItem(id)!.status).toBe('expired');
@@ -146,7 +146,7 @@ describe('the finish tool (console service)', () => {
     await rt.manager.pause(w);
     rt.manager.sendMessage(w, 'held message', { origin: 'console' });
     expect(rt.manager.getAgent(w).status.queued).toBe(1);
-    expect(svc.finish(w, { outcome: 'Done early' })).toBe('error: you cannot finish yet: 1 message arrived for you during this turn: end your turn, read them, then finish.');
+    expect(await svc.finish(w, { outcome: 'Done early' })).toBe('error: you cannot finish yet: 1 message arrived for you during this turn: end your turn, read them, then finish.');
     expect(rt.manager.getAgent(w).status.queued).toBe(1);
     // a worker its parent retires while the user's message waits for it (paused)
     svc.spawn(boss, { owns: [], name: 'scout', task: 'hello' });
@@ -166,15 +166,15 @@ describe('the finish guard for unanswered requests', () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });
     const q = svc.request(w, { title: 'Which colour scheme?', kind: 'question', options: ['warm', 'cool'] }).split(' ')[1]!;
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: your question "Which colour scheme?" is still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
+    expect(await svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: your question "Which colour scheme?" is still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
     expect(finishedOf(rt, w)).toBeNull();
     const a = svc.request(w, { title: 'Delete the old files?', kind: 'approval' }).split(' ')[1]!;
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
+    expect(await svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
     svc.resolve(q, 'accept', null, 'warm');
     svc.resolve(a, 'veto', null);
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 2 messages arrived for you during this turn/); // the answers, unread
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 2 messages arrived for you during this turn/); // the answers, unread
     await until(() => userTexts(rt, w).length === 2 && settled(rt, w));
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
     await until(() => finishedOf(rt, w) !== null);
   });
 
@@ -183,10 +183,10 @@ describe('the finish guard for unanswered requests', () => {
     rt.manager.updateAgent(w, { reportsTo: null });
     const q = svc.request(w, { title: 'Name for the page?', kind: 'question' }).split(' ')[1]!;
     svc.request(w, { title: 'Maybe add a footer', kind: 'suggestion' });
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: your question/);
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: your question/);
     svc.resolve(q, 'veto', null);
     await until(() => userTexts(rt, w).length === 1 && settled(rt, w)); // the skip, read
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/^ok: you are finished/);
     await until(() => finishedOf(rt, w) !== null);
   });
 
@@ -195,7 +195,7 @@ describe('the finish guard for unanswered requests', () => {
     rt.manager.updateAgent(w, { reportsTo: null });
     let t = Date.now();
     const sent: ServerMessage[] = [];
-    const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: (m) => sent.push(m), now: () => t });
+    const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: (m) => sent.push(m), now: () => t, checkPage: fakeCheckPage });
     expect(STALE_QUESTION_MS).toBe(10 * 60_000);
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }, { id: 'b3', status: 'done' }] });
@@ -204,14 +204,14 @@ describe('the finish guard for unanswered requests', () => {
     const q2 = svc.request(w, { title: 'Ratings?\nstars or hearts', kind: 'question' }).split(' ')[1]!;
     // a minute after the second question: both are young
     t += 5 * 60_000;
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
+    expect(await svc.finish(w, { outcome: 'Done' })).toBe('error: you cannot finish yet: 2 of your questions are still unanswered: end your turn and wait for the reply (after 10 min you may finish).');
     // the first is 10 min old, the second only 9: one fresh question keeps both
     t += 4 * 60_000;
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 2 of your questions/);
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 2 of your questions/);
     expect(rt.store.getInboxItem(q1)!.status).toBe('pending');
     // both are now 10+ min old
     t += 60_000;
-    expect(svc.finish(w, { outcome: 'Built it with defaults', decisions: ['Kept it plain'] })).toBe('ok: you are finished. Reply with one short closing line.');
+    expect(await svc.finish(w, { outcome: 'Built it with defaults', decisions: ['Kept it plain'] })).toBe('ok: you are finished. Reply with one short closing line.');
     await until(() => finishedOf(rt, w) !== null);
     for (const id of [q1, q2]) {
       expect(rt.store.getInboxItem(id)).toMatchObject({ status: 'vetoed', comment: DECIDED_BY_AGENT_NOTE });
@@ -229,14 +229,14 @@ describe('the finish guard for unanswered requests', () => {
     const { rt } = setup();
     const w = rt.manager.createAgent({ name: 'lead', role: 'orchestrator', model: 'claude-haiku-5-5' }).config.id;
     let t = Date.now();
-    const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined, now: () => t });
+    const svc = new ConsoleService({ store: rt.store, agents: rt.manager, broadcast: () => undefined, now: () => t, checkPage: fakeCheckPage });
     const a = svc.request(w, { title: 'Delete the old files?', kind: 'approval' }).split(' ')[1]!;
     t += STALE_QUESTION_MS;
     const spawned = svc.spawn(w, { owns: [], name: 'scout', task: 'hang' });
     expect(spawned).toMatch(/^Started scout/);
-    const blocked = svc.finish(w, { outcome: 'Done' });
+    const blocked = await svc.finish(w, { outcome: 'Done' });
     // the stale approval no longer holds the finish up, so only the running worker does: a wait
-    expect(blocked).toBe('waiting: 1 worker still running (scout); finish again when they report\nteam: scout working <1m');
+    expect(blocked).toBe('waiting: 1 worker still running (scout). End your turn now: the result arrives as a message, then call finish.\nteam: scout working <1m');
     expect(blocked).not.toContain('unanswered');
     expect(rt.store.getInboxItem(a)!.status).toBe('pending'); // a refusal changes nothing
   });
@@ -245,7 +245,7 @@ describe('the finish guard for unanswered requests', () => {
     const { rt, svc, w } = setup();
     svc.board(w, { add: ['Plan', 'Write', 'Verify and finish'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
-    const reply = svc.finish(w, { outcome: 'Done' });
+    const reply = await svc.finish(w, { outcome: 'Done' });
     expect(reply).toBe('Marked 1 open board item done. ok: you are finished. Reply with one short closing line.');
     const items = rt.manager.getAgent(w).status.board!.items;
     expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
@@ -255,13 +255,13 @@ describe('the finish guard for unanswered requests', () => {
     await until(() => finishedOf(rt, w) !== null);
   });
 
-  it('leaves the milestones alone when finish is refused for another reason', () => {
+  it('leaves the milestones alone when finish is refused for another reason', async () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }] });
     svc.request(w, { title: 'Which one?', kind: 'question' });
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 board item still open .* your question "Which one\?" is still unanswered/);
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/^error: you cannot finish yet: 1 board item still open .* your question "Which one\?" is still unanswered/);
     expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'todo']);
     expect(rt.manager.getAgent(w).status.board!.items.some((i) => i.closedAtFinish)).toBe(false); // a refusal closes nothing
   });
@@ -270,7 +270,7 @@ describe('the finish guard for unanswered requests', () => {
     const { rt, svc, w } = setup();
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }] });
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
+    expect(await svc.finish(w, { outcome: 'Done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
     const items = rt.manager.getAgent(w).status.board!.items;
     expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     expect(items.map((i) => i.closedAtFinish ?? false)).toEqual([false, true, true]);
@@ -284,7 +284,7 @@ describe('the finish guard for unanswered requests', () => {
   it('closes every milestone for an agent that never ticked any', async () => {
     const { rt, svc, w } = setup();
     svc.board(w, { add: ['a', 'b', 'c'] });
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open board items done. ok: you are finished. Reply with one short closing line.');
+    expect(await svc.finish(w, { outcome: 'Done' })).toBe('Marked 3 open board items done. ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(w).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     expect(rt.manager.getAgent(w).status.board!.items.every((i) => i.closedAtFinish)).toBe(true);
     await until(() => finishedOf(rt, w) !== null);
@@ -294,17 +294,17 @@ describe('the finish guard for unanswered requests', () => {
     const { rt, svc, w } = setup();
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.board(w, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }, { id: 'b3', status: 'done' }] });
-    expect(svc.finish(w, { outcome: 'Done' })).toBe('ok: you are finished. Reply with one short closing line.');
+    expect(await svc.finish(w, { outcome: 'Done' })).toBe('ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(w).status.board!.items.some((i) => i.closedAtFinish)).toBe(false);
     await until(() => finishedOf(rt, w) !== null);
   });
 
-  it('is combined with the milestone guard in one line', () => {
+  it('is combined with the milestone guard in one line', async () => {
     const { rt, svc, w } = setup();
     rt.manager.updateAgent(w, { reportsTo: null });
     svc.board(w, { add: ['a', 'b', 'c'] });
     svc.request(w, { title: 'Which one?', kind: 'question' });
-    expect(svc.finish(w, { outcome: 'Done' })).toMatch(/3 board items still open .* your question "Which one\?" is still unanswered/);
+    expect(await svc.finish(w, { outcome: 'Done' })).toMatch(/3 board items still open .* your question "Which one\?" is still unanswered/);
   });
 });
 

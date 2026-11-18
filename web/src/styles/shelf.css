@@ -305,6 +305,89 @@ button.rp-chip:hover {
 .rp-list li + li {
   margin-top: 3px;
 }
+/* "Files changed": label left, line counts right */
+.rp-files,
+.rp-checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm2);
+  line-height: 1.5;
+}
+.rp-files > li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-5);
+}
+.rp-files > li + li,
+.rp-checks > li + li {
+  margin-top: 3px;
+}
+.rp-f-main {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rp-files .mono,
+.rp-checks .mono {
+  font-size: var(--fs-sm);
+}
+.rp-new {
+  display: inline-block;
+  height: 16px;
+  margin-left: var(--sp-3);
+  padding: 0 5px;
+  font-size: var(--fs-2xs);
+  line-height: 14px;
+  vertical-align: 1px;
+}
+.rp-by,
+.rp-more,
+.rp-c-what {
+  color: var(--muted);
+}
+.rp-by,
+.rp-more {
+  font-size: var(--fs-xs);
+}
+.rp-f-n {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* "Checked by the console": plain lines; a page with errors gets the amber block */
+.rp-c-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  overflow-wrap: anywhere;
+}
+.rp-tick {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  align-self: center;
+  color: var(--muted);
+}
+.rp-checks > li.need {
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--accent-bg);
+}
+.rp-checks > li.need .rp-c-what {
+  color: var(--accent);
+}
+.rp-c-errs {
+  margin: var(--sp-2) 0 0;
+  padding: 0 0 0 18px;
+  list-style: none;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 .rp-foot {
   flex: none;
   display: flex;

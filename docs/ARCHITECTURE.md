@@ -15,11 +15,11 @@ browser (React)  ── WebSocket (live state) + REST (actions) ──  server (
 |---|---|
 | `shared/` | types both sides use: agents, settings, inbox, transcript items, CLI event shapes, the model table |
 | `server/src/agent/` | the agent manager (lifecycle, the message queue, pauses, limits, handoffs), the process wrapper, the stream-json parser, launch flags |
-| `server/src/console/` | what the agents' tools do: board, request, message, spawn, team, finish; the inbox; nudges; the message guard |
+| `server/src/console/` | what the agents' tools do: board, request, message, spawn, team, finish; the inbox; nudges; the message guard; the page check at finish |
 | `server/src/routes/`, `app.ts` | the user-side API and the agents' tool endpoints |
 | `server/hooks/` | scripts the CLI runs as hooks: read guard, write guard, ownership guard, long-command fix, finish stop; and the page check helper |
 | `console-mcp/` | the MCP server: one authenticated HTTP call to the server per tool call |
-| `web/` | the UI: graph of agents, inbox and activity, agent panel (chat, requests, board, timeline, settings), usage bar |
+| `web/` | the UI: graph of agents, inbox and activity, agent panel (chat, requests, board, files, timeline, settings), usage bar |
 
 ## Roles
 
@@ -75,6 +75,18 @@ never what makes them hold.
     anyone, so the work goes to them first.
 12. **The state shown is the real one.** Queued, paused, interrupted, waiting for a limit and waiting for an answer are
     states of their own in `team` and on the graph. Nothing is called "working" unless a process is producing output.
+13. **The console checks the pages itself before a finish is accepted.** When an agent calls `finish`, the console opens
+    every page the team changed since its last finish (the five newest) in a headless browser, the same check the agents
+    can run. A page with errors refuses the finish once, with the errors. A second `finish` goes through, and whatever
+    the console saw is on the finish card: "loads with no errors", or the errors. Without the headless browser
+    (`npm run setup`) the scripts are only syntax-checked, and the card says so.
+
+## What changed
+
+The Files tab of an agent lists every file it wrote or edited, and for an orchestrator its workers' files too, each
+with a line diff per change. The finish card lists the files of that run. Both are read from the Write and Edit calls in
+the transcripts, so they need no git repository and cost no tokens. A file changed by a shell command or a script is not
+in the list: the console only sees the file tools (guarantee 10 is why agents use them).
 
 ## Token use
 

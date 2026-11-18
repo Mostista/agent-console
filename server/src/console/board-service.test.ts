@@ -66,10 +66,10 @@ describe('board tool: an agent on its own board', () => {
     expect(timelineTexts(rt, boss).filter((t) => t.startsWith('Done '))).toEqual(['Done 3 of 4: Test', 'Done 2 of 3: Build']);
   });
 
-  it('finish closes open and blocked items alike and leaves dropped ones out of the count', () => {
+  it('finish closes open and blocked items alike and leaves dropped ones out of the count', async () => {
     const { rt, svc, boss } = setup();
     svc.board(boss, { add: ['a', 'b', 'c', 'd'], update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'blocked', note: 'n' }], drop: 'b4' });
-    expect(svc.finish(boss, { outcome: 'Done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
+    expect(await svc.finish(boss, { outcome: 'Done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
     expect(board(rt, boss)!.items.map((i) => [i.status, i.closedAtFinish ?? false])).toEqual([['done', false], ['done', true], ['done', true], ['dropped', false]]);
     expect(timelineTexts(rt, boss)).toContain('Closed at finish, 2 of 3: b');
     expect(timelineTexts(rt, boss)).toContain('Closed at finish, 3 of 3: c');

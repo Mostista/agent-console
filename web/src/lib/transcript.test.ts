@@ -16,6 +16,7 @@ import {
   overflowsLines,
   parseResultMessage,
   spawnInfo,
+  toolStatus,
   mergeItems,
   removePending,
   updatePending,
@@ -535,5 +536,26 @@ describe('buildTimeline with a memo (incremental)', () => {
     expect(tl.map((e) => e.type)).toEqual(['user', 'agent', 'user', 'agent']);
     s = { ...s, items: s.items.slice(2) };
     same(s, memo);
+  });
+});
+
+describe('toolStatus', () => {
+  const res = (preview: string, ok = true) => ({ ok, preview });
+
+  it('running until the result is in, error when the tool failed', () => {
+    expect(toolStatus('Bash', null)).toEqual({ label: 'running', tone: 'running' });
+    expect(toolStatus('Bash', res('boom', false))).toEqual({ label: 'error', tone: 'error' });
+    expect(toolStatus('Bash', res('done'))).toEqual({ label: 'ok', tone: 'ok' });
+  });
+
+  it('a console tool that answered with a refusal or a wait does not read ok', () => {
+    expect(toolStatus('mcp__console__finish', res('error: you cannot finish yet: 1 message arrived'))).toEqual({ label: 'refused', tone: 'error' });
+    expect(toolStatus('mcp__console__spawn', res('not started: your team already has scribe with no task yet.'))).toEqual({ label: 'refused', tone: 'error' });
+    expect(toolStatus('mcp__console__finish', res('waiting: 1 worker still running (builder).'))).toEqual({ label: 'waiting', tone: 'running' });
+    expect(toolStatus('mcp__console__finish', res('ok: you are finished.'))).toEqual({ label: 'ok', tone: 'ok' });
+  });
+
+  it('only the console tools are read that way: another tool may print "error:" and still be ok', () => {
+    expect(toolStatus('Bash', res('error: this is just output'))).toEqual({ label: 'ok', tone: 'ok' });
   });
 });

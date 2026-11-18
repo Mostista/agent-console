@@ -224,13 +224,13 @@ describe('spawn: the subagent it creates', () => {
 });
 
 describe('spawn: who can, and how many', () => {
-  it('a subagent cannot spawn, and has no console tool but request', () => {
+  it('a subagent cannot spawn, and has no console tool but request', async () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
     expect(svc.spawn(s, { owns: [], name: 'grandchild', task: 'x' })).toBe('error: workers cannot spawn');
     expect(svc.message(s, { to: 'boss', text: 'hi' })).toBe('error: workers have no console tools');
     expect(svc.handoffNote(s, 'n')).toBe('error: workers have no console tools');
-    expect(svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
+    expect(await svc.finish(s, { outcome: 'done' })).toMatch(/^error: workers do not finish themselves/);
     expect(svc.request(s, { title: 't', kind: 'question' })).toMatch(/^ok [0-9a-f]{10} sent to boss$/);
     expect(rt.manager.listAgents()).toHaveLength(2);
     expect(get(rt, s).status.board).toBeNull();
@@ -581,7 +581,7 @@ describe('retiring workers (the parent calls finish)', () => {
     // alpha's report waited for beta's: the two arrived as one message, then beta's second report
     await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 2);
 
-    expect(svc.finish(boss, { outcome: 'All done' })).toMatch(/^ok: you are finished/);
+    expect(await svc.finish(boss, { outcome: 'All done' })).toMatch(/^ok: you are finished/);
     await until(() => isFinished(rt, a) && isFinished(rt, b) && isFinished(rt, boss));
 
     for (const id of [a, b]) {
@@ -604,7 +604,7 @@ describe('retiring workers (the parent calls finish)', () => {
     const s = spawn(rt, boss, 'longone', 'long');
     await until(() => isReported(rt, s));
     await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 1);
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => isFinished(rt, s));
     expect(get(rt, s).finished!.report.outcome.length).toBeLessThanOrEqual(600);
     expect(get(rt, s).finished!.report.outcome.endsWith('…')).toBe(true);
@@ -619,7 +619,7 @@ describe('retiring workers (the parent calls finish)', () => {
     await until(() => state(rt, busy) === 'working' && rt.manager.queuedFor(boss) === 0 && state(rt, boss) === 'waiting'); // the boss read the reports
     expect(get(rt, busy)).toMatchObject({ reported: false, reports: 1 });
 
-    expect(svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (busy); finish again when they report\nteam: busy working <1m · idle reported, idle <1m Idle workers take more work by message.');
+    expect(await svc.finish(boss, { outcome: 'done' })).toBe('waiting: 1 worker still running (busy). End your turn now: the result arrives as a message, then call finish.\nteam: busy working <1m · idle reported, idle <1m Idle workers take more work by message.');
     await new Promise((r) => setTimeout(r, 150));
     expect(isFinished(rt, boss)).toBe(false);
     expect(isFinished(rt, idle)).toBe(false);
@@ -629,7 +629,7 @@ describe('retiring workers (the parent calls finish)', () => {
     // the user stops the busy one: the parent is told, then the finish goes through and retires both
     await rt.manager.stop(busy);
     await until(() => userTexts(rt, boss).some((t) => t === '[result from busy] failed: it was stopped by the user'));
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => isFinished(rt, boss) && isFinished(rt, idle) && isFinished(rt, busy));
     expect(get(rt, busy).finished!.report.outcome).toBe('echo: hello'); // its last delivered report
   });
@@ -647,7 +647,7 @@ describe('retiring workers (the parent calls finish)', () => {
     await rt.manager.stop(quiet);
     // ok's report waits for its siblings and goes with the first failure notice: two messages for three workers
     await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 2);
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => isFinished(rt, ok) && isFinished(rt, boss));
     await until(() => isFinished(rt, bad) && isFinished(rt, quiet));
     expect(get(rt, bad).finished!.report.outcome).toBe('failed: boom: simulated failure');
@@ -661,7 +661,7 @@ describe('retiring workers (the parent calls finish)', () => {
     const s = spawn(rt, boss, 'scout', 'hello');
     await until(() => isReported(rt, s));
     await until(() => state(rt, boss) === 'waiting' && userTexts(rt, boss).length === 1);
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => isFinished(rt, s) && isFinished(rt, boss));
 
     rt.manager.revive(s);
@@ -682,7 +682,7 @@ describe('finish guard', () => {
     const { rt, svc, boss } = setup();
     svc.board(boss, { add: ['Plan the page', 'Write the code', 'Check it'] });
     svc.board(boss, { update: [{ id: 'b1', status: 'done' }] });
-    expect(svc.finish(boss, { outcome: 'All done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
+    expect(await svc.finish(boss, { outcome: 'All done' })).toBe('Marked 2 open board items done. ok: you are finished. Reply with one short closing line.');
     expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
     await until(() => isFinished(rt, boss));
   });
@@ -692,29 +692,29 @@ describe('finish guard', () => {
     const a = spawn(rt, boss, 'alpha', 'merge');
     spawn(rt, boss, 'beta', 'hang');
     await until(() => mergeOpen(rt, a));
-    const both = 'waiting: 2 workers still running (alpha, beta); finish again when they report\nteam: alpha working <1m · beta working <1m';
-    expect(svc.finish(boss, { outcome: 'done' })).toBe(both);
+    const both = 'waiting: 2 workers still running (alpha, beta). End your turn now: the result arrives as a message, then call finish.\nteam: alpha working <1m · beta working <1m';
+    expect(await svc.finish(boss, { outcome: 'done' })).toBe(both);
     // open board items do not change the wait (finish closes them once it goes through)
     svc.board(boss, { add: ['a', 'b', 'c'] });
-    expect(svc.finish(boss, { outcome: 'done' })).toBe(both);
+    expect(await svc.finish(boss, { outcome: 'done' })).toBe(both);
     expect(rt.manager.getAgent(boss).status.board!.items.map((i) => i.status)).toEqual(['todo', 'todo', 'todo']); // a refusal leaves the board untouched
     svc.board(boss, { update: [{ id: 'b1', status: 'done' }, { id: 'b2', status: 'done' }, { id: 'b3', status: 'done' }] });
     rt.manager.sendMessage(a, 'go', { origin: 'user' }); // alpha reports
     await until(() => isReported(rt, a));
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^waiting: 1 worker still running \(beta\); finish again when they report\nteam: alpha reported, idle <1m · beta working <1m Idle workers take more work by message\.$/);
+    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^waiting: 1 worker still running \(beta\). End your turn now: the result arrives as a message, then call finish.\nteam: alpha reported, idle <1m · beta working <1m Idle workers take more work by message\.$/);
     await rt.manager.stop(byName(rt, 'beta').config.id); // beta ends (the parent is told it failed)
     await until(() => userTexts(rt, boss).some((t) => t.includes('[result from beta] failed')));
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
+    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok: you are finished/);
     await until(() => isFinished(rt, boss));
     await until(() => isFinished(rt, a)); // alpha was idle: retired
     await until(() => isFinished(rt, byName(rt, 'beta').config.id)); // beta never reported: retired as `no report`
     expect(byName(rt, 'beta').finished!.report.outcome).toBe('no report');
   });
 
-  it('workers never finish by the tool', () => {
+  it('workers never finish by the tool', async () => {
     const { rt, svc, boss } = setup();
     const s = spawn(rt, boss, 'scout', 'hang');
-    expect(svc.finish(s, { outcome: 'x' })).toBe('error: workers do not finish themselves: your parent retires you when it finishes');
+    expect(await svc.finish(s, { outcome: 'x' })).toBe('error: workers do not finish themselves: your parent retires you when it finishes');
     expect(isFinished(rt, s)).toBe(false);
   });
 });

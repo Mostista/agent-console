@@ -122,4 +122,57 @@ describe('Store: message log and timeline', () => {
     expect(store.listTimeline('b', 10).map((e) => e.id)).toEqual(['e3']);
     store.close();
   });
+
+  it('lastTimelineAt is the newest event of one kind for the agent, or null', () => {
+    const store = new Store(':memory:');
+    store.insertAgent(config('a'), 't');
+    store.insertAgent(config('b'), 't');
+    expect(store.lastTimelineAt('a', 'finished')).toBeNull();
+    store.insertTimelineEvent({ id: 'e1', agentId: 'a', at: '2026-01-01T00:00:01.000Z', kind: 'finished', text: 'Finished' });
+    store.insertTimelineEvent({ id: 'e2', agentId: 'a', at: '2026-01-01T00:00:03.000Z', kind: 'finished', text: 'Finished' });
+    store.insertTimelineEvent({ id: 'e3', agentId: 'a', at: '2026-01-01T00:00:04.000Z', kind: 'revived', text: 'Revived' });
+    store.insertTimelineEvent({ id: 'e4', agentId: 'b', at: '2026-01-01T00:00:05.000Z', kind: 'finished', text: 'Finished' });
+    expect(store.lastTimelineAt('a', 'finished')).toBe('2026-01-01T00:00:03.000Z');
+    expect(store.lastTimelineAt('a', 'revived')).toBe('2026-01-01T00:00:04.000Z');
+    expect(store.lastTimelineAt('b', 'started')).toBeNull();
+    store.close();
+  });
+
+  it('listTeamIds lists every agent spawned by the parent, archived ones included, in creation order', () => {
+    const store = new Store(':memory:');
+    store.insertAgent(config('boss'), 't');
+    store.insertAgent({ ...config('w2'), spawnedBy: 'boss' }, 't');
+    store.insertAgent({ ...config('w1'), spawnedBy: 'boss' }, 't');
+    store.insertAgent({ ...config('x'), spawnedBy: 'other' }, 't');
+    store.archiveAgent('w2', 'later');
+    expect(store.listTeamIds('boss')).toEqual(['w2', 'w1']);
+    expect(store.listTeamIds('w1')).toEqual([]);
+    store.close();
+  });
+
+  it('listEditItems returns the file tool calls and every tool result in seq order, nothing else', () => {
+    const store = new Store(':memory:');
+    store.insertAgent(config('a'), 't');
+    store.insertAgent(config('b'), 't');
+    const call = (id: string, name: string) => ({ kind: 'tool_call' as const, ts: 't', toolUseId: id, name, input: { file_path: 'x' }, startedAt: 't' });
+    const res = (id: string) => ({ kind: 'tool_result' as const, ts: 't', toolUseId: id, ok: true, preview: 'ok', fullLength: 2, durationMs: 1 });
+    store.appendItems('a', 's', [
+      { kind: 'user_message', ts: 't', text: 'write it' },
+      call('1', 'Write'),
+      res('1'),
+      call('2', 'Bash'),
+      res('2'),
+      { kind: 'assistant_text', ts: 't', messageId: 'm', blockIndex: 0, text: 'done' },
+      call('3', 'Edit'),
+      call('4', 'MultiEdit'),
+      call('5', 'NotebookEdit'),
+      res('3'),
+    ]);
+    store.appendItems('b', 's', [call('9', 'Write')]);
+    expect(store.listEditItems('a').map((i) => `${i.kind}:${'toolUseId' in i ? i.toolUseId : ''}`)).toEqual([
+      'tool_call:1', 'tool_result:1', 'tool_result:2', 'tool_call:3', 'tool_call:4', 'tool_call:5', 'tool_result:3',
+    ]);
+    expect(store.listEditItems('a').map((i) => i.seq)).toEqual([2, 3, 5, 7, 8, 9, 10]);
+    store.close();
+  });
 });

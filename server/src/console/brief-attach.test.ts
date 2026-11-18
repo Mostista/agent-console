@@ -82,7 +82,7 @@ describe("the user's request in every brief", () => {
     const { rt, svc, boss } = setup();
     await userSays(rt, boss, 'Old request.');
     await until(() => rt.manager.getAgent(boss).status.state === 'waiting');
-    expect(svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
+    expect(await svc.finish(boss, { outcome: 'done' })).toMatch(/^ok/);
     await until(() => rt.manager.getAgent(boss).finished != null);
     expect(rt.manager.lastUserRequest(boss)).toBeNull();
     expect(rt.store.getAgent(boss)!.userRequests).toEqual([]);
