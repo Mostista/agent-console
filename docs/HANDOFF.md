@@ -140,7 +140,9 @@ that keeps going. If they say it stops too early or runs too long, change the de
 - **The return from a sign-out was not seen with a real sign-in.** Entering the hold was checked against the really
   signed-out CLI (the agent is held, not failed; the bar and the inbox note; "Try now" tries and the hold comes back),
   and the real probe answered "not signed in" in 0.3 s. That the team continues once `claude auth status` says
-  "loggedIn": true is tested with the fake CLI only. Why the CLI's sign-in expired is not known.
+  "loggedIn": true is tested with the fake CLI only. Why it expired: the CLI's stored sign-in (`~/.claude/.credentials.json`) had empty
+  tokens and `loginEnded: "time_limit"`, so a sign-in lasts a limited time and will end again. After
+  `claude auth login` in a terminal, `claude auth status` said "loggedIn": true and a real turn ran.
 - **An outage is not kept across a server restart** (like a plan limit): the agents are continued 20 seconds after the
   start, fail the same way, and the hold is entered again.
 - **Rounds on its own spend tokens with nobody watching.** Up to three rounds after every request by default, each
