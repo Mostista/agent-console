@@ -1,4 +1,4 @@
-# Handoff (written 2026-11-18, v1 first build, v1.1 and v1.2)
+# Handoff (written 2026-11-26, v1 first build, v1.1 and v1.2)
 
 Read this, then `docs/ARCHITECTURE.md` (what the console guarantees), then `CLAUDE.md` (rules for changing the code).
 
@@ -21,8 +21,8 @@ files, the exact change, the command that proves it is done); report progress wh
 - `v1.1` (what the user asked for next: "choose what the next most important things are and do them", see "What v1.1
   adds") was merged into `master` the same day at the user's word, also fast-forward.
 - `master` was pushed to `origin` on 2026-11-18 at the user's word (with v1 and v1.1).
-- `v1.2` is a branch on top of that, not merged and not pushed: what the user reported after trying the app on a real
-  project of their own (see "What v1.2 changes").
+- `v1.2` (what the user reported after trying the app on a real project of their own, see "What v1.2 changes") was
+  merged into `master` on 2026-11-26 at the user's word, fast-forward. Those three commits are not pushed.
 - Tag `research-archive` (`82f5e26`, master before the build) holds everything that was removed: the eval harness (`evals/`), the
   cycle plans and eval write-ups, the raw research runs, the old specs. The raw run data of the eval rounds was never in
   git; it is in `data/research-runs/`.
