@@ -1,6 +1,6 @@
 /** Usage limits and the weekly cutoff as the UI shows them. Pure, so the usage bar, the status lines and the slider are unit-tested. */
 import type { UsageLimit, UsageSummary } from '@console/shared';
-import { WEEKLY_CUTOFF_DEFAULT, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN, cutoffPercent, formatCutoffDate, pastCutoff } from '@console/shared';
+import { WEEKLY_CUTOFF_DEFAULT, WEEKLY_CUTOFF_MAX, WEEKLY_CUTOFF_MIN, cutoffPercent, formatCutoffDate, isOutage, pastCutoff } from '@console/shared';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -23,9 +23,19 @@ export function dayClock(iso: string | null | undefined): string {
   return `${DAYS[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** How often the server checks the connection while Claude cannot be reached (it says so in `resetsAt`; the bar names the rhythm). */
+export const OFFLINE_CHECK_TEXT = 'checking every 30 s';
+
+/** The hover text's second line for an outage: what the console does meanwhile. */
+export const OUTAGE_WAIT_TEXT = 'Everything waits; the console continues by itself when it is back.';
+
 /** The usage bar's line for a limit in force: "Usage limit reached · resumes 14:00" and so on. */
 export function limitText(limit: UsageLimit, now: number = Date.now()): string {
   switch (limit.kind) {
+    case 'signed_out':
+      return 'Claude is signed out';
+    case 'offline':
+      return `Can't reach Claude · ${OFFLINE_CHECK_TEXT}`;
     case 'five_hour': {
       const when = resumeClock(limit.resetsAt, now);
       return `Usage limit reached${when ? ` · resumes ${when}` : ''}`;
@@ -46,16 +56,36 @@ export function limitText(limit: UsageLimit, now: number = Date.now()): string {
 export interface TeamStatus {
   /** Empty when nothing is waited for. */
   text: string;
-  /** Amber: only for a usage limit. */
+  /** Amber: a usage limit or a sign-out (things that need the user), never a lost connection. */
   amber: boolean;
   /** pause: "Pause all"; resume: "Resume all"; keep: "Keep paused" (pauses the team before the restart grace ends). */
   button: 'pause' | 'resume' | 'keep';
+  /** Signed out: what the user does, shown after the text without hovering; `command` is set in the mono font. */
+  fix?: { before: string; command: string; after: string };
+  /** An outage (signed out, offline): the bar offers "Try now" (POST /api/usage/retry). */
+  retry?: true;
+  /** Hover text of the status, when it needs explaining. */
+  title?: string;
+}
+
+/** The fix for a sign-out: "Run claude auth login in a terminal". */
+export const SIGN_IN_FIX = { before: 'Run ', command: 'claude auth login', after: ' in a terminal' } as const;
+
+/** The hover text of an outage: the CLI's own words (when there are any), then what the console does meanwhile. */
+export function outageTitle(limit: UsageLimit): string {
+  const detail = (limit.detail ?? '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return detail ? `${detail}\n${OUTAGE_WAIT_TEXT}` : OUTAGE_WAIT_TEXT;
 }
 
 export function teamStatus(usage: UsageSummary | null | undefined, now: number = Date.now()): TeamStatus {
   const button: TeamStatus['button'] = usage?.teamPaused ? 'resume' : usage?.resumeAfterRestart ? 'keep' : 'pause';
   if (!usage) return { text: '', amber: false, button };
-  if (usage.limit) return { text: limitText(usage.limit, now), amber: true, button };
+  if (usage.limit) {
+    const text = limitText(usage.limit, now);
+    if (!isOutage(usage.limit)) return { text, amber: true, button };
+    const signedOut = usage.limit.kind === 'signed_out';
+    return { text, amber: signedOut, button, ...(signedOut ? { fix: { ...SIGN_IN_FIX } } : {}), retry: true, title: outageTitle(usage.limit) };
+  }
   const restart = usage.resumeAfterRestart;
   if (restart && !usage.teamPaused) {
     const at = Date.parse(restart.at);
@@ -84,7 +114,8 @@ export function weekCell(usage: UsageSummary | null | undefined, weeklyCutoff: n
   const limit = weeklyCutoff ?? WEEKLY_CUTOFF_DEFAULT;
   if (!week) return { pct: null, over: false, reset: '', title: 'No usage data yet. It appears after the first agent run.' };
   const pct = cutoffPercent(week.utilization);
-  const weekly = usage?.limit && usage.limit.kind !== 'five_hour' ? usage.limit : null;
+  const kind = usage?.limit?.kind;
+  const weekly = usage?.limit && (kind === 'weekly' || kind === 'weekly_cutoff') ? usage.limit : null;
   const over = weekly !== null || pastCutoff(week, limit);
   const when = formatCutoffDate(weekly?.resetsAt ?? week.resetsAt);
   const reset = over && when ? `resets ${when}` : '';

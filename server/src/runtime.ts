@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { AgentManager, DEFAULT_HANDOFF_THRESHOLD, type McpServerSpec } from './agent/manager.js';
+import type { OutageProbes } from './agent/probes.js';
 import { ROLE_DEFAULTS } from './agent/roles.js';
 import { config, repoRoot, resolveClaudeExe } from './config.js';
 import { runPageCheck, type PageCheckResult } from './console/page-check.js';
@@ -27,6 +28,8 @@ export interface RuntimeOptions {
   now?: () => number;
   /** How the console opens a changed page at `deliver` (tests: a fake). Default: the check helper (server/hooks/console-check.mjs). */
   checkPage?: (file: string) => Promise<PageCheckResult>;
+  /** How the console finds out that a sign-out or a lost connection is over (tests: fakes). Default: `claude auth status` and a DNS lookup. */
+  probes?: OutageProbes;
 }
 
 export interface Runtime {
@@ -79,6 +82,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     mcpServer: options.mcpServer ?? resolveMcpServer(options.consoleUrl ?? `http://127.0.0.1:${config.port}`),
     log: options.log,
     now: options.now,
+    probes: options.probes,
   });
   const consoleService = new ConsoleService({
     store,

@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentState, AgentSummary, UsageLimit, WorkState } from '@console/shared';
+import type { AgentConfig, AgentState, AgentSummary, InterruptCause, UsageLimit, WorkState } from '@console/shared';
 import { resumeClock } from './cutoff';
 
 type Tone = 'work' | 'idle' | 'error' | 'paused';
@@ -21,7 +21,7 @@ export interface AgentPresentation {
 export interface PresentContext {
   /** Name of the agent it reports to, for "asked <name>". */
   parentName?: string;
-  /** The usage limit in force (UsageSummary.limit), for "resumes HH:MM". */
+  /** What keeps Claude from being used (UsageSummary.limit): "resumes HH:MM", or a sign-out or lost connection. */
   limit?: UsageLimit | null;
   /** How many of its own workers still owe it a result: an agent between turns is then waiting for them, not idle. */
   waitingFor?: number;
@@ -100,10 +100,15 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
       break;
     case 'interrupted':
       label = 'Interrupted';
-      detail = interrupted === 'restart' ? 'resuming' : interrupted === 'stall' ? 'restarting' : interrupted === 'error' ? 'retrying in a minute' : '';
+      detail = interrupted === 'outage' ? (outageDetail(ctx.limit) ?? interruptLabel('outage')) : interruptLabel(interrupted);
       break;
     case 'limit': {
       label = 'Waiting';
+      const outage = outageDetail(ctx.limit);
+      if (outage !== null) {
+        detail = outage;
+        break;
+      }
       const when = resumeClock(ctx.limit?.resetsAt, ctx.now);
       detail = when ? `usage limit, resumes ${when}` : 'usage limit';
       break;
@@ -136,6 +141,31 @@ export function present(agent: AgentSummary, activity: string | undefined, waiti
   }
   if (title !== undefined && !waiting) out.title = title;
   return out;
+}
+
+/** The status detail while an outage is in force: "Claude is signed out" / "no connection to Claude". Null for no outage. */
+export function outageDetail(limit: UsageLimit | null | undefined): string | null {
+  if (limit?.kind === 'signed_out') return 'Claude is signed out';
+  if (limit?.kind === 'offline') return 'no connection to Claude';
+  return null;
+}
+
+/** The status detail of an interrupted turn, by why it was cut. Empty when there is nothing to add. */
+export function interruptLabel(cause: InterruptCause | null): string {
+  switch (cause) {
+    case 'restart':
+      return 'resuming';
+    case 'stall':
+      return 'restarting';
+    case 'error':
+      return 'retrying in a minute';
+    case 'outage':
+      return 'Claude could not be reached';
+    case 'pause':
+    case 'limit':
+    case null:
+      return '';
+  }
 }
 
 /** The status line as one string: "Working · editing App.tsx · on its own · round 2 of 3". */

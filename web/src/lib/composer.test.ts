@@ -7,6 +7,12 @@ describe('heldReason', () => {
     expect(heldReason('limit')).toBe('held until the usage limit resets');
     for (const w of ['working', 'ready', 'queued', 'finished', 'idle'] as const) expect(heldReason(w)).toBeNull();
   });
+  it('names a sign-out or a lost connection instead of a usage limit', () => {
+    expect(heldReason('limit', { kind: 'signed_out' })).toBe('held until Claude is signed in again');
+    expect(heldReason('limit', { kind: 'offline' })).toBe('held until Claude can be reached');
+    expect(heldReason('limit', { kind: 'five_hour' })).toBe('held until the usage limit resets');
+    expect(heldReason('limit', null)).toBe('held until the usage limit resets');
+  });
 });
 
 describe('classifyAttachment', () => {

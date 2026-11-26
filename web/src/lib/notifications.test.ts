@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_NOTIFICATIONS } from '@console/shared';
-import type { AgentSummary, InboxItem, NotificationSettings, TimelineEvent, UsageSummary } from '@console/shared';
+import type { AgentSummary, InboxItem, NotificationSettings, TimelineEvent, UsageLimit, UsageSummary } from '@console/shared';
 import { clampEvery, clip, createEngine, decide, isAway, normalizeNotifications, observeAgents, observeInbox, observeTimeline, observeUsage } from './notifications';
 
 const T0 = Date.parse('2026-10-31T12:00:00.000Z');
@@ -301,6 +301,35 @@ describe('observeUsage', () => {
     const e = createEngine(T0);
     expect(observeUsage(e, null)).toEqual([]);
     expect(observeUsage(e, usage(null, null))).toEqual([]);
+  });
+
+  describe('signed out', () => {
+    const out = (kind: UsageLimit['kind'] | null, since = iso(1000)): UsageSummary => ({ ...usage(0.1), limit: kind === null ? null : { kind, since, resetsAt: iso(31_000) } });
+
+    it('fires once on entering, not again while it lasts, again after it left and came back', () => {
+      const e = createEngine(T0);
+      expect(observeUsage(e, out(null))).toEqual([]);
+      const first = observeUsage(e, out('signed_out'));
+      expect(first).toEqual([
+        { key: `signed_out:${iso(1000)}`, kind: 'errors', title: 'Claude is signed out', body: 'Run claude auth login in a terminal. Everything waits until then.', target: { kind: 'none' } },
+      ]);
+      expect(observeUsage(e, out('signed_out'))).toEqual([]);
+      expect(observeUsage(e, out(null))).toEqual([]);
+      expect(observeUsage(e, out('signed_out', iso(90_000)))).toMatchObject([{ key: `signed_out:${iso(90_000)}`, title: 'Claude is signed out' }]);
+    });
+
+    it('a sign-out already in force at the first look is not news', () => {
+      const e = createEngine(T0);
+      expect(observeUsage(e, out('signed_out'))).toEqual([]);
+      expect(observeUsage(e, out('signed_out'))).toEqual([]);
+    });
+
+    it('a lost connection never notifies, and going from offline to signed out does', () => {
+      const e = createEngine(T0);
+      observeUsage(e, out(null));
+      expect(observeUsage(e, out('offline'))).toEqual([]);
+      expect(observeUsage(e, out('signed_out', iso(5000)))).toHaveLength(1);
+    });
   });
 });
 

@@ -7,6 +7,7 @@ import { USER_SECRET_HEADER, type AgentState, type ServerMessage } from '@consol
 import { buildApp, type AppDeps } from '../src/app.js';
 import { createRuntime, type Runtime } from '../src/runtime.js';
 import type { PageCheckResult } from '../src/console/page-check.js';
+import type { OutageProbes } from '../src/agent/probes.js';
 
 export const FAKE_CLAUDE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude.mjs');
 
@@ -22,7 +23,14 @@ export const FAKE_PAGE_OK: PageCheckResult = { ok: true, mode: 'playwright', err
 export const fakeCheckPage = async (): Promise<PageCheckResult> => ({ ...FAKE_PAGE_OK, errors: [] });
 
 export function makeRuntime(
-  options: { dbFile?: string; dataDir?: string; partialMessages?: boolean; now?: () => number; checkPage?: (file: string) => Promise<PageCheckResult> } = {},
+  options: {
+    dbFile?: string;
+    dataDir?: string;
+    partialMessages?: boolean;
+    now?: () => number;
+    checkPage?: (file: string) => Promise<PageCheckResult>;
+    probes?: OutageProbes;
+  } = {},
 ): TestRuntime {
   const dataDir = options.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'console-rt-'));
   const runtime = createRuntime({
@@ -34,6 +42,7 @@ export function makeRuntime(
     partialMessages: options.partialMessages,
     now: options.now,
     checkPage: options.checkPage ?? fakeCheckPage,
+    probes: options.probes,
   });
   const messages: ServerMessage[] = [];
   runtime.hub.add({ readyState: 1, send: (d) => messages.push(JSON.parse(d) as ServerMessage) });

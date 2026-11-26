@@ -122,6 +122,8 @@ interface Actions {
   stopAgent(id: string): Promise<void>;
   /** Stops every working, starting or queued agent on the server. Throws the server's error. */
   pauseAll(): Promise<PauseAllResponse>;
+  /** Ends the wait of a sign-out or a lost connection at once (POST /api/usage/retry) and applies the usage it answers. Throws on failure. */
+  retryOutage(): Promise<void>;
   updateAgent(id: string, patch: UpdateAgentRequest): Promise<UpdateAgentResponse | null>;
   createAgent(req: CreateAgentRequest): Promise<AgentSummary>;
   updateSettings(patch: UpdateSettingsRequest): Promise<void>;
@@ -554,7 +556,7 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
       try {
         const res = await api.sendMessage(id, text, images);
         upsertAgent(res.agent);
-        if (res.queued) patchTranscript(id, (t) => updatePending(t, localId, { queued: true, held: heldReason(res.agent.status.work) }));
+        if (res.queued) patchTranscript(id, (t) => updatePending(t, localId, { queued: true, held: heldReason(res.agent.status.work, get().usage?.limit) }));
       } catch (e) {
         patchTranscript(id, (t) => updatePending(t, localId, { failed: errText(e) }));
       }
@@ -582,6 +584,12 @@ export const useStore = create<ConsoleState & Actions>((set, get) => {
     async pauseAll() {
       // Agent states follow over the websocket as each process exits.
       return api.pauseAll();
+    },
+
+    async retryOutage() {
+      // The answer is the usage after the wait ended; later changes follow over the websocket as `usage.updated`.
+      const res = await api.retryUsage();
+      set({ usage: res.usage });
     },
 
     async updateAgent(id, patch) {

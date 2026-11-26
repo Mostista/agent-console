@@ -578,6 +578,11 @@ input[type='range']::-moz-range-thumb {
 .pause-result.amb {
   color: var(--accent);
 }
+/* the command that fixes a sign-out: already mono, same size as the line */
+.pause-result code {
+  font: inherit;
+  color: var(--text);
+}
 .spin {
   width: 11px;
   height: 11px;

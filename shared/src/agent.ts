@@ -66,9 +66,10 @@ export type AgentState = 'idle' | 'starting' | 'working' | 'waiting' | 'stopped'
 
 /**
  * Why a turn was cut short; the console continues it on the same session (pause: on Resume; limit: when the usage limit lifts;
- * restart: shortly after the server started again; stall: at once; error: after a minute).
+ * outage: when Claude can be reached again, after a sign-out or a lost connection; restart: shortly after the server started
+ * again; stall: at once; error: after a minute).
  */
-export type InterruptCause = 'pause' | 'limit' | 'restart' | 'stall' | 'error';
+export type InterruptCause = 'pause' | 'limit' | 'outage' | 'restart' | 'stall' | 'error';
 
 /**
  * What an agent is really doing (AgentStatus.work):
@@ -81,7 +82,7 @@ export type InterruptCause = 'pause' | 'limit' | 'restart' | 'stall' | 'error';
  * - asking: a worker waiting for its parent's answer to its question
  * - paused: paused by the user (on its own or the whole team)
  * - interrupted: a turn was cut short and waits to be continued (see `interrupted`)
- * - limit: a usage limit is in force and the agent has work waiting
+ * - limit: Claude cannot be used right now (a usage limit, a sign-out, no connection: UsageSummary.limit says which) and the agent has work waiting
  * - stopped: the user stopped it
  * - error: it failed
  * - finished: on the Completed shelf
@@ -129,7 +130,7 @@ export interface AgentStatus {
   paused: boolean;
   /** What the agent is really doing, for the status line. Derived by the server from everything below it. */
   work: WorkState;
-  /** For 'interrupted': why (pause | limit | restart | stall | error). Null otherwise. */
+  /** For 'interrupted': why (pause | limit | outage | restart | stall | error). Null otherwise. */
   interrupted: InterruptCause | null;
   /** The agent's board (its work items, the `board` tool); null until it adds some. */
   board: Board | null;

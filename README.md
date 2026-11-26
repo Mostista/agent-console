@@ -49,6 +49,8 @@ What you can rely on:
 - **Pause all** stops everything now. **Resume all** continues every agent where it was (an agent you paused on its own
   stays paused until you resume that one).
 - When your plan's usage limit is reached, the bar at the bottom says when it resets. The team continues by itself then.
+- When Claude is signed out on this machine, the bar says so: run `claude auth login` in a terminal and the team continues
+  by itself. A lost internet connection is waited out the same way.
 - If you close the app or the server restarts, agents that were mid-task continue after the next start.
 - An agent that hangs is restarted once by the console. If it fails, its orchestrator is told and you see it in Activity.
 

@@ -142,6 +142,8 @@ export const api = {
   getSettings: () => request<Settings>('GET', '/api/settings'),
   updateSettings: (patch: UpdateSettingsRequest) => request<Settings>('PATCH', '/api/settings', patch),
   usage: () => request<UsageSummary>('GET', '/api/usage'),
+  /** A user route: ends the wait of a sign-out or a lost connection at once, so the agents try for real. */
+  retryUsage: () => request<{ usage: UsageSummary }>('POST', '/api/usage/retry'),
   /** Pending items and the last handled ones: what the websocket sends on connect. */
   inboxSnapshot: () => request<InboxItem[]>('GET', '/api/inbox?snapshot=1'),
   retryDelivery: (id: string) => request<ResolveInboxResponse>('POST', `/api/inbox/${id}/retry-delivery`),

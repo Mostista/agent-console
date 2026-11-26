@@ -78,6 +78,14 @@ The user built a hum-to-piano app with an Opus orchestrator and reported two thi
 - **Nudges to deliver go out only when a delivery is owed** (a file changed, a worker was used, or the console started
   the round). A turn that only answered the user is left alone.
 
+- **A sign-out or a lost connection holds the team instead of failing agents** (added 2026-11-26, guarantee 4). The
+  user's CLI was signed out ("Failed to authenticate: OAuth session expired and could not be refreshed"); the console
+  retried once and marked the orchestrator failed, on every message. A week earlier a short internet drop had failed a
+  worker and the orchestrator the same way. Both are now kinds of the limit state (`signed_out`, `offline`): agents
+  are interrupted with cause `outage`, their processes are stopped so the continued turn starts with the new sign-in,
+  the bar says what to do (`claude auth login`), and the console checks by itself (`claude auth status`, a DNS
+  lookup) and continues. "Try now" on the bar makes the agents try at once.
+
 The bound on unattended work (the rounds setting) is my decision, not the user's request: they asked for an orchestrator
 that keeps going. If they say it stops too early or runs too long, change the default.
 
@@ -105,6 +113,8 @@ that keeps going. If they say it stops too early or runs too long, change the de
 - v1.2 by hand in the browser (Sonnet orchestrator, limit 1): the worker's task shown as a message from its lead, the
   delivery card with files, page check and next steps, the round on its own with a reviewer whose findings went back to
   the builder, the second card with next steps as buttons, and a button sending its step.
+- The sign-out hold, 2026-11-26: tests shared 23, console-mcp 15, web 500, server 1,323, all passing; one real agent
+  against the really signed-out CLI; the bar and "Try now" in the browser. No live check run (it needs a signed-in CLI).
 - v1.2 was reviewed by an independent critic after the build: 9 findings, 7 fixed with tests S1 to S8 in
   `server/src/console/deliver.test.ts` (a user's redirect could be overridden by a waiting "go on" line; an accepted
   delivery was lost when the process stopped before the turn ended; the last delivery of a chain did not notify; the
@@ -127,6 +137,12 @@ that keeps going. If they say it stops too early or runs too long, change the de
 - **Long sessions.** The live runs were minutes long. A handoff was forced live by setting the handoff point to 1,000
   tokens and five workers ran at once, but hours of work, a handoff at a real 100,000 tokens of context and teams of
   more than five are covered by unit tests only.
+- **The return from a sign-out was not seen with a real sign-in.** Entering the hold was checked against the really
+  signed-out CLI (the agent is held, not failed; the bar and the inbox note; "Try now" tries and the hold comes back),
+  and the real probe answered "not signed in" in 0.3 s. That the team continues once `claude auth status` says
+  "loggedIn": true is tested with the fake CLI only. Why the CLI's sign-in expired is not known.
+- **An outage is not kept across a server restart** (like a plan limit): the agents are continued 20 seconds after the
+  start, fail the same way, and the hold is entered again.
 - **Rounds on its own spend tokens with nobody watching.** Up to three rounds after every request by default, each
   about the cost of the request. A "go on" line held by a usage limit runs when the limit lifts. The bound is the
   setting; there is no check that a round was worth it.

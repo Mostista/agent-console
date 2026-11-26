@@ -193,6 +193,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.get('/api/settings', async () => manager.getSettings());
   app.patch('/api/settings', async (req) => manager.updateSettings(parseUpdateSettings(req.body)));
   app.get('/api/usage', async () => manager.usage());
+  // "Try again" while Claude is signed out or offline: the hold lifts without waiting for the next check (a user route: the secret).
+  app.post('/api/usage/retry', async () => ({ usage: manager.retryOutage() }));
 
   // ---- websocket ----
   app.get('/ws', { websocket: true }, (socket) => {

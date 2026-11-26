@@ -121,6 +121,8 @@ export interface Engine {
   knownAgents: Set<string>;
   erroring: Set<string>;
   usage: { fiveHour: WindowState | null; sevenDay: WindowState | null };
+  /** The `since` of the sign-out in force at the last look; null when there was none; undefined before the first look at usage. */
+  signedOutSince?: string | null;
   /** Board items marked done since the last such notification: one team-wide counter and one per agent. */
   boardSince: { team: number; agent: Record<string, number> };
 }
@@ -243,10 +245,26 @@ function observeWindow(prev: WindowState | null, win: UsageWindow | null): { nex
   return { next: { armed: fire ? false : armed, resetsAt: at ?? prev.resetsAt }, fire };
 }
 
-/** A candidate when the 5-hour or weekly window crosses 90%, once per window. */
+/**
+ * A candidate when the Claude CLI became signed out, once each time it does (keyed on the limit's `since`). A sign-out already
+ * in force the first time the engine looks is not news. A lost connection never notifies: the console waits it out by itself.
+ */
+function observeSignOut(engine: Engine, usage: UsageSummary): NotifyCandidate[] {
+  const since = usage.limit?.kind === 'signed_out' ? usage.limit.since : null;
+  const first = engine.signedOutSince === undefined;
+  const changed = since !== null && since !== engine.signedOutSince;
+  engine.signedOutSince = since;
+  if (first || !changed) return [];
+  const key = `signed_out:${since}`;
+  if (engine.seen.has(key)) return [];
+  engine.seen.add(key);
+  return [{ key, kind: 'errors', title: 'Claude is signed out', body: 'Run claude auth login in a terminal. Everything waits until then.', target: { kind: 'none' } }];
+}
+
+/** A candidate when the 5-hour or weekly window crosses 90%, once per window, and when the Claude CLI became signed out. */
 export function observeUsage(engine: Engine, usage: UsageSummary | null): NotifyCandidate[] {
   if (!usage) return [];
-  const out: NotifyCandidate[] = [];
+  const out: NotifyCandidate[] = observeSignOut(engine, usage);
   for (const [field, label] of WINDOWS) {
     const win = usage.windows[field];
     const { next, fire } = observeWindow(engine.usage[field], win);

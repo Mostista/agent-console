@@ -21,6 +21,7 @@ import {
   cutoffPercent,
   findModel,
   formatCutoffDate,
+  isOutage,
   pastCutoff,
   supportsFastMode,
 } from '@console/shared';
@@ -36,6 +37,7 @@ import type {
   InterruptCause,
   NotificationSettings,
   MessagePolicy,
+  OutageKind,
   Board,
   PermissionMode,
   AgentState,
@@ -59,13 +61,15 @@ import { ApiError, badRequest, notFound } from '../errors.js';
 import { Journal } from '../journal.js';
 import { ensureWorkspaceDir } from '../workspace.js';
 import { repoRoot } from '../config.js';
+import { clip } from '../text.js';
 import type { MessageOrigin, QueueRow, SessionRow, Store } from '../store.js';
 import { parseNotifications, type AgentPatch } from '../validate.js';
 import { buildSummaryReport, workedWith } from './finish.js';
 import { changedFiles, diffOf, editsOf, isScratch, pagesToCheck, reportFiles, type RawEdit } from './changes.js';
 import { externalizeImages } from './input.js';
 import { buildAgentSettings, buildLaunch, effectivePermissionMode, type Launch, type LaunchLevers } from './launch.js';
-import { usageLimitKind, type ParseOutput, type TurnSummary } from './parser.js';
+import { outageKind, usageLimitKind, type ParseOutput, type TurnSummary } from './parser.js';
+import { defaultProbes, type OutageProbes } from './probes.js';
 import { AgentProcess, type ProcessExit, type ProcessStatus } from './process.js';
 import { DeltaBatcher } from './deltas.js';
 import { REPORT_HOLD_MS, ReportBatcher, joinReports, shouldHold, type HeldReport } from './report-batch.js';
@@ -133,11 +137,17 @@ export const LIMIT_SLACK_MS = 60_000;
 export const LIMIT_FALLBACK_MS = 30 * 60_000;
 /** When a usage limit lifts, the agents it interrupted are continued this far apart (top-level agents first). */
 export const LIMIT_CONTINUE_GAP_MS = 2000;
+/** While Claude cannot be reached (signed out, offline), the console checks this often whether it is back. */
+export const OUTAGE_CHECK_MS = 30_000;
+/** A sign-out that lasted OUTAGE_SLOW_AFTER_MS is checked this often from then on (the user is away; the check spawns the CLI). */
+export const OUTAGE_SLOW_CHECK_MS = 5 * 60_000;
+export const OUTAGE_SLOW_AFTER_MS = 10 * 60_000;
 
 /** The `<why>` of the line an interrupted agent is continued with. */
 const INTERRUPT_WHY: Record<InterruptCause, string> = {
   pause: 'the user paused you',
   limit: 'the usage limit was reached',
+  outage: 'Claude could not be reached',
   restart: 'the console restarted',
   stall: 'no output for 10 minutes',
   error: 'the API returned an error',
@@ -147,6 +157,7 @@ const INTERRUPT_WHY: Record<InterruptCause, string> = {
 const INTERRUPT_NOTE: Record<InterruptCause, string> = {
   pause: 'it was paused',
   limit: 'the usage limit was reached',
+  outage: 'Claude could not be reached',
   restart: 'the console restarted',
   stall: 'no output for 10 minutes',
   error: 'the API returned an error',
@@ -242,6 +253,8 @@ export interface ManagerOptions {
   mcpServer?: McpServerSpec;
   now?: () => number;
   log?: (message: string) => void;
+  /** How the console finds out that a sign-out or a lost connection is over. Default: `claude auth status` and a DNS lookup (probes.ts). */
+  probes?: OutageProbes;
 }
 
 /** Who a taken-up message is from, for the transcript: the stored row's sender, or the console when no row was written for it. */
@@ -418,11 +431,15 @@ export class AgentManager {
   private consoleHooks: ConsoleHooks | null = null;
   private readonly journal: Journal;
   private shuttingDown = false;
+  private readonly probes: OutageProbes;
+  /** A probe of an outage is running (at most one at a time). */
+  private probing = false;
 
   constructor(options: ManagerOptions) {
     this.opts = options;
     this.store = options.store;
     this.now = options.now ?? Date.now;
+    this.probes = options.probes ?? defaultProbes(options.claudeExe, options.exePrefixArgs ?? []);
     this.journal = new Journal(options.store, options.broadcast, this.now);
     this.log = options.log ?? (() => undefined);
 
@@ -484,11 +501,12 @@ export class AgentManager {
     }
 
     // Turns cut short before the restart. Timers of stalls and error retries died with the old server, and a plan limit is not kept:
-    // those continue like a restart. A pause stays a pause (Resume), a limit mark waits for the weekly cutoff still in force.
+    // those continue like a restart. A pause stays a pause (Resume), a limit mark waits for the weekly cutoff still in force. An
+    // outage is not kept either (the next try finds out): an outage mark is a limit mark.
     const resumeAfter: string[] = [];
     for (const rt of this.runtimes.values()) {
       if (rt.interrupted === null || rt.interrupted === 'pause') continue;
-      if (rt.interrupted === 'limit' && this.limit !== null) continue;
+      if ((rt.interrupted === 'limit' || rt.interrupted === 'outage') && this.limit !== null) continue;
       if (rt.interrupted !== 'restart') this.markInterrupted(rt, 'restart', rt.interruptedDoing ?? 'working', false);
       resumeAfter.push(rt.config.id);
     }
@@ -630,9 +648,13 @@ export class AgentManager {
     return this.limit;
   }
 
-  /** When the console tries again: a weekly cutoff at the window's reset, a plan limit a minute after its reset time. */
+  /**
+   * When the console tries again: a weekly cutoff at the window's reset, a plan limit a minute after its reset time, an outage at its
+   * next check (`resetsAt`).
+   */
   private limitLiftAt(limit: UsageLimit): number {
     const at = Date.parse(limit.resetsAt);
+    if (isOutage(limit)) return Number.isFinite(at) ? at : this.now() + OUTAGE_CHECK_MS;
     const base = Number.isFinite(at) ? at : this.now() + LIMIT_FALLBACK_MS;
     return limit.kind === 'weekly_cutoff' ? base : base + LIMIT_SLACK_MS;
   }
@@ -644,7 +666,45 @@ export class AgentManager {
   }
 
   private checkLimit(now: number): void {
-    if (this.limit && now >= this.limitLiftAt(this.limit)) this.liftLimit(this.limit.kind === 'weekly_cutoff' ? 'the weekly window reset' : 'its reset time has passed');
+    const limit = this.limit;
+    if (!limit || now < this.limitLiftAt(limit)) return;
+    if (isOutage(limit)) this.probeOutage(limit);
+    else this.liftLimit(limit.kind === 'weekly_cutoff' ? 'the weekly window reset' : 'its reset time has passed');
+  }
+
+  /**
+   * An outage's check is due: its probe runs (one at a time). Back: the hold lifts and the agents continue. Not back: the next check
+   * is OUTAGE_CHECK_MS away (OUTAGE_SLOW_CHECK_MS for a sign-out older than OUTAGE_SLOW_AFTER_MS).
+   */
+  private probeOutage(limit: UsageLimit): void {
+    if (this.probing) return;
+    this.probing = true;
+    const kind = limit.kind;
+    let probe: Promise<boolean>;
+    try {
+      probe = kind === 'signed_out' ? this.probes.signedIn() : this.probes.online();
+    } catch {
+      probe = Promise.resolve(false);
+    }
+    void probe
+      .catch(() => false)
+      .then((back) => {
+        this.probing = false;
+        if (this.shuttingDown) return;
+        if (this.limit !== limit) {
+          // Lifted or replaced while the probe ran: a check of the new state that came meanwhile was skipped, so it is armed again.
+          this.scheduleLimitLift();
+          return;
+        }
+        if (back) {
+          this.liftLimit(kind === 'signed_out' ? 'the sign-in is back' : 'the connection is back');
+          return;
+        }
+        const now = this.now();
+        const slow = kind === 'signed_out' && now - Date.parse(limit.since) >= OUTAGE_SLOW_AFTER_MS;
+        this.limit = { ...limit, resetsAt: new Date(now + (slow ? OUTAGE_SLOW_CHECK_MS : OUTAGE_CHECK_MS)).toISOString() };
+        this.scheduleLimitLift();
+      });
   }
 
   private scheduleLimitLift(): void {
@@ -679,6 +739,11 @@ export class AgentManager {
     const now = this.now();
     const resetsAt = window && Date.parse(window.resetsAt) > now ? window.resetsAt : new Date(now + LIMIT_FALLBACK_MS).toISOString();
     this.markInterrupted(rt, 'limit', rt.proc?.doing() ?? 'thinking');
+    if (isOutage(this.limit)) {
+      // The request reached the API: the outage is over, and the plan limit replaces it.
+      this.limit = null;
+      this.cancel('limit');
+    }
     if (this.limit) {
       // Another agent hit it too: the later reset time wins.
       if (this.limit.kind !== 'weekly_cutoff' && Date.parse(resetsAt) > Date.parse(this.limit.resetsAt)) {
@@ -698,15 +763,32 @@ export class AgentManager {
   private enterLimit(limit: UsageLimit, agentId: string | null): void {
     this.limit = limit;
     this.scheduleLimitLift();
+    const outage = isOutage(limit);
+    const cause: InterruptCause = outage ? 'outage' : 'limit';
     const targets = [...this.runtimes.values()].filter((rt) => rt.interrupted === null && rt.finished === null && this.isMidTurn(rt));
-    const marked = [...this.runtimes.values()].filter((rt) => rt.interrupted === 'limit');
+    const marked = [...this.runtimes.values()].filter((rt) => waitsForLimit(rt.interrupted));
     const names = [...new Set([...marked, ...targets].map((rt) => rt.config.name))];
-    const when = this.limitWhen(limit);
-    const who = names.length === 0 ? 'No agent was running.' : `Interrupted ${names.length === 1 ? names[0] : `${names.length} agents (${names.join(', ')})`}: they continue then.`;
-    this.log(`usage limit (${limit.kind}): nothing starts until ${when}`);
+    const when = outage ? '' : this.limitWhen(limit);
+    const who =
+      names.length === 0
+        ? 'No agent was running.'
+        : `Interrupted ${names.length === 1 ? names[0] : `${names.length} agents (${names.join(', ')})`}: they continue ${outage ? 'when it is back' : 'then'}.`;
+    this.log(outage ? `${limit.kind === 'signed_out' ? 'signed out' : 'offline'}: nothing starts until Claude can be reached (${limit.detail ?? ''})` : `usage limit (${limit.kind}): nothing starts until ${when}`);
     const noteAgent = agentId ?? targets[0]?.config.id ?? this.runtimes.keys().next().value ?? null;
     if (noteAgent !== null && this.runtimes.has(noteAgent)) {
-      if (limit.kind === 'weekly_cutoff') {
+      if (limit.kind === 'signed_out') {
+        this.consoleHooks?.systemNote(
+          noteAgent,
+          'Claude is signed out: everything waits',
+          `The Claude CLI on this machine is signed out (${limit.detail ?? ''}). In a terminal run: claude auth login. ${who} The console checks the sign-in by itself and continues; messages and spawns meanwhile are stored and delivered then.`,
+        );
+      } else if (limit.kind === 'offline') {
+        this.consoleHooks?.systemNote(
+          noteAgent,
+          "Can't reach Claude: everything waits",
+          `The API could not be reached (${limit.detail ?? ''}). ${who} The console checks the connection every 30 seconds and continues by itself; messages and spawns meanwhile are stored and delivered then.`,
+        );
+      } else if (limit.kind === 'weekly_cutoff') {
         const pct = cutoffPercent(limit.utilization ?? 0);
         this.consoleHooks?.systemNote(
           noteAgent,
@@ -722,8 +804,44 @@ export class AgentManager {
       }
     }
     this.emitUsage();
-    for (const rt of targets) void this.interrupt(rt, 'limit').catch((err) => this.log(`[${rt.config.name}] stopping for the usage limit failed: ${errText(err)}`));
+    for (const rt of targets) void this.interrupt(rt, cause).catch((err) => this.log(`[${rt.config.name}] stopping for the usage limit failed: ${errText(err)}`));
     this.emitAll();
+  }
+
+  /**
+   * A turn (or a process) ended because the CLI is signed out or the API could not be reached: not the agent's failure. The agent is
+   * marked interrupted (cause `outage`, no failure counted) and the hold is entered: nothing starts until the probe finds Claude
+   * reachable again. A sign-out replaces a lost connection (it is the one that needs the user), never the reverse; a usage limit in
+   * force stays (the agent waits with the others and continues when it lifts).
+   */
+  private enterOutage(rt: Runtime, kind: OutageKind, detail: string): void {
+    this.markInterrupted(rt, 'outage', rt.proc?.doing() ?? 'thinking');
+    // Its idle process goes too: a running CLI may keep the sign-in (or the connection) it started with, so the continued turn starts
+    // a new process on the same session. The exit handler treats it as any interrupted agent.
+    if (rt.proc?.alive) {
+      rt.token++;
+      void rt.proc.stop(this.opts.stopGraceMs).catch((err) => this.log(`[${rt.config.name}] stopping for the outage failed: ${errText(err)}`));
+    }
+    const current = this.limit;
+    if (current !== null && !(current.kind === 'offline' && kind === 'signed_out')) {
+      this.emitAll();
+      return;
+    }
+    if (current !== null) {
+      this.limit = null;
+      this.cancel('limit');
+    }
+    const now = this.now();
+    this.enterLimit({ kind, resetsAt: new Date(now + OUTAGE_CHECK_MS).toISOString(), since: new Date(now).toISOString(), detail: clip(detail, 200) }, rt.config.id);
+  }
+
+  /**
+   * The user's "Try again": an outage in force lifts at once, without a probe, so the interrupted agents try for real (one that fails
+   * the same way puts the hold back). Anything else is left as it is.
+   */
+  retryOutage(): UsageSummary {
+    if (isOutage(this.limit)) this.liftLimit('the user asked to try again');
+    return this.usage();
   }
 
   /**
@@ -741,11 +859,11 @@ export class AgentManager {
       return;
     }
     const now = this.now();
-    const interrupted = [...this.runtimes.values()].filter((rt) => rt.interrupted === 'limit');
+    const interrupted = [...this.runtimes.values()].filter((rt) => waitsForLimit(rt.interrupted));
     const ordered = [...interrupted.filter((rt) => rt.config.spawnedBy == null), ...interrupted.filter((rt) => rt.config.spawnedBy != null)];
     ordered.forEach((rt, i) => {
       this.schedule(`continue|${rt.config.id}`, now + i * LIMIT_CONTINUE_GAP_MS, () => {
-        if (this.runtimes.get(rt.config.id) === rt && rt.interrupted === 'limit') this.continueInterrupted(rt);
+        if (this.runtimes.get(rt.config.id) === rt && waitsForLimit(rt.interrupted)) this.continueInterrupted(rt);
       });
     });
     this.log(`usage limit lifted: ${reason}; ${ordered.length} interrupted agent(s) continue`);
@@ -1056,6 +1174,8 @@ export class AgentManager {
   spawnWait(id: string): string | null {
     const rt = this.mustGet(id);
     if (rt.inFlight.length > 0 || this.isActive(rt) || rt.queue.length === 0) return null;
+    if (this.limit?.kind === 'signed_out') return 'Claude is signed out, it starts when the sign-in is back';
+    if (this.limit?.kind === 'offline') return "Claude can't be reached, it starts when the connection is back";
     if (this.limit) return `the usage limit was reached, it starts at ${this.limitWhen(this.limit)}`;
     return `it starts when a worker slot is free (${this.activeWorkers()} working, cap ${this.getSettings().maxConcurrentAgents})`;
   }
@@ -1188,6 +1308,8 @@ export class AgentManager {
   private holdReason(rt: Runtime): string | null {
     if (rt.paused) return 'paused';
     if (this.teamPaused) return 'team paused';
+    if (this.limit?.kind === 'signed_out') return 'Claude is signed out';
+    if (this.limit?.kind === 'offline') return "Claude can't be reached";
     if (this.limit) return 'usage limit';
     if (this.heldByStop(rt)) return 'you stopped this agent; write to it to continue';
     return null;
@@ -1401,7 +1523,7 @@ export class AgentManager {
       return;
     }
     if (this.limit) {
-      if (cause !== 'limit') this.markInterrupted(rt, 'limit', doing);
+      if (!waitsForLimit(cause)) this.markInterrupted(rt, isOutage(this.limit) ? 'outage' : 'limit', doing);
       return;
     }
     if (rt.proc?.alive && !rt.proc.accepting) {
@@ -2555,6 +2677,8 @@ export class AgentManager {
     rt.quietStop = false;
     const crashText = exit.stderrTail || `claude exited unexpectedly (code ${exit.code ?? exit.signal ?? 'unknown'})`;
     const crashReason = lastLine(exit.stderrTail) || `claude exited unexpectedly (code ${exit.code ?? exit.signal ?? 'unknown'})`;
+    // A CLI that dies because it is signed out or cannot reach the API (often at start): the hold, not a failure.
+    const outage = exit.requested || this.shuttingDown || rt.finished ? null : outageKind(crashText);
     if (rt.interrupted !== null) {
       // Cut short on purpose (pause, limit, restart, stall) or after an error: continued later, nobody is told it failed.
       this.store.endSession(sessionId, 'interrupted', nowIso);
@@ -2570,13 +2694,19 @@ export class AgentManager {
       this.record(rt, [{ kind: 'error', ts: nowIso, message: crashText }]);
       this.journal.event(rt.config.id, 'error', `Crashed: ${firstLine(crashText)}`);
       this.setState(rt, 'stopped', null);
-      this.turnFailed(rt, crashReason, untaken);
+      if (outage) this.enterOutage(rt, outage, outageLine(crashText));
+      else this.turnFailed(rt, crashReason, untaken);
     } else if (crashed) {
       this.store.endSession(sessionId, 'crashed', nowIso);
       this.record(rt, [{ kind: 'error', ts: nowIso, message: crashText }]);
       this.journal.event(rt.config.id, 'error', `Crashed: ${firstLine(crashText)}`);
-      this.setState(rt, 'error', crashText);
-      if (rt.awaitingResult && !this.shuttingDown) this.workerGaveUp(rt, crashReason);
+      if (outage) {
+        this.setState(rt, 'stopped', null);
+        this.enterOutage(rt, outage, outageLine(crashText));
+      } else {
+        this.setState(rt, 'error', crashText);
+        if (rt.awaitingResult && !this.shuttingDown) this.workerGaveUp(rt, crashReason);
+      }
     } else {
       this.store.endSession(sessionId, exit.requested ? 'stopped' : 'exited', nowIso);
       if (!quiet) this.record(rt, [{ kind: 'status', ts: nowIso, status: 'stopped' }]);
@@ -2690,6 +2820,12 @@ export class AgentManager {
     const kind = usageLimitKind(turn.resultText);
     if (kind) {
       this.enterPlanLimit(rt, kind);
+      return;
+    }
+    // Signed out or offline: nothing the agent did; it waits with everything else and no failure is counted.
+    const outage = outageKind(turn.resultText);
+    if (outage) {
+      this.enterOutage(rt, outage, firstLine(turn.resultText));
       return;
     }
     this.turnFailed(rt, firstLine(turn.resultText) || 'the turn failed');
@@ -3193,4 +3329,14 @@ function oneLineText(text: string): string {
 function firstLine(text: string): string {
   const line = (text.split('\n').find((l) => l.trim() !== '') ?? '').trim();
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+}
+
+/** The line of a stderr tail that says what the outage is (the first one `outageKind` recognizes), else its first line. */
+function outageLine(text: string): string {
+  return firstLine(text.split('\n').find((l) => outageKind(l) !== null) ?? text);
+}
+
+/** A mark that waits for the limit (or outage) in force to lift: a usage limit and an outage are continued together. */
+function waitsForLimit(cause: InterruptCause | null): boolean {
+  return cause === 'limit' || cause === 'outage';
 }

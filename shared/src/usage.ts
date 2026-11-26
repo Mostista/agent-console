@@ -29,8 +29,8 @@ export interface UsageSummary {
   windows: UsageWindows;
   perAgent: AgentUsage[];
   /**
-   * A usage limit is in force: nothing starts, messages and spawns are stored and wait, and the agents it interrupted continue
-   * when it lifts. Null otherwise.
+   * Claude cannot be used right now (a usage limit, the CLI is signed out, or the API cannot be reached): nothing starts, messages
+   * and spawns are stored and wait, and the agents it interrupted continue when it lifts. Null otherwise.
    */
   limit: UsageLimit | null;
   /** The user paused the whole team (Pause all); only Resume all ends it. */
@@ -49,13 +49,28 @@ export const WEEKLY_CUTOFF_DEFAULT = 0.96;
 export const WEEKLY_CUTOFF_MIN = 0.5;
 export const WEEKLY_CUTOFF_MAX = 1;
 
-/** A usage limit the console is waiting out. */
+/** The kinds of UsageLimit that are no usage limit at all: Claude is out of reach until something outside the console changes. */
+export const OUTAGE_KINDS = ['signed_out', 'offline'] as const;
+export type OutageKind = (typeof OUTAGE_KINDS)[number];
+export const isOutage = (limit: Pick<UsageLimit, 'kind'> | null | undefined): boolean => limit != null && (OUTAGE_KINDS as readonly string[]).includes(limit.kind);
+
+/**
+ * Why Claude cannot be used right now, and what the console is waiting for.
+ * - 'weekly_cutoff': the weekly window reached the user's cutoff setting. 'five_hour' / 'weekly': the plan refused a request.
+ *   These lift at `resetsAt`.
+ * - 'signed_out': the Claude CLI on this machine is not signed in. Only the user can fix it (`claude auth login` in a terminal);
+ *   the console checks the sign-in by itself and continues when it is back.
+ * - 'offline': the API could not be reached (no internet, DNS). The console checks the connection by itself and continues.
+ *   For these two `resetsAt` is when the console checks next, and `POST /api/usage/retry` (a user route, answers
+ *   `{ usage: UsageSummary }`) ends the wait at once so the agents try for real.
+ */
 export interface UsageLimit {
-  /** 'weekly_cutoff': the weekly window reached the user's cutoff setting. 'five_hour' / 'weekly': the plan refused a request. */
-  kind: 'weekly_cutoff' | 'five_hour' | 'weekly';
-  /** When the console tries again (ISO). */
+  kind: 'weekly_cutoff' | 'five_hour' | 'weekly' | 'signed_out' | 'offline';
+  /** When the console tries again, or checks again (ISO). */
   resetsAt: string;
   since: string;
+  /** For signed_out and offline: the CLI's own words, one line. */
+  detail?: string;
   /** For weekly_cutoff: the window's utilization and the setting it reached. */
   utilization?: number;
   cutoff?: number;

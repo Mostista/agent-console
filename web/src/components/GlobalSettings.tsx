@@ -21,7 +21,7 @@ const EVENTS: ReadonlyArray<{ kind: NotifyKind; label: string; hint: string }> =
   { kind: 'waiting', label: 'An agent is waiting on you', hint: 'It needs your approval to carry on.' },
   { kind: 'finished', label: 'An agent delivered or finished', hint: 'Shows what it did.' },
   { kind: 'anyRequest', label: 'Any new request', hint: 'Questions and suggestions that do not hold an agent up.' },
-  { kind: 'errors', label: 'Errors and limits', hint: 'An agent crashes, or you near the 5-hour or weekly Max limit.' },
+  { kind: 'errors', label: 'Errors and limits', hint: 'An agent crashes, Claude is signed out, or you near the 5-hour or weekly Max limit.' },
   { kind: 'milestones', label: 'Board items done', hint: 'A notification after every few items an agent marks done.' },
 ];
 

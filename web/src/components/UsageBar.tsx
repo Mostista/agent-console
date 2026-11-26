@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiRequestError } from '../lib/api';
 import { teamStatus, weekCell } from '../lib/cutoff';
+import { errText } from '../lib/errText';
 import { formatFiveHour, formatTokens, pauseResultText } from '../lib/format';
 import { useNow } from '../lib/useNow';
 import { useStore } from '../state/store';
@@ -65,6 +66,9 @@ export function UsageBar() {
   const status = teamStatus(usage, now);
   const [pause, setPause] = useState<PauseState>({ kind: 'idle' });
   const [popOpen, setPopOpen] = useState(false);
+  const retryOutage = useStore((s) => s.retryOutage);
+  const showToast = useStore((s) => s.showToast);
+  const [retrying, setRetrying] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -107,6 +111,19 @@ export function UsageBar() {
     timer.current = setTimeout(() => setPause({ kind: 'idle' }), RESULT_MS);
   };
 
+  // A sign-out or a lost connection: end the wait now. The answer is the new usage; a failure is a toast.
+  const onRetry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await retryOutage();
+    } catch (e) {
+      showToast(`Could not try again: ${errText(e)}`);
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const pausing = pause.kind === 'pausing';
   const busy = pausing || pause.kind === 'resuming';
   const over = week.over ? ' over' : '';
@@ -139,9 +156,23 @@ export function UsageBar() {
           {pause.text}
         </span>
       ) : (
-        <span className={`pause-result${status.amber ? ' amb' : ''}`} role="status" aria-live="polite" data-team-status>
+        <span className={`pause-result${status.amber ? ' amb' : ''}`} role="status" aria-live="polite" title={status.title} data-team-status>
           {status.text}
+          {status.fix && (
+            <>
+              {' · '}
+              {status.fix.before}
+              <code className="mono">{status.fix.command}</code>
+              {status.fix.after}
+            </>
+          )}
         </span>
+      )}
+      {status.retry && (
+        <button type="button" className="btn" disabled={retrying} aria-busy={retrying} title="Try reaching Claude now instead of waiting for the next check" onClick={() => void onRetry()}>
+          {retrying && <i className="spin" aria-hidden="true" />}
+          Try now
+        </button>
       )}
       {status.button === 'resume' ? (
         <button type="button" className="btn" disabled={busy} aria-busy={pause.kind === 'resuming'} title="Continue the interrupted turns and deliver the held messages" onClick={() => void onResume()}>

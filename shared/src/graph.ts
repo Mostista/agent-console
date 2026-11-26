@@ -142,7 +142,7 @@ export interface NotificationSettings {
   finished: NotificationRule;
   /** Any new non-blocking request (question, suggestion). */
   anyRequest: NotificationRule;
-  /** An agent crashed, or the 5-hour / weekly Max usage is near its limit. */
+  /** An agent crashed, Claude is signed out, or the 5-hour / weekly Max usage is near its limit. */
   errors: NotificationRule;
   /** Every `milestoneEvery` milestones, counted team-wide or per agent. */
   milestones: NotificationRule & { every: number; scope: 'team' | 'agent' };

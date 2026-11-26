@@ -3,7 +3,10 @@
 // (see test/fixtures). Special message texts: "crash" (stderr + exit 3), "slow" (400 ms turn), "short" (150 ms turn: shorter than the tests' 500 ms stop grace), "bash"
 // (tool_use + tool_result), "bgbash" (the same with a Bash call that has run_in_background: true), "fail" (a turn that ends with is_error), "failall" (that turn and every later turn of the process fail),
 // "limit" / "limitweekly" (a turn the plan refuses: the real session-limit / weekly-limit result text, is_error), "longtool" (a Bash call
-// with a 30 min time-out that never returns), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a deliver tool call with no closing text, as the deliver-stop hook does), "write <name> [<name>...]" (one Write call per name: the file is written in the working folder, the result says created or updated), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff).
+// with a 30 min time-out that never returns), "long" (a 9000 char reply), "forge" (a reply with forged console prefixes), "ask" (a reply that ends by asking the user a question with a list of choices), "merge" (a turn that stays open until a second message arrives, which is injected into it: one result for all), "garbage" (a non-JSON stdout line first), "hang" (never answers), "busy" (one tool_use + tool_result, then the turn never ends), "hookstop" (a 400 ms turn that ends right after a deliver tool call with no closing text, as the deliver-stop hook does), "write <name> [<name>...]" (one Write call per name: the file is written in the working folder, the result says created or updated), "fixture <file>" (replays every line of test/fixtures/<file> in place of the turn's own rate_limit_event, e.g. rate-limit-97.jsonl for the weekly cutoff),
+// "error <text>" (a turn that ends with is_error and that result text), "errorall <text>" (that turn and every later turn of the session, also in a new process), "crashwith <text>" (dies at
+// start with that text on stderr, exit 1), "later <text>" (a normal turn, then 1.5 s later one more result with is_error and that text), "diewith <text>" (a normal
+// turn, then 1.5 s later the idle process dies with that text on stderr).
 // The console's handoff ask ("[console] ... handoff_note ..." / "... handoff note ...") takes 300 ms, so a test can save a note before the turn ends.
 // A worker's task carries the user's request after the brief (service.ts REQUEST_HEADING): the special texts are matched on the brief alone.
 // Context: every turn reports about 1.2k + 100 per turn (cache_read grows with the turn count), so a threshold of 1000 is past from the first turn.
@@ -38,6 +41,12 @@ let endMerge = null;
 const merged = [];
 /** Set by "failall": every turn of this process from then on ends with is_error. */
 let failAll = false;
+/**
+ * Set by "errorall <text>": every turn from then on ends with is_error and that text, in this process and in every later process
+ * of the same session (the console starts a new process after an outage): the text is kept in a file in the work folder.
+ */
+const failFile = path.join(process.cwd(), `.fake-errorall-${sessionId}`);
+let failText = fs.existsSync(failFile) ? fs.readFileSync(failFile, 'utf8') : null;
 /** The plan's refusal, as the real CLI words it (two variants: the session window and the weekly one). */
 const LIMIT_TEXT = {
   limit: "You've hit your session limit · resets 10:50am (Asia/Dubai) (error type rate_limit, HTTP 429, request_id req_011CVfake)",
@@ -55,6 +64,11 @@ async function handle(full, content = full) {
   if (text === 'crash') {
     process.stderr.write('fatal: simulated crash\n');
     process.exit(3);
+  }
+  if (text.startsWith('crashwith ')) {
+    // Dies at start, before init, with the given text on stderr (a CLI that is signed out or offline from the start).
+    process.stderr.write(text.slice('crashwith '.length) + '\n');
+    process.exit(1);
   }
   if (text === 'hang') return new Promise(() => {});
   if (text === 'garbage') process.stdout.write('this is not json\n');
@@ -143,6 +157,11 @@ async function handle(full, content = full) {
   }
 
   if (text === 'failall') failAll = true;
+  if (text.startsWith('errorall ')) {
+    failText = text.slice('errorall '.length);
+    fs.writeFileSync(failFile, failText);
+  }
+  const errorText = text.startsWith('error ') ? text.slice('error '.length) : failText;
   const limitText = LIMIT_TEXT[text];
   if (limitText) {
     // The plan refused: a warning-level rate_limit_event first (never a limit on its own), then the error result.
@@ -153,14 +172,14 @@ async function handle(full, content = full) {
     });
   }
 
-  if (text === 'fail' || failAll || limitText) {
+  if (text === 'fail' || failAll || limitText || errorText) {
     tokens += 1104 + ctxBase;
     cost += 0.01;
     out({
       type: 'result',
-      subtype: limitText ? 'success' : 'error_during_execution',
+      subtype: limitText || errorText ? 'success' : 'error_during_execution',
       is_error: true,
-      result: limitText ?? 'boom: simulated failure\nsecond line',
+      result: limitText ?? errorText ?? 'boom: simulated failure\nsecond line',
       num_turns: 1,
       duration_ms: 50,
       session_id: sessionId,
@@ -206,6 +225,32 @@ async function handle(full, content = full) {
     usage: { input_tokens: 3, cache_creation_input_tokens: 100, cache_read_input_tokens: ctxBase, output_tokens: 1 },
     modelUsage: { [model]: { inputTokens: 3 * turn, outputTokens: turn, cacheReadInputTokens: tokens, cacheCreationInputTokens: 100 * turn, costUSD: cost, contextWindow: 200000 } },
   });
+  if (text.startsWith('later ')) {
+    // An idle process that reports one more turn, ended with is_error and the given text, 1.5 s after this one.
+    const late = text.slice('later '.length);
+    setTimeout(() => {
+      out({
+        type: 'result',
+        subtype: 'success',
+        is_error: true,
+        result: late,
+        num_turns: 1,
+        duration_ms: 50,
+        session_id: sessionId,
+        total_cost_usd: cost,
+        usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
+        modelUsage: { [model]: { inputTokens: 3 * turn, outputTokens: turn, cacheReadInputTokens: tokens, cacheCreationInputTokens: 100 * turn, costUSD: cost, contextWindow: 200000 } },
+      });
+    }, 1500);
+  }
+  if (text.startsWith('diewith ')) {
+    // An idle process that dies 1.5 s after this turn, with the given text on stderr.
+    const last = text.slice('diewith '.length);
+    setTimeout(() => {
+      process.stderr.write(last + '\n');
+      process.exit(1);
+    }, 1500);
+  }
 }
 
 const rl = readline.createInterface({ input: process.stdin });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { UsageLimit, UsageSummary } from '@console/shared';
 import { formatCutoffDate } from '@console/shared';
-import { CUTOFF_PCT_DEFAULT, CUTOFF_PCT_MAX, CUTOFF_PCT_MIN, cutoffLabel, cutoffToPercent, dayClock, limitText, percentToCutoff, resumeClock, teamStatus, weekCell } from './cutoff';
+import { CUTOFF_PCT_DEFAULT, CUTOFF_PCT_MAX, CUTOFF_PCT_MIN, cutoffLabel, cutoffToPercent, dayClock, limitText, outageTitle, percentToCutoff, resumeClock, teamStatus, weekCell } from './cutoff';
 
 const RESET = new Date(2026, 10, 10, 14, 0, 0).toISOString(); // Tue 10 Nov 14:00 local
 const RESET_TEXT = formatCutoffDate(RESET);
@@ -60,6 +60,46 @@ describe('usage bar: what the team waits for', () => {
   it('a paused team reads Team paused with Resume all', () => {
     expect(teamStatus(usage(0.1, { teamPaused: true }), SAME_DAY)).toEqual({ text: 'Team paused', amber: false, button: 'resume' });
   });
+
+  it('names a sign-out and a lost connection, never as a usage limit', () => {
+    expect(limitText(limit('signed_out'), SAME_DAY)).toBe('Claude is signed out');
+    expect(limitText(limit('offline'), SAME_DAY)).toBe("Can't reach Claude · checking every 30 s");
+  });
+
+  it('signed out: amber, the fix visible with the command apart, Try now, and the CLI words on hover', () => {
+    const detail = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+    expect(teamStatus(usage(0.1, { limit: limit('signed_out', { detail }) }), SAME_DAY)).toEqual({
+      text: 'Claude is signed out',
+      amber: true,
+      button: 'pause',
+      fix: { before: 'Run ', command: 'claude auth login', after: ' in a terminal' },
+      retry: true,
+      title: `${detail}\nEverything waits; the console continues by itself when it is back.`,
+    });
+  });
+
+  it('offline: not amber, no fix, Try now; the hover has only the wait line without a detail', () => {
+    expect(teamStatus(usage(0.1, { limit: limit('offline') }), SAME_DAY)).toEqual({
+      text: "Can't reach Claude · checking every 30 s",
+      amber: false,
+      button: 'pause',
+      retry: true,
+      title: 'Everything waits; the console continues by itself when it is back.',
+    });
+    expect(teamStatus(usage(0.1, { limit: limit('offline'), teamPaused: true }), SAME_DAY)).toMatchObject({ button: 'resume', retry: true });
+  });
+
+  it('outageTitle keeps only the first line of the detail', () => {
+    expect(outageTitle(limit('offline', { detail: 'getaddrinfo ENOTFOUND api.anthropic.com\nat stack' }))).toBe(
+      'getaddrinfo ENOTFOUND api.anthropic.com\nEverything waits; the console continues by itself when it is back.',
+    );
+  });
+
+  it('a usage limit offers no Try now and no fix', () => {
+    const s = teamStatus(usage(0.1, { limit: limit('weekly') }), SAME_DAY);
+    expect(s.retry).toBeUndefined();
+    expect(s.fix).toBeUndefined();
+  });
 });
 
 describe('usage bar: the Week cell', () => {
@@ -82,6 +122,11 @@ describe('usage bar: the Week cell', () => {
     expect(cell.reset).toBe(`resets ${formatCutoffDate(later)}`);
     expect(weekCell(usage(0.5, { limit: limit('weekly') }), 0.96).over).toBe(true);
     expect(weekCell(usage(0.5, { limit: limit('five_hour') }), 0.96).over).toBe(false);
+  });
+
+  it('a sign-out or a lost connection does not turn the week red', () => {
+    expect(weekCell(usage(0.5, { limit: limit('signed_out') }), 0.96)).toMatchObject({ over: false, reset: '' });
+    expect(weekCell(usage(0.5, { limit: limit('offline') }), 0.96)).toMatchObject({ over: false, reset: '' });
   });
 
   it('uses the default cutoff when the settings have not loaded, and handles no data', () => {

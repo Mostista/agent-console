@@ -1,13 +1,20 @@
-import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, MODEL_IMAGE_TYPES, type WorkState } from '@console/shared';
+import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, MODEL_IMAGE_TYPES, type UsageLimit, type WorkState } from '@console/shared';
 
 /** Pure helpers of the chat composer (attachments, the @ file picker, the / command list). */
 
 export const MAX_FILES_PER_MESSAGE = 10;
 
-/** Why a message the server stored (`queued: true`) is held, from the agent's work state after the send; null when it is just queued. */
-export function heldReason(work: WorkState): string | null {
+/**
+ * Why a message the server stored (`queued: true`) is held, from the agent's work state after the send and what keeps Claude from
+ * being used (UsageSummary.limit); null when it is just queued.
+ */
+export function heldReason(work: WorkState, limit?: Pick<UsageLimit, 'kind'> | null): string | null {
   if (work === 'paused') return 'held until you resume';
-  if (work === 'limit') return 'held until the usage limit resets';
+  if (work === 'limit') {
+    if (limit?.kind === 'signed_out') return 'held until Claude is signed in again';
+    if (limit?.kind === 'offline') return 'held until Claude can be reached';
+    return 'held until the usage limit resets';
+  }
   return null;
 }
 

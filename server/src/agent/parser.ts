@@ -1,5 +1,6 @@
 import type {
   NewTranscriptItem,
+  OutageKind,
   TranscriptDelta,
   TurnUsage,
   UsageWindow,
@@ -78,6 +79,22 @@ const USAGE_LIMIT_TEXT = /hit your (session |weekly |usage )?limit|usage limit r
 export function usageLimitKind(resultText: string): 'five_hour' | 'weekly' | null {
   if (!USAGE_LIMIT_TEXT.test(resultText)) return null;
   return /weekly/i.test(resultText) ? 'weekly' : 'five_hour';
+}
+
+/** The CLI is not signed in (an expired OAuth session or token, no login, a bad key). */
+const SIGNED_OUT_TEXT = /failed to authenticate|oauth\b.*\bexpired|re-authenticate|not logged in|please run \/login|invalid api key|authentication_error|API Error: 401\b/i;
+/** The API could not be reached (no internet, DNS, a refused or dropped connection). */
+const OFFLINE_TEXT = /can['’]t reach the API server|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|fetch failed|network error|connection error/i;
+
+/**
+ * The outage an error text reports, or null: 'signed_out' when the CLI is not signed in, 'offline' when the API could not be
+ * reached. A usage-limit text is never an outage, and an ordinary API error (a 500, overloaded) is null.
+ */
+export function outageKind(text: string): OutageKind | null {
+  if (usageLimitKind(text) !== null) return null;
+  if (SIGNED_OUT_TEXT.test(text)) return 'signed_out';
+  if (OFFLINE_TEXT.test(text)) return 'offline';
+  return null;
 }
 
 export interface RateLimitWindows {

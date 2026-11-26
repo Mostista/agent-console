@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSummary, InterruptCause, WorkState } from '@console/shared';
-import { ACTIVITY_MAX, activityFor, clipActivity, countWork, firstRunPanel, isSpawned, owingWorkers, present, reportsLabel, statusLine, toolPhrase } from './agentView';
+import { ACTIVITY_MAX, activityFor, clipActivity, countWork, firstRunPanel, interruptLabel, isSpawned, outageDetail, owingWorkers, present, reportsLabel, statusLine, toolPhrase } from './agentView';
 
 function agent(state: AgentSummary['status']['state'], queued = 0, work: WorkState = 'ready', interrupted: InterruptCause | null = null): AgentSummary {
   return {
@@ -60,6 +60,35 @@ describe('present: one status line from status.work', () => {
     expect(line(present(w('limit'), undefined, false, { limit, now: NOW }))).toBe('Waiting · usage limit, resumes 14:00');
     expect(present(w('limit'), undefined, false, { limit, now: NOW - 86_400_000 }).detail).toMatch(/^usage limit, resumes \w{3} 10 Nov 14:00$/);
     expect(line(present(w('limit'), undefined))).toBe('Waiting · usage limit');
+  });
+
+  it('limit during an outage names it instead of a usage limit', () => {
+    const signedOut = { kind: 'signed_out' as const, resetsAt: RESET, since: RESET };
+    const offline = { kind: 'offline' as const, resetsAt: RESET, since: RESET };
+    expect(line(present(w('limit'), undefined, false, { limit: signedOut, now: NOW }))).toBe('Waiting · Claude is signed out');
+    expect(line(present(w('limit'), undefined, false, { limit: offline, now: NOW }))).toBe('Waiting · no connection to Claude');
+  });
+
+  it('interrupted by an outage: the outage in force, else that Claude could not be reached', () => {
+    const signedOut = { kind: 'signed_out' as const, resetsAt: RESET, since: RESET };
+    const offline = { kind: 'offline' as const, resetsAt: RESET, since: RESET };
+    const cut = w('interrupted', { interrupted: 'outage' });
+    expect(line(present(cut, undefined, false, { limit: signedOut }))).toBe('Interrupted · Claude is signed out');
+    expect(line(present(cut, undefined, false, { limit: offline }))).toBe('Interrupted · no connection to Claude');
+    expect(line(present(cut, undefined))).toBe('Interrupted · Claude could not be reached');
+    expect(line(present(cut, undefined, false, { limit }))).toBe('Interrupted · Claude could not be reached');
+  });
+
+  it('labels every interrupt cause', () => {
+    expect(interruptLabel('restart')).toBe('resuming');
+    expect(interruptLabel('stall')).toBe('restarting');
+    expect(interruptLabel('error')).toBe('retrying in a minute');
+    expect(interruptLabel('outage')).toBe('Claude could not be reached');
+    expect(interruptLabel('pause')).toBe('');
+    expect(interruptLabel('limit')).toBe('');
+    expect(interruptLabel(null)).toBe('');
+    expect(outageDetail(null)).toBeNull();
+    expect(outageDetail(limit)).toBeNull();
   });
 
   it('tones: working and starting work, error error, paused paused, the rest idle', () => {

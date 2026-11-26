@@ -367,7 +367,7 @@ export interface QueueRow {
   images: ImageInput[] | null;
 }
 
-const INTERRUPT_CAUSES: readonly InterruptCause[] = ['pause', 'limit', 'restart', 'stall', 'error'];
+const INTERRUPT_CAUSES: readonly InterruptCause[] = ['pause', 'limit', 'outage', 'restart', 'stall', 'error'];
 
 /** Keep this many newest transcript items for an agent that has been archived long enough. */
 export const RETENTION_KEEP_ITEMS = 5000;

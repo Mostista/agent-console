@@ -57,8 +57,12 @@ never what makes them hold.
 3. **An interrupted turn is continued, not thrown away.** A pause, a usage limit, a server stop, a stall and a first API
    error all mark the agent as interrupted. When the cause is gone the console restarts it on the same session and tells
    it what happened. Its parent is not told it failed. Only your own Stop on an agent ends its work.
-4. **A usage limit is waited out.** When the plan refuses a request, or the weekly window reaches your cutoff, nothing
-   starts; the usage bar says until when; at that time the interrupted agents continue.
+4. **A usage limit is waited out, and so is a sign-out or a lost connection.** When the plan refuses a request, or the
+   weekly window reaches your cutoff, nothing starts; the usage bar says until when; at that time the interrupted agents
+   continue. When the Claude CLI is signed out, or the API cannot be reached, the same happens: no agent is marked
+   failed and no parent is told its worker failed. The bar says what is wrong and, for a sign-out, the command that
+   fixes it (`claude auth login`). The console checks by itself (the sign-in with `claude auth status`, the connection
+   with a DNS lookup; neither uses tokens) and continues the team when it is back; "Try now" makes the agents try at once.
 5. **A parent is woken only by something it must act on.** Reports arrive together (when the last running worker
    reports, or after two minutes). A busy worker never wakes its parent. A worker with no output and no running command
    for ten minutes is restarted once by the console; a second stall is reported as a failure.
