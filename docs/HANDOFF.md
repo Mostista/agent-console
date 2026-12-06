@@ -1,6 +1,6 @@
 # Handoff (written 2026-11-26, v1 first build, v1.1 and v1.2)
 
-Read this, then `docs/ARCHITECTURE.md` (what the console guarantees), then `CLAUDE.md` (rules for changing the code).
+Read this, then `docs/ARCHITECTURE.md` (what the console guarantees), then `CONTRIBUTING.md` (rules for changing the code).
 
 ## What the user asked for
 
@@ -23,6 +23,11 @@ files, the exact change, the command that proves it is done); report progress wh
 - `master` was pushed to `origin` on 2026-11-18 at the user's word (with v1 and v1.1).
 - `v1.2` (what the user reported after trying the app on a real project of their own, see "What v1.2 changes") was
   merged into `master` on 2026-11-26 at the user's word, fast-forward. Those three commits are not pushed.
+- The repository was made public on 2026-12-06 at the user's word, with an MIT licence, a README with screenshots
+  (`docs/images/`, taken from a demo team with `.tmp/v1/shoot-*.mjs`) and `CONTRIBUTING.md`. Before that the commit
+  authors were rewritten to the owner's GitHub no-reply address and the Windows user name was taken out of tests and
+  fixtures, so every commit hash changed on that day. `CLAUDE.md` is not in the repository any more (it had been removed
+  from the whole history on GitHub before this); its rules are in `CONTRIBUTING.md`, and a local untracked copy is kept.
 - Tag `research-archive` (`82f5e26`, master before the build) holds everything that was removed: the eval harness (`evals/`), the
   cycle plans and eval write-ups, the raw research runs, the old specs. The raw run data of the eval rounds was never in
   git; it is in `data/research-runs/`.
@@ -168,8 +173,7 @@ that keeps going. If they say it stops too early or runs too long, change the de
 - `data/backup-before-phase3-merge/`, `data/smoke-2026-10-29T20-09-54-088Z/`, `data/tmp-models/`: old development
   leftovers inside the data folder. Not touched.
 - `data/research-runs/`: the raw runs of the eval rounds (large). Safe to delete if the measurements are not needed.
-- A playwright install in the user's own Python (`C:\VScode\Python\Lib\site-packages\playwright`) from an eval agent on
-  2026-11-10.
+- A playwright install in the user's own Python (site-packages) from an eval agent on 2026-11-10.
 
 ## Next, in the order I would do it
 

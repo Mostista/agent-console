@@ -4,6 +4,26 @@
   "private": true,
   "type": "module",
   "description": "Local web console that runs a team of Claude agents through the Claude Code CLI",
+  "license": "MIT",
+  "author": "Mostista",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mostista/agent-console.git"
+  },
+  "homepage": "https://github.com/Mostista/agent-console#readme",
+  "bugs": {
+    "url": "https://github.com/Mostista/agent-console/issues"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "ai-agents",
+    "multi-agent",
+    "orchestration",
+    "mcp",
+    "agent-dashboard",
+    "developer-tools"
+  ],
   "engines": {
     "node": ">=24"
   },
