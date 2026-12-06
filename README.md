@@ -39,16 +39,16 @@ something goes wrong in the middle you find out at the end. This project is what
 
 <table>
   <tr>
-    <td width="50%"><img alt="A delivery card after a review round, with the outcome, who worked on it, and the next steps as buttons" src="docs/images/delivery.png"></td>
-    <td width="50%"><img alt="The Files tab of an agent with a line diff of one change" src="docs/images/files.png"></td>
+    <td width="50%" valign="top"><img alt="A delivery card after a review round, with the outcome, who worked on it, and the next steps as buttons" src="docs/images/delivery.png"></td>
+    <td width="50%" valign="top"><img alt="The Files tab of an agent with a line diff of one change" src="docs/images/files.png"></td>
   </tr>
   <tr>
     <td><b>A delivery.</b> Here the orchestrator went on by itself, had a reviewer check the site, and reports: what was done, who did it, the decisions made, and what it would do next, as buttons. A round that changed files also lists them, with what the console saw when it opened the changed pages itself.</td>
     <td><b>What each agent changed.</b> Every file an agent wrote or edited, an orchestrator's workers included, each change as a line diff. No git repository needed.</td>
   </tr>
   <tr>
-    <td width="50%"><img alt="The Activity feed listing what every agent of the team did" src="docs/images/activity.png"></td>
-    <td width="50%"><img alt="The settings page" src="docs/images/settings.png"></td>
+    <td width="50%" valign="top"><img alt="The Activity feed listing what every agent of the team did" src="docs/images/activity.png"></td>
+    <td width="50%" valign="top"><img alt="The settings page" src="docs/images/settings.png"></td>
   </tr>
   <tr>
     <td><b>One feed of everything the team did</b>, next to the inbox where questions for you arrive.</td>
